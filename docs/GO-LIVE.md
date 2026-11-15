@@ -37,6 +37,10 @@ always go in the host's settings or the admin pages — never in code or chat.**
    - **web** › Settings › Config-as-code: `apps/web/railway.json` (builds the screens and serves them).
 3. Both services › Settings › Source: branch `main`, and turn on **Wait for CI** so a version
    only goes live after the tests pass and the database is updated.
+   **server** › Settings › Deploy › Pre-deploy Command applies database changes from the image
+   before each release: `cd server && prisma migrate deploy --config prisma.deploy.config.mjs`.
+   (With it, the GitHub `production` secret `DATABASE_URL` is optional; the Deploy workflow
+   skips its own migration step when the secret is missing.)
 4. Region: Settings › Deploy › Region — the closest to Canada (US West or US East). The
    company data itself stays in Supabase Canada.
 5. **server** › Variables (Raw editor is quickest). Enter these yourself — never in chat:
