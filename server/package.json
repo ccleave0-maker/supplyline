@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "next dev -p 4000",
     "build": "prisma generate && next build",
-    "start": "next start -p ${PORT:-4000}",
+    "start": "next start -H 0.0.0.0 -p ${PORT:-4000}",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "postinstall": "prisma generate",
