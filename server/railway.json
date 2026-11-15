@@ -6,6 +6,7 @@
     "watchPatterns": ["server/**", "core/**", "platform/**", "pnpm-lock.yaml"]
   },
   "deploy": {
+    "startCommand": "node server/server.js",
     "healthcheckPath": "/api/health",
     "healthcheckTimeout": 120,
     "restartPolicyType": "ON_FAILURE",
