@@ -27,7 +27,7 @@ pnpm dev                 # server on :4000 + web app on :3000
 
 Open http://localhost:3000, enter an email (for example `admin@example.com` or your own owner email) and use the 6-digit code shown on screen. In development, emails are printed in the terminal instead of being sent.
 
-Other commands: `pnpm test` (all tests), `pnpm typecheck`, `pnpm build`, `pnpm sync:routes` (after adding a screen to `core/src/routes.json`).
+Other commands: `pnpm test` (all tests), `pnpm typecheck`, `pnpm build`, `pnpm start` (production server after `pnpm build`; listens on `PORT`, default 4000), `pnpm sync:routes` (after adding a screen to `core/src/routes.json`).
 
 ## Your private data
 
