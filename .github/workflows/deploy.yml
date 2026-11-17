@@ -16,15 +16,26 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
     steps:
+      # Without the environment's DATABASE_URL secret this job passes without doing anything,
+      # so Railway ("Wait for CI") still deploys; its pre-deploy command applies the database
+      # changes instead (docs/GO-LIVE.md, section 4).
+      - name: No DATABASE_URL secret
+        if: env.DATABASE_URL == ''
+        run: echo "::notice::No DATABASE_URL secret in this GitHub environment - skipping database changes. Railway's pre-deploy command applies them."
       - uses: actions/checkout@v4
+        if: env.DATABASE_URL != ''
       - uses: pnpm/action-setup@v4
+        if: env.DATABASE_URL != ''
       - uses: actions/setup-node@v4
+        if: env.DATABASE_URL != ''
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile --filter @supplyline/server...
+        if: env.DATABASE_URL != ''
       - name: Apply database changes
+        if: env.DATABASE_URL != ''
         run: pnpm --filter @supplyline/server exec prisma migrate deploy
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
