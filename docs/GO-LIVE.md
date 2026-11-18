@@ -30,34 +30,37 @@ always go in the host's settings or the admin pages — never in code or chat.**
    The Deploy workflow runs the tests and applies database changes; Railway then deploys.
 
 ## 4. Hosting (Railway)
+Every Railway setting is in the dashboard; the exact values are in **docs/OPERATIONS.md,
+section 3**. (Railway's config-as-code files were deprecated and are no longer in the repo.)
 1. Sign up at railway.com with GitHub, and give it access to **only** the supplyline repository.
-2. New project › Deploy from GitHub repo › supplyline. Make two services from the same repo:
-   - **server** › Settings › Config-as-code: `server/railway.json` (Docker, health check
-     `/api/health`). Leave Root Directory empty (the image builds from the whole repo).
-   - **web** › Settings › Config-as-code: `apps/web/railway.json` (builds the screens and serves them).
+2. New project › Deploy from GitHub repo › supplyline. Make two services from the same repo,
+   **server** and **web**, and apply the settings from OPERATIONS.md section 3: the server builds
+   from `server/Dockerfile` (variable `RAILWAY_DOCKERFILE_PATH`), the web service builds with
+   Railpack and its own build/start commands. Leave Root Directory empty on both.
 3. Both services › Settings › Source: branch `main`, and turn on **Wait for CI** so a version
-   only goes live after the tests pass and the database is updated.
+   only goes live after the tests pass.
    **server** › Settings › Deploy › Pre-deploy Command applies database changes from the image
-   before each release: `cd server && prisma migrate deploy --config prisma.deploy.config.mjs`.
+   before each release: `prisma migrate deploy --config server/prisma.deploy.config.mjs`.
    (With it, the GitHub `production` secret `DATABASE_URL` is optional; the Deploy workflow
    skips its own migration step when the secret is missing.)
-4. Region: Settings › Deploy › Region — the closest to Canada (US West or US East). The
-   company data itself stays in Supabase Canada.
+4. Region: Settings › Deploy › Region — the closest to Canada (US West or US East). Company
+   data stays wherever the Supabase project is (section 2).
 5. **server** › Variables (Raw editor is quickest). Enter these yourself — never in chat:
-   - `NODE_ENV=production`, `SCHEDULE_TIMEZONE=America/Vancouver`, `DELIVERY_REMINDERS=on`
-   - `DATABASE_URL` (Supabase pooled connection), `STORAGE_PROVIDER=supabase`,
-     `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`
+   - `NODE_ENV=production`, `SCHEDULE_TIMEZONE=America/Vancouver`, `DELIVERY_REMINDERS=on`, `PORT=4000`
+   - `DATABASE_URL` (Supabase **Session pooler** string ending in `?sslmode=no-verify`),
+     `STORAGE_PROVIDER=supabase`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`
    - `AUTH_SECRET`: 48+ random characters. `ENCRYPTION_KEY`: 32 random bytes, base64
      (generate on your PC: `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`).
      **Keep a copy of ENCRYPTION_KEY somewhere safe — stored AI keys can't be read without it.**
    - `APP_URL=https://app.<domain>`, `CORS_ORIGINS=https://app.<domain>`
-   - Email: `EMAIL_PROVIDER` plus its key (`RESEND_API_KEY`, or the Gmail `SMTP_*` values), `EMAIL_FROM_ADDRESS`
+   - Email: `EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, `EMAIL_FROM_ADDRESS` (or the Gmail `SMTP_*` values)
    - `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT`: run
      `pnpm --filter @supplyline/server push:keys` on your PC and paste the pair.
    - Later: `STRIPE_*`, `GOOGLE_CLIENT_ID`, `PLATFORM_ANTHROPIC_API_KEY` (optional fallback).
-6. **web** › Variables: `NEXT_PUBLIC_API_URL=https://api.<domain>` (used when the screens are built).
-7. Settings › Networking › Custom domain: `api.<domain>` → server, `app.<domain>` → web.
-   Railway shows a CNAME record to add at your domain registrar; HTTPS is automatic.
+6. **web** › Variables: `NEXT_PUBLIC_API_URL=https://api.<domain>` and `PORT=3000`. Nothing else.
+7. Settings › Networking › Custom domain: `api.<domain>` → server (port 4000), `app.<domain>` → web
+   (port 3000). Railway shows a CNAME record to add at your domain registrar; HTTPS is automatic.
+   The domain's port must equal the service's `PORT` variable.
 8. Staging: Railway › Environments › New environment `staging` (branch `staging`), with its own
    variables and its own Supabase database.
 9. Moving to a Canadian host later: the server is a standard Docker image (`server/Dockerfile`).
