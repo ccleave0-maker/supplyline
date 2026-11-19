@@ -52,3 +52,12 @@ Overlaps with item 1; one of the two can serve both purposes.
 
 ## 8. Next.js upgrade
 Builds print a security advisory for Next.js 16.4.0. Upgrade and rerun the test suite.
+
+## 9. Create purchase orders from the command line (PowerShell)
+Request: raise POs from a PowerShell prompt based on a set of criteria, for example a job,
+a vendor and a list of items or a rule such as "everything under $X for job 2249 from
+vendor Y". Two possible shapes: (a) a small `bowron` command-line tool that calls the
+existing `/api/v1` purchase-order endpoints with a personal API token, taking criteria as
+flags or a CSV; (b) the same through the in-app assistant using plain-language prompts.
+Either way the server-side rules (role, company, "May buy for", approvals) still apply.
+Decide (a) or (b), and whether created POs should be drafts for review or issued directly.
