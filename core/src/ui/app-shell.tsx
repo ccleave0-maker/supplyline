@@ -234,6 +234,15 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   useTheme(activeCompany?.themeColor);
 
+  // Switching company while editing a company opens that company's settings, so the page
+  // never edits one company inside another's colours. (Pages remount on a company change,
+  // so the edit page itself can't tell a switch from an ordinary visit.)
+  const switchCompany = (id: string) => {
+    setActiveCompany(id);
+    const editingId = pathname.startsWith('/admin/companies/edit') ? new URLSearchParams(window.location.search).get('id') : null;
+    if (editingId && editingId !== id) router.replace(paths.companyEdit(id));
+  };
+
   useEffect(() => {
     document.documentElement.classList.add(platform.info.app);
   }, [platform]);
@@ -296,7 +305,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <span className="sr-only">Company</span>
                 <select
                   value={activeCompany?.id ?? ''}
-                  onChange={(e) => setActiveCompany(e.target.value)}
+                  onChange={(e) => switchCompany(e.target.value)}
                   className="min-h-12 w-full max-w-md truncate rounded-lg border border-line bg-surface px-2 font-semibold text-ink"
                 >
                   {me.companies.map((c) => (
