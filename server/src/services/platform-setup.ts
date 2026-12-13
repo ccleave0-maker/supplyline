@@ -47,13 +47,16 @@ export const orgSetupSchema = z.object({
 });
 export type OrgSetup = z.infer<typeof orgSetupSchema>;
 
-/** Safe to run again: updates what exists and adds what's missing. Returns what it did, line by line. */
-export async function runOrgSetup(cfg: OrgSetup, imagesDir?: string): Promise<string[]> {
+/**
+ * Safe to run again: updates what exists and adds what's missing. Returns what it did, line by line.
+ * The owner is the platform owner unless `ownerIsPlatformOwner` is false (sandbox trials: a plain admin).
+ */
+export async function runOrgSetup(cfg: OrgSetup, imagesDir?: string, opts: { ownerIsPlatformOwner?: boolean } = {}): Promise<string[]> {
   const log: string[] = [];
   const org = await db.organization.upsert({ where: { slug: cfg.organization.slug }, create: cfg.organization, update: { name: cfg.organization.name } });
   log.push(`Organization: ${org.name}`);
 
-  const owner = await upsertUser(org.id, { email: cfg.owner.email, name: cfg.owner.name, roles: ['ADMIN'], companyId: null, isPlatformOwner: true });
+  const owner = await upsertUser(org.id, { email: cfg.owner.email, name: cfg.owner.name, roles: ['ADMIN'], companyId: null, isPlatformOwner: opts.ownerIsPlatformOwner ?? true });
   log.push(`Owner/admin: ${owner.email}`);
 
   const byCode: Record<string, string> = {};

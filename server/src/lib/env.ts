@@ -24,6 +24,8 @@ const schema = z.object({
   SUPABASE_STORAGE_BUCKET: z.string().default('supplyline'),
   GOOGLE_CLIENT_ID: z.string().default(''),
   GEOCODER_CONTACT_EMAIL: z.string().default('you@example.com'),
+  /** Sandbox only: how long a free trial (sign-up or made by the platform owner) lasts before it is deleted */
+  SANDBOX_TRIAL_DAYS: z.coerce.number().int().min(1).max(90).default(7),
   /** Time zone for 'today' / 'tomorrow' on the load schedule and delivery reminders */
   SCHEDULE_TIMEZONE: z.string().default('America/Vancouver'),
   /** Day-before delivery reminders: run inside the server every hour (on) or not (off) */
@@ -41,6 +43,8 @@ const schema = z.object({
   VAPID_PUBLIC_KEY: z.string().default(''),
   VAPID_PRIVATE_KEY: z.string().default(''),
   VAPID_SUBJECT: z.string().default('mailto:support@example.com'),
+  /** Sandbox copy of Bowron: trial sign-ups, guided course, emails only to sandbox users */
+  SANDBOX_MODE: z.enum(['on', 'off']).default('off'),
 });
 
 export type Env = z.infer<typeof schema>;
@@ -61,3 +65,4 @@ export function env(): Env {
 
 export const isProduction = () => env().NODE_ENV === 'production';
 export const devShowLoginCode = () => !isProduction() && env().DEV_SHOW_LOGIN_CODE === 'true';
+export const isSandbox = () => env().SANDBOX_MODE === 'on';

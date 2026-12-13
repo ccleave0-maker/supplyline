@@ -44,13 +44,14 @@ function GoogleButton({ clientId, onToken }: { clientId: string; onToken: (t: st
   return <div ref={ref} className="flex min-h-12 justify-center" />;
 }
 
-const PENDING_KEY = 'login-pending';
+/** Also written by the "Try Bowron free" screen, which then sends people here to enter their code. */
+export const PENDING_KEY = 'login-pending';
 /** Codes last 10 minutes; after that start again from the email step. */
-function parsePending(raw: string | null): { email: string; at: number } | null {
+function parsePending(raw: string | null): { email: string; at: number; devCode?: string } | null {
   try {
-    const p = raw ? (JSON.parse(raw) as { email?: unknown; at?: unknown }) : null;
+    const p = raw ? (JSON.parse(raw) as { email?: unknown; at?: unknown; devCode?: unknown }) : null;
     if (!p || typeof p.email !== 'string' || typeof p.at !== 'number' || Date.now() - p.at > 10 * 60_000) return null;
-    return { email: p.email, at: p.at };
+    return { email: p.email, at: p.at, ...(typeof p.devCode === 'string' ? { devCode: p.devCode } : {}) };
   } catch {
     return null;
   }
@@ -65,6 +66,8 @@ export function LoginScreen() {
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [devCode, setDevCode] = useState<string | null>(null);
+  /** Sandbox copy only: length of the free trial (null on the live site) */
+  const [trialDays, setTrialDays] = useState<number | null>(null);
   const codeRef = useRef<HTMLInputElement>(null);
 
   // Remember a code that's on its way, so leaving to check email (or the phone closing the
@@ -74,9 +77,17 @@ export function LoginScreen() {
       const p = parsePending(raw);
       if (!p) return;
       setEmail(p.email);
+      setDevCode(p.devCode ?? null);
       setStep('code');
     });
   }, [platform]);
+
+  useEffect(() => {
+    api
+      .meta()
+      .then((m) => (m.sandbox ? api.sandbox.info().then((i) => setTrialDays(i.trialDays), () => setTrialDays(7)) : undefined))
+      .catch(() => undefined);
+  }, [api]);
 
   useEffect(() => {
     if (status === 'authenticated') router.replace(paths.home());
@@ -300,20 +311,37 @@ export function LoginScreen() {
             </form>
           )}
 
-          <p className="mt-8 text-sm text-muted">Access is by invitation. Ask your administrator if you need an account.</p>
+          {trialDays != null ? (
+            <Link
+              href={paths.tryFree()}
+              className="sl-btn group mt-8 flex items-center justify-between gap-4 rounded-xl border border-line bg-surface-2 p-4 text-ink"
+            >
+              <span>
+                <span className="block font-semibold">Try {BRANDING.productName} free for {trialDays} days</span>
+                <span className="block text-sm text-muted">Your own copy with sample companies, jobs and suppliers. No card needed.</span>
+              </span>
+              <span aria-hidden="true" className="text-xl text-brand-ink transition-transform group-hover:translate-x-1">
+                →
+              </span>
+            </Link>
+          ) : (
+            <>
+              <p className="mt-8 text-sm text-muted">Access is by invitation. Ask your administrator if you need an account.</p>
 
-          <Link
-            href={paths.pricing()}
-            className="sl-btn group mt-6 flex items-center justify-between gap-4 rounded-xl border border-line bg-surface-2 p-4 text-ink"
-          >
-            <span>
-              <span className="block font-semibold">New to {BRANDING.productName}?</span>
-              <span className="block text-sm text-muted">See pricing and start a subscription</span>
-            </span>
-            <span aria-hidden="true" className="text-xl text-brand-ink transition-transform group-hover:translate-x-1">
-              →
-            </span>
-          </Link>
+              <Link
+                href={paths.pricing()}
+                className="sl-btn group mt-6 flex items-center justify-between gap-4 rounded-xl border border-line bg-surface-2 p-4 text-ink"
+              >
+                <span>
+                  <span className="block font-semibold">New to {BRANDING.productName}?</span>
+                  <span className="block text-sm text-muted">See pricing and start a subscription</span>
+                </span>
+                <span aria-hidden="true" className="text-xl text-brand-ink transition-transform group-hover:translate-x-1">
+                  →
+                </span>
+              </Link>
+            </>
+          )}
         </main>
 
         <footer className="relative flex justify-center gap-6 text-sm text-muted">

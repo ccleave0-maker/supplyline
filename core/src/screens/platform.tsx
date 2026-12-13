@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { PLANS, type OrgListItem, type OrgUpdateInput } from '../models';
 import { usePlatform } from '@supplyline/platform';
 import { Badge, Button, Card, Checkbox, ErrorBanner, PageHeader, PageLoading, SelectField, TextArea, TextField } from '../ui/components';
@@ -24,6 +24,7 @@ export function PlatformScreen() {
       <PageHeader title="Platform" subtitle="Customer organizations. Each one is fully separate." />
       <ErrorBanner error={orgs.error} onRetry={orgs.reload} />
       {orgs.loading && !orgs.data ? <PageLoading /> : (orgs.data ?? []).map((o) => <OrgCard key={o.id} org={o} onChanged={orgs.reload} />)}
+      <SandboxTrialCard onCreated={orgs.reload} />
       <DesktopReleaseCard />
 
       <form
@@ -55,6 +56,53 @@ export function PlatformScreen() {
         </Card>
       </form>
     </div>
+  );
+}
+
+/** Sandbox copy only: start a free trial (sample companies, jobs and suppliers) for someone. */
+function SandboxTrialCard({ onCreated }: { onCreated: () => void }) {
+  const { api } = useAuthed();
+  const [trialDays, setTrialDays] = useState<number | null>(null);
+  const [form, setForm] = useState({ name: '', email: '', companyName: '' });
+  const [done, setDone] = useState<string | null>(null);
+  useEffect(() => {
+    api
+      .meta()
+      .then((m) => (m.sandbox ? api.sandbox.info().then((i) => setTrialDays(i.trialDays)) : undefined))
+      .catch(() => undefined);
+  }, [api]);
+  const create = useAction(async () => {
+    await api.platform.createTrial({ name: form.name, email: form.email, companyName: form.companyName.trim() || undefined });
+    setDone(form.email.trim().toLowerCase());
+    setForm({ name: '', email: '', companyName: '' });
+    onCreated();
+  });
+  if (trialDays == null) return null;
+  const err = (f: string) => fieldError(create.error, f);
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        setDone(null);
+        void create.run();
+      }}
+    >
+      <Card title="Start a free trial for someone">
+        <p className="mb-3 text-muted">They get their own copy with sample companies, a yard, jobs and suppliers, and an email telling them how to sign in. It’s deleted after {trialDays} days.</p>
+        <ErrorBanner error={create.error} />
+        {done && <p className="mb-3 rounded-lg bg-surface-2 p-3 text-ink">Trial started. We emailed {done} how to sign in.</p>}
+        <div className="grid gap-4 sm:grid-cols-3">
+          <TextField label="Their name" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} error={err('name')} />
+          <TextField label="Their email" type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} error={err('email')} />
+          <TextField label="Their company" hint="Optional" value={form.companyName} onChange={(e) => setForm({ ...form, companyName: e.target.value })} error={err('companyName')} />
+        </div>
+        <div className="mt-4">
+          <Button type="submit" busy={create.busy}>
+            Start trial
+          </Button>
+        </div>
+      </Card>
+    </form>
   );
 }
 

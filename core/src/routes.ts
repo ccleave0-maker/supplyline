@@ -7,6 +7,8 @@ export const ROUTES = routes as readonly { path: string; screen: string }[];
 export const paths = {
   home: () => '/',
   login: () => '/login/',
+  /** Sandbox copy only: "Try Bowron free" */
+  tryFree: () => '/try/',
   sites: (type?: 'JOB' | 'YARD') => (type ? `/sites/?type=${type}` : '/sites/'),
   site: (id: string) => `/sites/view/?id=${encodeURIComponent(id)}`,
   siteEdit: (id: string) => `/sites/edit/?id=${encodeURIComponent(id)}`,

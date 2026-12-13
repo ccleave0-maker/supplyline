@@ -7,6 +7,7 @@ import { SESSION_DAYS, type AuthContext } from '../lib/auth';
 import { hashSecret, randomToken, safeEqual, sixDigitCode } from '../lib/crypto';
 import { devShowLoginCode, env } from '../lib/env';
 import { badRequest, conflict, tooMany, unauthorized } from '../lib/errors';
+import { sandboxTrialEnded, TRIAL_ENDED_MESSAGE } from '../lib/trial';
 import { sendEmail } from '../integrations/email';
 import { buildMe } from './me';
 
@@ -110,9 +111,10 @@ export async function signInWithGoogle(idToken: string, client: ClientInfo): Pro
 
 /** Finds the user for an email, or turns a pending invite into a user. */
 async function resolveUserForLogin(email: string, provider: 'EMAIL' | 'GOOGLE', subject: string): Promise<string> {
-  const existing = await db.user.findUnique({ where: { email } });
+  const existing = await db.user.findUnique({ where: { email }, include: { organization: { select: { settings: true, trialEndsAt: true } } } });
   if (existing) {
     if (!existing.active || existing.deletedAt) throw unauthorized('Your access has been removed. Contact your administrator.');
+    if (sandboxTrialEnded(existing.organization)) throw unauthorized(TRIAL_ENDED_MESSAGE);
     await db.authIdentity.upsert({
       where: { provider_providerSubject: { provider, providerSubject: subject } },
       create: { userId: existing.id, provider, providerSubject: subject },
@@ -124,6 +126,8 @@ async function resolveUserForLogin(email: string, provider: 'EMAIL' | 'GOOGLE', 
 
   const invite = await findActiveInvite(email);
   if (!invite) throw unauthorized(NOT_INVITED);
+  const invitedTo = await db.organization.findUnique({ where: { id: invite.organizationId }, select: { settings: true, trialEndsAt: true } });
+  if (invitedTo && sandboxTrialEnded(invitedTo)) throw unauthorized(TRIAL_ENDED_MESSAGE);
 
   return db.$transaction(async (tx) => {
     const name = invite.name?.trim() || email.split('@')[0]!;

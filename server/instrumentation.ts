@@ -3,7 +3,17 @@
 // an outside scheduler calls /api/cron/reminders instead).
 export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs' || process.env.NODE_ENV === 'test') return;
-  const { env } = await import('./src/lib/env');
+  const { env, isSandbox } = await import('./src/lib/env');
+  // Sandbox copy only: delete trials whose end date has passed (and everything in them), daily.
+  if (isSandbox()) {
+    const { cleanupExpiredSandboxTrials } = await import('./src/services/sandbox');
+    const cleanup = () =>
+      cleanupExpiredSandboxTrials()
+        .then((r) => (r.deleted.length || r.failed.length) && console.log(`[sandbox] deleted ${r.deleted.length} expired trial(s), ${r.failed.length} failed`))
+        .catch((e) => console.error('[sandbox] trial cleanup failed', e));
+    setTimeout(cleanup, 5 * 60_000);
+    setInterval(cleanup, 24 * 60 * 60_000).unref();
+  }
   if (env().DELIVERY_REMINDERS === 'off') return;
   const { sendDeliveryReminders } = await import('./src/services/schedule');
   const { runPoFollowUps } = await import('./src/services/purchasing');
