@@ -181,20 +181,23 @@ export async function sendEmail(
 }
 
 /**
- * The sandbox copy of Bowron may only email people who use the sandbox: its users, or people
- * invited to it. Anything else (a vendor, a customer, a site contact) goes to the
- * organization's admins instead, with a note saying who it would have gone to in the live
- * system. Returns null when nobody in the sandbox can receive it.
+ * The sandbox copy of Bowron may only email people who use the sandbox: its users (there are
+ * no invitations in the sandbox; colleagues start their own trial). Anything else (a vendor,
+ * a customer, a site contact) goes to the organization's admins instead, with a note saying
+ * who it would have gone to in the live system. The one exception: a sign-in code may go to
+ * someone who has just asked for a free trial ("Try Bowron free"), so they can prove the
+ * email is theirs. Returns null when nobody in the sandbox can receive it.
  */
-export async function sandboxReroute(organizationId: string | null, msg: OutgoingEmail): Promise<OutgoingEmail | null> {
+export async function sandboxReroute(organizationId: string | null, msg: OutgoingEmail, opts: { relatedType?: string | null } = {}): Promise<OutgoingEmail | null> {
   const norm = (e: string) => e.trim().toLowerCase();
   const all = [...new Set([...msg.to, ...(msg.cc ?? [])].map(norm))];
   const scope = organizationId ? { organizationId } : {};
-  const [users, invites] = await Promise.all([
-    db.user.findMany({ where: { ...scope, email: { in: all }, active: true, deletedAt: null }, select: { email: true } }),
-    db.invite.findMany({ where: { ...scope, email: { in: all }, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, select: { email: true } }),
-  ]);
-  const allowed = new Set([...users, ...invites].map((u) => norm(u.email)));
+  const users = await db.user.findMany({ where: { ...scope, email: { in: all }, active: true, deletedAt: null }, select: { email: true } });
+  const allowed = new Set(users.map((u) => norm(u.email)));
+  if (!organizationId && opts.relatedType === 'login') {
+    const { hasPendingSignup } = await import('../../services/sandbox');
+    for (const e of all) if (!allowed.has(e) && (await hasPendingSignup(e))) allowed.add(e);
+  }
   const keep = (list: string[]) => [...new Set(list.map(norm).filter((e) => allowed.has(e)))];
   const blocked = all.filter((e) => !allowed.has(e));
   let to = keep(msg.to);
@@ -226,8 +229,8 @@ export async function deliverRecord(recordId: string, msg: OutgoingEmail): Promi
 
   // Every email passes through here (new ones and reviewed ones), so the sandbox rule lives here.
   if (isSandbox()) {
-    const row = await db.emailOutbox.findUnique({ where: { id: recordId }, select: { organizationId: true } });
-    const rerouted = await sandboxReroute(row?.organizationId ?? null, msg);
+    const row = await db.emailOutbox.findUnique({ where: { id: recordId }, select: { organizationId: true, relatedType: true } });
+    const rerouted = await sandboxReroute(row?.organizationId ?? null, msg, { relatedType: row?.relatedType });
     if (!rerouted) {
       await db.emailOutbox.update({
         where: { id: recordId },

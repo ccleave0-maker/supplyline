@@ -9,6 +9,7 @@ import { paths } from '../routes';
 import { ColorModeToggle } from '../ui/color-mode';
 import { Button, ErrorBanner, PageLoading, TextField } from '../ui/components';
 import { fieldError, useAction } from '../ui/hooks';
+import { loadApiMeta } from '../ui/meta';
 import { useSession } from '../ui/session';
 import { applyTheme } from '../ui/theme';
 import { PENDING_KEY } from './login';
@@ -23,6 +24,9 @@ export function TryScreen() {
   const { api, status } = useSession();
   /** null while checking; 0 when free trials aren't offered here (the live site) */
   const [trialDays, setTrialDays] = useState<number | null>(null);
+  /** Couldn't find out (offline, server busy): shown with a Retry button */
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const [attempt, setAttempt] = useState(0);
   const [form, setForm] = useState({ name: '', email: '', companyName: '' });
 
   useEffect(() => applyTheme(null), []);
@@ -30,11 +34,25 @@ export function TryScreen() {
     if (status === 'authenticated') router.replace(paths.home());
   }, [status, router]);
   useEffect(() => {
-    api
-      .meta()
-      .then((m) => (m.sandbox ? api.sandbox.info().then((i) => setTrialDays(i.trialDays)) : setTrialDays(0)))
-      .catch(() => setTrialDays(0));
-  }, [api]);
+    let cancelled = false;
+    setLoadError(null);
+    (async () => {
+      const m = await loadApiMeta(api);
+      if (!m.sandbox) return 0;
+      try {
+        return (await api.sandbox.info()).trialDays;
+      } catch (e) {
+        if ((e as { status?: number }).status === 404) return 0; // not the sandbox after all
+        throw e;
+      }
+    })().then(
+      (days) => !cancelled && setTrialDays(days),
+      (e) => !cancelled && setLoadError(e),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [api, attempt]);
 
   const start = useAction(async () => {
     const email = form.email.trim().toLowerCase();
@@ -58,7 +76,9 @@ export function TryScreen() {
       </div>
 
       <main className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center py-10">
-        {trialDays === null ? (
+        {loadError ? (
+          <ErrorBanner error={loadError} onRetry={() => setAttempt((n) => n + 1)} />
+        ) : trialDays === null ? (
           <PageLoading />
         ) : trialDays === 0 ? (
           <>

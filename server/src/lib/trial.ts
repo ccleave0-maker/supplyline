@@ -18,3 +18,6 @@ export function sandboxTrialEnded(org: { settings: unknown; trialEndsAt: Date | 
 export function trialDaysLeft(trialEndsAt: Date, now = new Date()): number {
   return Math.max(0, Math.ceil((trialEndsAt.getTime() - now.getTime()) / 86_400_000));
 }
+
+/** No invitations in the sandbox: each person proves their own email by starting a trial. */
+export const SANDBOX_NO_INVITES_MESSAGE = 'In the sandbox, colleagues start their own free trial at /try';

@@ -1,7 +1,10 @@
 // Sandbox copy of Bowron (SANDBOX_MODE=on): free trials with a made-up company setup.
 //
-//  - "Try Bowron free" (public sign-up) and the platform owner's "Start a trial" both
-//    make a trial organization: plan TRIAL, trialEndsAt = now + SANDBOX_TRIAL_DAYS,
+//  - "Try Bowron free" (public sign-up) only stores the request and emails a sign-in code;
+//    the trial is made when that code is entered (verifyLoginCode → completeSandboxSignup),
+//    i.e. once the person has shown the email is theirs. At most NEW_TRIALS_PER_DAY a day.
+//  - The platform owner's "Start a trial for someone" makes one straight away.
+//  - A trial organization: plan TRIAL, trialEndsAt = now + SANDBOX_TRIAL_DAYS,
 //    settings.sandboxTrial = true, the person as its admin, fictional companies, a yard,
 //    jobs and suppliers (all @example.com).
 //  - Once trialEndsAt has passed its people can't sign in or use the API (lib/trial.ts).
@@ -21,12 +24,35 @@ import { rateLimit } from '../lib/rate-limit';
 import { isSandboxTrial } from '../lib/trial';
 import { sendEmail } from '../integrations/email';
 import { storageFor, type StorageKind } from '../integrations/storage';
-import { requestLoginCode, type ClientInfo } from './auth';
+import { requestLoginCode, sendLoginCode, type ClientInfo } from './auth';
 import { orgSetupSchema, runOrgSetup, type OrgSetup } from './platform-setup';
 
-/** Sign-ups per IP per hour, and new trials per day for the whole sandbox. */
+/** Sign-up requests per IP per hour, and sign-up trials made per day for the whole sandbox. */
 export const SIGNUPS_PER_IP_PER_HOUR = 5;
 export const NEW_TRIALS_PER_DAY = 50;
+/** A sign-up waits this long for its code to be entered. */
+export const PENDING_SIGNUP_MINUTES = 30;
+export const TRIALS_FULL_MESSAGE = 'Free trials are full for today, please try again tomorrow.';
+
+/** Pending sign-ups live in PlatformSetting (no table of their own). */
+export const pendingSignupKey = (email: string) => `sandbox-signup:${email}`;
+interface PendingSignup {
+  name: string;
+  companyName: string | null;
+  createdAt: string;
+}
+function readPending(value: unknown): PendingSignup | null {
+  const v = value as Partial<PendingSignup> | null;
+  if (!v || typeof v.name !== 'string' || !v.name || typeof v.createdAt !== 'string') return null;
+  if (Date.now() - Date.parse(v.createdAt) > PENDING_SIGNUP_MINUTES * 60_000) return null;
+  return { name: v.name, companyName: typeof v.companyName === 'string' ? v.companyName : null, createdAt: v.createdAt };
+}
+
+/** True while an email has a sign-up waiting for its code (the sandbox lets the code email through). */
+export async function hasPendingSignup(email: string): Promise<boolean> {
+  const row = await db.platformSetting.findUnique({ where: { key: pendingSignupKey(email) } });
+  return !!readPending(row?.value);
+}
 
 /** Everything here answers 404 on the live site. */
 export function assertSandbox(): void {
@@ -130,20 +156,55 @@ export async function createSandboxTrial(input: SandboxSignupInput, source: 'sig
 }
 
 /**
- * Public "Try Bowron free". Always answers the same way (so it can't be used to find out
- * who has an account) and emails a sign-in code.
+ * Public "Try Bowron free": stores the request and emails a sign-in code. Nothing is made
+ * until the code is entered. Answers the same way, doing the same work, whether or not the
+ * email already has an account (so it can't be used to find out who does).
  */
 export async function sandboxSignup(input: SandboxSignupInput, client: ClientInfo): Promise<RequestCodeResult> {
   assertSandbox();
-  const ip = client.ip ?? 'local';
-  rateLimit(`sandbox-signup:${ip}`, SIGNUPS_PER_IP_PER_HOUR, 60 * 60_000, 'Too many sign-ups from here. Try again in an hour.');
+  // Note: keyed by the first X-Forwarded-For entry, like the other limits. The daily cap
+  // (counted when trials are actually made) is what really bounds sign-ups.
+  rateLimit(`sandbox-signup:${client.ip ?? 'local'}`, SIGNUPS_PER_IP_PER_HOUR, 60 * 60_000, 'Too many sign-ups from here. Try again in an hour.');
   const email = normalizeEmail(input.email);
-  if (!(await db.user.findUnique({ where: { email }, select: { id: true } }))) {
-    rateLimit('sandbox-signup:all', NEW_TRIALS_PER_DAY, 86_400_000, 'We’ve had a lot of sign-ups today. Please try again tomorrow.');
-    await createSandboxTrial(input, 'signup');
-  }
-  const sent = await requestLoginCode(email, client);
+  const pending: PendingSignup = { name: input.name.trim(), companyName: input.companyName?.trim() || null, createdAt: new Date().toISOString() };
+  await db.platformSetting.upsert({ where: { key: pendingSignupKey(email) }, create: { key: pendingSignupKey(email), value: { ...pending } }, update: { value: { ...pending } } });
+  const user = await db.user.findUnique({ where: { email }, select: { id: true } });
+  // Existing account: the ordinary sign-in code (and the request above is dropped at sign-in).
+  const sent = user ? await requestLoginCode(email, client) : await sendLoginCode(email, null, client);
   return sent.devCode ? { ok: true, devCode: sent.devCode } : { ok: true };
+}
+
+/** Sign-up trials made in the last 24 hours (from the database, so every server counts the same). */
+async function signupTrialsToday(): Promise<number> {
+  return db.organization.count({
+    where: {
+      createdAt: { gt: new Date(Date.now() - 86_400_000) },
+      AND: [{ settings: { path: ['sandboxTrial'], equals: true } }, { settings: { path: ['trialSource'], equals: 'signup' } }],
+    },
+  });
+}
+
+/**
+ * Called by verifyLoginCode (sandbox only) once the code is right: if this email has no
+ * account yet but a sign-up waiting, make the trial now. Throws when today's trials are full.
+ */
+export async function completeSandboxSignup(email: string): Promise<void> {
+  if (!isSandbox()) return;
+  const key = pendingSignupKey(email);
+  const row = await db.platformSetting.findUnique({ where: { key } });
+  if (!row) return;
+  if (await db.user.findUnique({ where: { email }, select: { id: true } })) {
+    await db.platformSetting.deleteMany({ where: { key } });
+    return;
+  }
+  const pending = readPending(row.value);
+  if (!pending) {
+    await db.platformSetting.deleteMany({ where: { key } });
+    return; // too old: the ordinary sign-in rules apply ("hasn't been invited")
+  }
+  if ((await signupTrialsToday()) >= NEW_TRIALS_PER_DAY) throw new ApiError(429, 'trials_full', TRIALS_FULL_MESSAGE);
+  await createSandboxTrial({ name: pending.name, email, companyName: pending.companyName ?? undefined }, 'signup');
+  await db.platformSetting.deleteMany({ where: { key } });
 }
 
 /** Platform owner: start a trial for someone (sandbox only) and email them how to sign in. */
@@ -172,11 +233,22 @@ export async function createTrialForSomeone(auth: AuthContext, input: TrialCreat
 
 // ───────────────────────── Expiry and cleanup ─────────────────────────
 
-/** Deletes every sandbox trial whose end date has passed. Does nothing unless SANDBOX_MODE=on. */
-export async function cleanupExpiredSandboxTrials(now = new Date()): Promise<{ deleted: string[]; failed: string[] }> {
+/** Sign-ups whose code was never entered (older than PENDING_SIGNUP_MINUTES). */
+export async function cleanupStalePendingSignups(now = new Date()): Promise<number> {
+  const r = await db.platformSetting.deleteMany({ where: { key: { startsWith: 'sandbox-signup:' }, updatedAt: { lt: new Date(now.getTime() - PENDING_SIGNUP_MINUTES * 60_000) } } });
+  return r.count;
+}
+
+/**
+ * Deletes every sandbox trial whose end date has passed, and sign-ups whose code was never
+ * entered. Does nothing unless SANDBOX_MODE=on. `onlyIds` limits it to those organizations (tests).
+ */
+export async function cleanupExpiredSandboxTrials(opts: { now?: Date; onlyIds?: string[] } = {}): Promise<{ deleted: string[]; failed: string[] }> {
   if (!isSandbox()) return { deleted: [], failed: [] };
+  const now = opts.now ?? new Date();
+  if (!opts.onlyIds) await cleanupStalePendingSignups(now);
   const expired = await db.organization.findMany({
-    where: { trialEndsAt: { lte: now }, settings: { path: ['sandboxTrial'], equals: true } },
+    where: { trialEndsAt: { lte: now }, settings: { path: ['sandboxTrial'], equals: true }, ...(opts.onlyIds ? { id: { in: opts.onlyIds } } : {}) },
     select: { id: true, settings: true },
   });
   const deleted: string[] = [];
@@ -209,11 +281,19 @@ export async function cleanupExpiredSandboxTrials(now = new Date()): Promise<{ d
 //     change nothing — that would mean touching another organization.
 //  4. Delete, in one transaction: clear the optional links between the rows found (this
 //     breaks reference loops such as site → file → rental → site), then delete table by
-//     table, children before parents. Sign-in codes and number counters (keyed by email
-//     and by company / job id, not by foreign keys) go too. Stored files are removed from
+//     table, children before parents. Things keyed by text rather than foreign keys go
+//     too: sign-in codes, org-less outbox emails and pending sign-ups for its people's
+//     (and invitees') emails, number counters (company / job id), platform settings whose
+//     key names the organization (e.g. pmWeekly:<orgId>). Stored files are removed from
 //     storage once the transaction has committed.
+//
+// Shared tables (SHARED_TABLES) are never deleted from: the error log keeps one row per
+// distinct error for everyone, with the organization / person of its first occurrence, so
+// those links are cleared instead.
 
 const q = (ident: string) => `"${ident.replace(/"/g, '""')}"`;
+/** Rows shared across organizations: unlinked (organizationId / userId set to NULL), never deleted. */
+const SHARED_TABLES = new Set(['ErrorEvent']);
 
 interface ForeignKey {
   child: string;
@@ -265,7 +345,7 @@ async function readCatalog(tx: Tx) {
   return { tables, fks };
 }
 
-/** What deleteOrganizationCompletely removed, per table. */
+/** What deleteOrganizationCompletely removed, per table (shared rows it only unlinked: "<table> (unlinked, kept)"). */
 export type DeleteReport = Record<string, number>;
 
 export async function deleteOrganizationCompletely(orgId: string): Promise<DeleteReport> {
@@ -292,7 +372,7 @@ export async function deleteOrganizationCompletely(orgId: string): Promise<Delet
       // 1. Start.
       add('Organization', [orgId]);
       for (const [t, info] of tables) {
-        if (!info.columns.has('organizationId') || !info.hasId) continue;
+        if (!info.columns.has('organizationId') || !info.hasId || SHARED_TABLES.has(t)) continue;
         const rows = await tx.$queryRawUnsafe<{ id: string }[]>(`SELECT id::text AS id FROM ${q(t)} WHERE ${q('organizationId')} = $1`, orgId);
         add(t, rows.map((r) => r.id));
       }
@@ -337,8 +417,12 @@ export async function deleteOrganizationCompletely(orgId: string): Promise<Delet
         if (outside[0]!.n > 0) throw new Error(`Refusing to delete: ${outside[0]!.n} ${f.child} row(s) outside this organization point at it (${f.child}.${f.column})`);
       }
 
-      // Things keyed by email / id text rather than a foreign key.
-      const emails = (await tx.user.findMany({ where: { organizationId: orgId }, select: { email: true } })).map((u) => u.email);
+      // Things keyed by email / id text rather than a foreign key. Invitees' emails count too,
+      // unless that address is someone's account in another organization.
+      const userEmails = (await tx.user.findMany({ where: { organizationId: orgId }, select: { email: true } })).map((u) => u.email);
+      const inviteEmails = [...new Set((await tx.invite.findMany({ where: { organizationId: orgId }, select: { email: true } })).map((i) => i.email))];
+      const elsewhere = new Set((await tx.user.findMany({ where: { email: { in: inviteEmails }, organizationId: { not: orgId } }, select: { email: true } })).map((u) => u.email));
+      const emails = [...new Set([...userEmails, ...inviteEmails.filter((e) => !elsewhere.has(e))])];
       const keyIds = [...idsOf('Company'), ...idsOf('Site')];
       files.push(...(await tx.fileAsset.findMany({ where: { organizationId: orgId }, select: { provider: true, storageKey: true } })).map((f) => ({ provider: f.provider as StorageKind, storageKey: f.storageKey })));
 
@@ -377,21 +461,34 @@ export async function deleteOrganizationCompletely(orgId: string): Promise<Delet
       }
 
       if (emails.length) {
-        const n = await tx.loginCode.deleteMany({ where: { email: { in: emails } } });
-        if (n.count) out.LoginCode = n.count;
+        const codes = await tx.loginCode.deleteMany({ where: { email: { in: emails } } });
+        if (codes.count) out.LoginCode = codes.count;
+        // Org-less emails to them (e.g. a sign-in code sent before they had an account).
+        const mail = await tx.emailOutbox.deleteMany({ where: { organizationId: null, OR: [{ to: { hasSome: emails } }, { cc: { hasSome: emails } }] } });
+        if (mail.count) out.EmailOutbox = (out.EmailOutbox ?? 0) + mail.count;
       }
+      // Platform settings that name the organization (pmWeekly:<orgId> …) or hold a pending sign-up for its people.
+      const settings = await tx.platformSetting.deleteMany({
+        where: { OR: [{ key: { contains: orgId } }, ...(emails.length ? [{ key: { in: emails.map(pendingSignupKey) } }] : [])] },
+      });
+      if (settings.count) out.PlatformSetting = settings.count;
       if (keyIds.length) {
         const n = await tx.$executeRawUnsafe(`DELETE FROM "Counter" WHERE split_part("key", ':', 2) = ANY($1::text[])`, keyIds);
         if (n) out.Counter = n;
       }
-      // Log rows with no organization that name one of its people (e.g. a failed sign-in).
+      // Audit rows with no organization that name one of its people (e.g. a failed sign-in).
       const userIds = idsOf('User');
       if (userIds.length) {
-        for (const t of ['AuditLog', 'ErrorEvent']) {
-          if (!tables.get(t)?.columns.has('userId')) continue;
-          const n = await tx.$executeRawUnsafe(`DELETE FROM ${q(t)} WHERE ${q('organizationId')} IS NULL AND ${q('userId')} = ANY($1::text[])`, userIds);
-          if (n) out[t] = (out[t] ?? 0) + n;
-        }
+        const n = await tx.auditLog.deleteMany({ where: { organizationId: null, userId: { in: userIds } } });
+        if (n.count) out.AuditLog = (out.AuditLog ?? 0) + n.count;
+      }
+      // Shared rows: keep them, but forget the organization and its people.
+      for (const t of SHARED_TABLES) {
+        const cols = tables.get(t)?.columns;
+        if (!cols?.has('organizationId')) continue;
+        let n = await tx.$executeRawUnsafe(`UPDATE ${q(t)} SET "organizationId" = NULL${cols.has('userId') ? ', "userId" = NULL' : ''} WHERE "organizationId" = $1`, orgId);
+        if (cols.has('userId') && userIds.length) n += await tx.$executeRawUnsafe(`UPDATE ${q(t)} SET "userId" = NULL WHERE "userId" = ANY($1::text[])`, userIds);
+        if (n) out[`${t} (unlinked, kept)`] = n;
       }
       return out;
     },

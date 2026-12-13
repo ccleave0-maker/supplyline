@@ -10,6 +10,7 @@ import { paths } from '../routes';
 import { ColorModeToggle } from '../ui/color-mode';
 import { Button, CompanyMark, ErrorBanner, TextField } from '../ui/components';
 import { fieldError, useAction } from '../ui/hooks';
+import { useApiMeta } from '../ui/meta';
 import { useSession } from '../ui/session';
 import { applyTheme } from '../ui/theme';
 
@@ -66,7 +67,8 @@ export function LoginScreen() {
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [devCode, setDevCode] = useState<string | null>(null);
-  /** Sandbox copy only: length of the free trial (null on the live site) */
+  /** Sandbox copy only: "Try Bowron free" (with the trial's length once known) */
+  const sandbox = !!useApiMeta()?.sandbox;
   const [trialDays, setTrialDays] = useState<number | null>(null);
   const codeRef = useRef<HTMLInputElement>(null);
 
@@ -83,11 +85,12 @@ export function LoginScreen() {
   }, [platform]);
 
   useEffect(() => {
-    api
-      .meta()
-      .then((m) => (m.sandbox ? api.sandbox.info().then((i) => setTrialDays(i.trialDays), () => setTrialDays(7)) : undefined))
-      .catch(() => undefined);
-  }, [api]);
+    if (!sandbox) return;
+    api.sandbox.info().then(
+      (i) => setTrialDays(i.trialDays),
+      () => setTrialDays(null),
+    );
+  }, [api, sandbox]);
 
   useEffect(() => {
     if (status === 'authenticated') router.replace(paths.home());
@@ -311,13 +314,15 @@ export function LoginScreen() {
             </form>
           )}
 
-          {trialDays != null ? (
+          {sandbox ? (
             <Link
               href={paths.tryFree()}
               className="sl-btn group mt-8 flex items-center justify-between gap-4 rounded-xl border border-line bg-surface-2 p-4 text-ink"
             >
               <span>
-                <span className="block font-semibold">Try {BRANDING.productName} free for {trialDays} days</span>
+                <span className="block font-semibold">
+                  Try {BRANDING.productName} free{trialDays ? ` for ${trialDays} days` : ''}
+                </span>
                 <span className="block text-sm text-muted">Your own copy with sample companies, jobs and suppliers. No card needed.</span>
               </span>
               <span aria-hidden="true" className="text-xl text-brand-ink transition-transform group-hover:translate-x-1">

@@ -1,20 +1,17 @@
 import { trialCreateInput } from '@supplyline/core/models';
-import { authenticate } from '@/lib/auth';
-import { ApiError } from '@/lib/errors';
+import { isSandbox } from '@/lib/env';
+import { notFound } from '@/lib/errors';
 import { parseJson, route } from '@/lib/http';
-import { assertSandbox, createTrialForSomeone } from '@/services/sandbox';
+import { createTrialForSomeone } from '@/services/sandbox';
 
-// Platform owner: start a sandbox trial for someone. On the live site this answers 404
-// before anything else (even before sign-in is checked), so it can't be told apart from a
-// route that doesn't exist.
-export const { POST, OPTIONS } = route({
-  POST: {
-    public: true,
-    handler: async ({ req }) => {
-      assertSandbox();
-      const auth = await authenticate(req);
-      if (auth.mfaPending) throw new ApiError(403, 'mfa_required', 'Enter the code from your authenticator app to continue.');
-      return createTrialForSomeone(auth, await parseJson(req, trialCreateInput));
-    },
-  },
+/** Platform owner: start a free trial for someone. Sandbox copy of Bowron only. */
+const sandbox = route({
+  POST: async ({ req, auth }) => createTrialForSomeone(auth, await parseJson(req, trialCreateInput)),
 });
+
+/** Outside the sandbox the endpoint doesn’t exist: 404 for every method, before sign-in or any rate limit. */
+const hidden = async () =>
+  Response.json({ error: { code: 'not_found', message: notFound('Page').message } }, { status: 404, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+
+export const POST: typeof sandbox.POST = (req, ctx) => (isSandbox() ? sandbox.POST(req, ctx) : hidden());
+export const OPTIONS: typeof sandbox.OPTIONS = (req, ctx) => (isSandbox() ? sandbox.OPTIONS(req, ctx) : hidden());
