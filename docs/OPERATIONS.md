@@ -200,7 +200,59 @@ Squash and merge one at a time, then check https://api.bowron.net/api/health a f
 later. Never merge a red one. Treat major upgrades as normal code changes and try the app
 locally first when the package is user-facing (Next, React, Prisma, Tauri, Capacitor).
 
-## 10. Known gaps
+## 10. The sandbox (a separate copy of Bowron to try things in)
+
+A full copy of Bowron that staff and prospects can use freely. Nothing in it touches the live
+site, and it is safe to break.
+
+| Piece | Where |
+|---|---|
+| App | https://sandbox-web-production-dc352779.up.railway.app |
+| API | https://sandbox-server-production-1cdbf5d1.up.railway.app |
+| Railway services | **sandbox-server**, **sandbox-web** (same project, environment production) |
+| Database | its own database `bowron_sandbox` inside the Railway **Postgres** service |
+| Files | volume `sandbox-server-volume` at `/app/server/.storage` (`STORAGE_PROVIDER=local`) |
+
+**How it differs from the live site**
+- `SANDBOX_MODE=on` on sandbox-server. Every page shows "Sandbox: nothing here is real".
+- **Email:** it sends through the same Resend account (`RESEND_API_KEY` and `EMAIL_FROM_ADDRESS`
+  are references to the live server's variables, not copies), but only to people who use the
+  sandbox. Anything addressed to an outsider (a vendor, a customer) goes to the organization's
+  admins instead, with a note saying who it would have gone to. See
+  `server/src/integrations/email/index.ts` (`sandboxReroute`).
+- Its own `AUTH_SECRET` and `ENCRYPTION_KEY`: sign-ins and stored keys don't carry over.
+- Guided course on Home (7 steps) that ticks itself as people work.
+- **Free trials:** "Try Bowron free for 7 days" on the sign-in screen opens `/try`. A trial is created
+  only after the person enters the code emailed to them; they become admin of their own organization
+  filled with made-up companies, a yard, jobs and suppliers. The platform owner can also start a trial
+  for someone from the Platform screen. Trial length: `SANDBOX_TRIAL_DAYS` (default 7).
+- **Expiry and clean-up:** when a trial ends its people can't sign in; once a day the sandbox deletes
+  expired trials and everything that belongs to them (`server/src/services/sandbox.ts`).
+- **Limits:** 5 sign-ups per address per hour, 300 sign-up emails and 50 new trials per day. When the
+  day's trials are used up, people see "Free trials are full for today".
+- **No invitations** in the sandbox (they could be abused to email anyone from Bowron's sender); each
+  colleague starts their own trial.
+- Deploys the same way as the live site: from `main`, after CI passes (auto deploy and wait for
+  CI are on for both sandbox services).
+
+**Railway settings** are the same as the live services in section 3, except: sandbox-server
+`DATABASE_URL` points at `bowron_sandbox`
+(`postgresql://${{Postgres.PGUSER}}:${{Postgres.PGPASSWORD}}@${{Postgres.RAILWAY_PRIVATE_DOMAIN}}:${{Postgres.PGPORT}}/bowron_sandbox`),
+`EMAIL_FROM_NAME=Bowron Sandbox`, `APP_URL`/`CORS_ORIGINS` are the sandbox app address, and
+sandbox-web `NEXT_PUBLIC_API_URL` is the sandbox API address.
+
+**The Postgres service's original database (`railway`)** still holds data from before the live
+site moved to Supabase. The sandbox doesn't use it, and it was left untouched on purpose
+(Railway backups need the Pro plan). Delete it only after deciding the old data isn't needed.
+
+**To switch the sandbox off:** Railway › sandbox-server and sandbox-web › Settings › Danger ›
+remove the services, or just pause them. The live site doesn't depend on them.
+
+**To start it over empty:** change sandbox-server `DATABASE_URL` to a new database name (for
+example `bowron_sandbox2`) and deploy; the migration step creates the database. Then drop the old
+one when convenient.
+
+## 11. Known gaps
 
 - Data lives in the US (Supabase us-east-1, Railway US West), not Canada as GO-LIVE intended.
   Moving means a new Supabase project in ca-central-1 and a database copy.
