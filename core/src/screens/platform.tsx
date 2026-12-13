@@ -210,7 +210,7 @@ function DesktopReleaseCard() {
   return (
     <Card title="PC app updates">
       <p className="mb-2 text-muted">
-        Now offered: {current.data ? `${current.data.version} (${new Date(current.data.pubDate).toLocaleDateString()})` : 'nothing yet'}. Build with “pnpm desktop:build” (after raising the version), then publish the …-setup.exe and paste its .sig file here.
+        Now offered: {current.data?.version ? `${current.data.version} (${new Date(current.data.pubDate).toLocaleDateString()})` : 'nothing yet'}. Build with “pnpm desktop:build” (after raising the version), then publish the …-setup.exe and paste its .sig file here.
       </p>
       <ErrorBanner error={current.error || publish.error} />
       <div className="grid gap-3 sm:grid-cols-2">
