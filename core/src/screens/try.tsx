@@ -58,7 +58,7 @@ export function TryScreen() {
     const email = form.email.trim().toLowerCase();
     const r = await api.sandbox.signup({ name: form.name, email, companyName: form.companyName.trim() || undefined });
     // The sign-in screen picks this up and opens at the code step with the email filled in.
-    await platform.prefs.set(PENDING_KEY, JSON.stringify({ email, at: Date.now(), ...(r.devCode ? { devCode: r.devCode } : {}) }));
+    await platform.prefs.set(PENDING_KEY, JSON.stringify({ email, at: Date.now(), signup: true, ...(r.devCode ? { devCode: r.devCode } : {}) }));
     router.push(paths.login());
   });
   const err = (f: string) => fieldError(start.error, f);

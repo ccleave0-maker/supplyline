@@ -48,11 +48,11 @@ function GoogleButton({ clientId, onToken }: { clientId: string; onToken: (t: st
 /** Also written by the "Try Bowron free" screen, which then sends people here to enter their code. */
 export const PENDING_KEY = 'login-pending';
 /** Codes last 10 minutes; after that start again from the email step. */
-function parsePending(raw: string | null): { email: string; at: number; devCode?: string } | null {
+function parsePending(raw: string | null): { email: string; at: number; devCode?: string; signup?: boolean } | null {
   try {
-    const p = raw ? (JSON.parse(raw) as { email?: unknown; at?: unknown; devCode?: unknown }) : null;
+    const p = raw ? (JSON.parse(raw) as { email?: unknown; at?: unknown; devCode?: unknown; signup?: unknown }) : null;
     if (!p || typeof p.email !== 'string' || typeof p.at !== 'number' || Date.now() - p.at > 10 * 60_000) return null;
-    return { email: p.email, at: p.at, ...(typeof p.devCode === 'string' ? { devCode: p.devCode } : {}) };
+    return { email: p.email, at: p.at, ...(typeof p.devCode === 'string' ? { devCode: p.devCode } : {}), ...(p.signup === true ? { signup: true } : {}) };
   } catch {
     return null;
   }
@@ -67,6 +67,8 @@ export function LoginScreen() {
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [devCode, setDevCode] = useState<string | null>(null);
+  /** Arrived from "Try Bowron free": the code was certainly sent */
+  const [fromSignup, setFromSignup] = useState(false);
   /** Sandbox copy only: "Try Bowron free" (with the trial's length once known) */
   const sandbox = !!useApiMeta()?.sandbox;
   const [trialDays, setTrialDays] = useState<number | null>(null);
@@ -80,6 +82,7 @@ export function LoginScreen() {
       if (!p) return;
       setEmail(p.email);
       setDevCode(p.devCode ?? null);
+      setFromSignup(!!p.signup);
       setStep('code');
     });
   }, [platform]);
@@ -111,7 +114,7 @@ export function LoginScreen() {
     const r = await api.auth.requestCode(email);
     setDevCode(r.devCode ?? null);
     setStep('code');
-    await platform.prefs.set(PENDING_KEY, JSON.stringify({ email, at: Date.now() }));
+    await platform.prefs.set(PENDING_KEY, JSON.stringify({ email, at: Date.now(), ...(fromSignup ? { signup: true } : {}) }));
     setTimeout(() => codeRef.current?.focus(), 50);
   });
 
@@ -223,7 +226,11 @@ export function LoginScreen() {
         <main className="relative mx-auto flex w-full max-w-sm flex-1 flex-col justify-center py-10">
           <h1 className="text-3xl font-black tracking-tight text-ink">{step === 'email' ? 'Welcome back' : 'Check your email'}</h1>
           <p className="mt-2 mb-8 text-muted">
-            {step === 'email' ? (company ? `Sign in to ${company.name}.` : 'Sign in with your work email. No password needed.') : (
+            {step === 'email' ? (company ? `Sign in to ${company.name}.` : 'Sign in with your work email. No password needed.') : fromSignup ? (
+              <>
+                We sent a 6-digit code to <strong className="break-all text-ink">{email}</strong>. Enter it to start your free trial. It expires in 10 minutes.
+              </>
+            ) : (
               <>
                 If <strong className="break-all text-ink">{email}</strong> has access, a 6-digit code is on its way. It expires in 10 minutes.
               </>
@@ -303,6 +310,7 @@ export function LoginScreen() {
                   className="flex-1"
                   onClick={() => {
                     void platform.prefs.remove(PENDING_KEY);
+                    setFromSignup(false);
                     setStep('email');
                     setCode('');
                     verify.setError(null);

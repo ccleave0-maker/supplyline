@@ -19,7 +19,7 @@ import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
 import { db, type Tx } from '../lib/db';
 import { env, isSandbox } from '../lib/env';
-import { ApiError, conflict } from '../lib/errors';
+import { ApiError, conflict, tooMany } from '../lib/errors';
 import { rateLimit } from '../lib/rate-limit';
 import { isSandboxTrial } from '../lib/trial';
 import { sendEmail } from '../integrations/email';
@@ -33,6 +33,12 @@ export const NEW_TRIALS_PER_DAY = 50;
 /** A sign-up waits this long for its code to be entered. */
 export const PENDING_SIGNUP_MINUTES = 30;
 export const TRIALS_FULL_MESSAGE = 'Free trials are full for today, please try again tomorrow.';
+/** Sign-up requests that would email a new address, per day for the whole sandbox, and per address. */
+export const SIGNUP_EMAILS_PER_DAY = 300;
+export const SIGNUPS_PER_EMAIL_PER_15_MIN = 5;
+export const TOO_MANY_SIGNUPS_MESSAGE = 'Too many sign-ups right now, please try again later';
+/** Serializes the daily-cap count with trial creation (any number of servers). */
+const TRIAL_CAP_LOCK = 72_416_001;
 
 /** Pending sign-ups live in PlatformSetting (no table of their own). */
 export const pendingSignupKey = (email: string) => `sandbox-signup:${email}`;
@@ -114,7 +120,12 @@ export type TrialResult = { created: true; organizationId: string; userId: strin
  * Makes a trial organization for this person, unless the email already belongs to someone
  * (then nothing is made). If anything fails part-way, what was made is removed again.
  */
-export async function createSandboxTrial(input: SandboxSignupInput, source: 'signup' | 'platform', by: AuthContext | null = null): Promise<TrialResult> {
+export async function createSandboxTrial(
+  input: SandboxSignupInput,
+  source: 'signup' | 'platform',
+  by: AuthContext | null = null,
+  opts: { dailyCap?: number } = {},
+): Promise<TrialResult> {
   assertSandbox();
   const email = normalizeEmail(input.email);
   const name = input.name.trim();
@@ -130,6 +141,12 @@ export async function createSandboxTrial(input: SandboxSignupInput, source: 'sig
     // The organization and its admin together: a second sign-up for the same email at the
     // same moment fails on the unique email and leaves nothing behind.
     created = await db.$transaction(async (tx) => {
+      // Daily cap (sign-ups): the count and the new organization share this transaction, and a
+      // Postgres advisory lock held until it commits makes a second sign-up wait, then count it.
+      if (opts.dailyCap != null) {
+        await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(${TRIAL_CAP_LOCK})`);
+        if ((await signupTrialsToday(tx)) >= opts.dailyCap) throw new ApiError(429, 'trials_full', TRIALS_FULL_MESSAGE);
+      }
       const org = await tx.organization.create({
         data: { name: orgName, slug, plan: 'TRIAL', trialEndsAt: new Date(Date.now() + days * 86_400_000), settings: { sandboxTrial: true, trialSource: source } },
       });
@@ -157,26 +174,43 @@ export async function createSandboxTrial(input: SandboxSignupInput, source: 'sig
 
 /**
  * Public "Try Bowron free": stores the request and emails a sign-in code. Nothing is made
- * until the code is entered. Answers the same way, doing the same work, whether or not the
- * email already has an account (so it can't be used to find out who does).
+ * until the code is entered. Every email goes through the same limits, in the same order,
+ * and gets the same answer whether or not it already has an account (or a deactivated
+ * one), so this can't be used to find out who does.
  */
 export async function sandboxSignup(input: SandboxSignupInput, client: ClientInfo): Promise<RequestCodeResult> {
   assertSandbox();
-  // Note: keyed by the first X-Forwarded-For entry, like the other limits. The daily cap
-  // (counted when trials are actually made) is what really bounds sign-ups.
+  // Note: keyed by the first X-Forwarded-For entry, like the other limits, which a client can
+  // set. The per-address and sandbox-wide limits below (and the daily trial cap, counted when
+  // trials are actually made) are what really bound sign-ups.
   rateLimit(`sandbox-signup:${client.ip ?? 'local'}`, SIGNUPS_PER_IP_PER_HOUR, 60 * 60_000, 'Too many sign-ups from here. Try again in an hour.');
   const email = normalizeEmail(input.email);
-  const pending: PendingSignup = { name: input.name.trim(), companyName: input.companyName?.trim() || null, createdAt: new Date().toISOString() };
-  await db.platformSetting.upsert({ where: { key: pendingSignupKey(email) }, create: { key: pendingSignupKey(email), value: { ...pending } }, update: { value: { ...pending } } });
+  rateLimit(`sandbox-signup-email:${email}`, SIGNUPS_PER_EMAIL_PER_15_MIN, 15 * 60_000, TOO_MANY_SIGNUPS_MESSAGE);
+  // Sandbox-wide: sign-up requests (each one emails a code) in the last 24 hours, from the database.
+  const recent = await db.platformSetting.count({ where: { key: { startsWith: 'sandbox-signup:' }, updatedAt: { gt: new Date(Date.now() - 86_400_000) } } });
+  if (recent >= SIGNUP_EMAILS_PER_DAY) throw tooMany(TOO_MANY_SIGNUPS_MESSAGE);
+
+  // A request still waiting for its code keeps its details (someone else can't overwrite them); a new code is still sent.
+  const key = pendingSignupKey(email);
+  const existing = await db.platformSetting.findUnique({ where: { key } });
+  if (!readPending(existing?.value)) {
+    const pending: PendingSignup = { name: input.name.trim(), companyName: input.companyName?.trim() || null, createdAt: new Date().toISOString() };
+    await db.platformSetting.upsert({ where: { key }, create: { key, value: { ...pending } }, update: { value: { ...pending } } });
+  }
   const user = await db.user.findUnique({ where: { email }, select: { id: true } });
-  // Existing account: the ordinary sign-in code (and the request above is dropped at sign-in).
-  const sent = user ? await requestLoginCode(email, client) : await sendLoginCode(email, null, client);
-  return sent.devCode ? { ok: true, devCode: sent.devCode } : { ok: true };
+  try {
+    // Existing account: the ordinary sign-in code (and the request above is dropped at sign-in).
+    const sent = user ? await requestLoginCode(email, client) : await sendLoginCode(email, null, client);
+    return sent.devCode ? { ok: true, devCode: sent.devCode } : { ok: true };
+  } catch (e) {
+    if ((e as { status?: number }).status === 429) throw tooMany(TOO_MANY_SIGNUPS_MESSAGE);
+    throw e;
+  }
 }
 
 /** Sign-up trials made in the last 24 hours (from the database, so every server counts the same). */
-async function signupTrialsToday(): Promise<number> {
-  return db.organization.count({
+export async function signupTrialsToday(client: Pick<Tx, 'organization'> = db): Promise<number> {
+  return client.organization.count({
     where: {
       createdAt: { gt: new Date(Date.now() - 86_400_000) },
       AND: [{ settings: { path: ['sandboxTrial'], equals: true } }, { settings: { path: ['trialSource'], equals: 'signup' } }],
@@ -198,12 +232,8 @@ export async function completeSandboxSignup(email: string): Promise<void> {
     return;
   }
   const pending = readPending(row.value);
-  if (!pending) {
-    await db.platformSetting.deleteMany({ where: { key } });
-    return; // too old: the ordinary sign-in rules apply ("hasn't been invited")
-  }
-  if ((await signupTrialsToday()) >= NEW_TRIALS_PER_DAY) throw new ApiError(429, 'trials_full', TRIALS_FULL_MESSAGE);
-  await createSandboxTrial({ name: pending.name, email, companyName: pending.companyName ?? undefined }, 'signup');
+  if (!pending) return; // older than 30 minutes: the ordinary sign-in rules apply ("hasn't been invited")
+  await createSandboxTrial({ name: pending.name, email, companyName: pending.companyName ?? undefined }, 'signup', null, { dailyCap: NEW_TRIALS_PER_DAY });
   await db.platformSetting.deleteMany({ where: { key } });
 }
 
@@ -233,9 +263,12 @@ export async function createTrialForSomeone(auth: AuthContext, input: TrialCreat
 
 // ───────────────────────── Expiry and cleanup ─────────────────────────
 
-/** Sign-ups whose code was never entered (older than PENDING_SIGNUP_MINUTES). */
+/**
+ * Sign-up requests whose code was never entered. They stop working after PENDING_SIGNUP_MINUTES
+ * but are kept for a day, because the sandbox-wide limit on sign-up emails counts them.
+ */
 export async function cleanupStalePendingSignups(now = new Date()): Promise<number> {
-  const r = await db.platformSetting.deleteMany({ where: { key: { startsWith: 'sandbox-signup:' }, updatedAt: { lt: new Date(now.getTime() - PENDING_SIGNUP_MINUTES * 60_000) } } });
+  const r = await db.platformSetting.deleteMany({ where: { key: { startsWith: 'sandbox-signup:' }, updatedAt: { lt: new Date(now.getTime() - 86_400_000) } } });
   return r.count;
 }
 

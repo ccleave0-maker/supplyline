@@ -2,6 +2,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_ACCOUNTING, emptyDraftRow, type InvoiceScanResult } from '@supplyline/core/models';
+import * as signupRoutes from '../app/api/v1/sandbox/signup/route';
+import * as trialsRoutes from '../app/api/v1/platform/trials/route';
 import { GET as signupInfoRoute, OPTIONS as signupOptions, POST as signupRoute } from '../app/api/v1/sandbox/signup/route';
 import { OPTIONS as trialsOptions, POST as trialsRoute } from '../app/api/v1/platform/trials/route';
 import { GET as metaRoute } from '../app/api/v1/meta/route';
@@ -29,6 +31,12 @@ import { createPo, issuePo } from '../src/services/purchasing';
 import {
   cleanupExpiredSandboxTrials,
   cleanupStalePendingSignups,
+  completeSandboxSignup,
+  hasPendingSignup,
+  SIGNUP_EMAILS_PER_DAY,
+  SIGNUPS_PER_EMAIL_PER_15_MIN,
+  signupTrialsToday,
+  TOO_MANY_SIGNUPS_MESSAGE,
   createSandboxTrial,
   createTrialForSomeone,
   deleteOrganizationCompletely,
@@ -84,7 +92,7 @@ afterAll(async () => {
     for (const id of left) await deleteOrganizationCompletely(id).catch(() => next.push(id));
     left = next;
   }
-  await db.platformSetting.deleteMany({ where: { key: { startsWith: 'sandbox-signup:trial-' } } });
+  await db.platformSetting.deleteMany({ where: { OR: [{ key: { startsWith: 'sandbox-signup:trial-' } }, { key: { in: [...signedUp].map(pendingSignupKey) } }] } });
   await db.$disconnect();
   if (left.length) throw new Error(`Could not clean up ${left.length} test organization(s)`);
 });
@@ -96,7 +104,13 @@ const json = (body: unknown, headers: Record<string, string> = {}) => ({
   headers: { 'content-type': 'application/json', 'x-forwarded-for': ip(), ...headers },
   body: JSON.stringify(body),
 });
-const signup = (body: unknown, headers: Record<string, string> = {}) => signupRoute(new Request('http://x/api/v1/sandbox/signup', json(body, headers)), ctx);
+/** Every address sent to the sign-up endpoint (their sign-up requests are removed at the end). */
+const signedUp = new Set<string>();
+const signup = (body: unknown, headers: Record<string, string> = {}) => {
+  const e = (body as { email?: unknown }).email;
+  if (typeof e === 'string') signedUp.add(e.trim().toLowerCase());
+  return signupRoute(new Request('http://x/api/v1/sandbox/signup', json(body, headers)), ctx);
+};
 const email = () => `trial-${uid()}@example.com`;
 const pdf = (name = 'doc.pdf') => new File([new Uint8Array([37, 80, 68, 70, 45, ...Array.from({ length: 40 }, () => Math.floor(Math.random() * 255))])], name, { type: 'application/pdf' });
 const png = () => new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, Math.floor(Math.random() * 255)])], 'logo.png', { type: 'image/png' });
@@ -132,6 +146,26 @@ describe('sandbox switch off (the live site)', () => {
     expect(await db.organization.findUnique({ where: { id: o.org.id } })).not.toBeNull();
   });
 
+  it('every HTTP method answers 404 on both routes when off; unsupported methods answer 404 when on', async () => {
+    const methods = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const;
+    const call = (mod: Record<string, unknown>, m: (typeof methods)[number], url: string) => {
+      const h = mod[m] as ((req: Request, c: typeof ctx) => Promise<Response>) | undefined;
+      if (!h) throw new Error(`${url} doesn't export ${m}`);
+      return h(new Request(url, { method: m, headers: { 'x-forwarded-for': ip(), 'content-type': 'application/json' }, ...(m === 'POST' || m === 'PUT' || m === 'PATCH' ? { body: '{}' } : {}) }), ctx);
+    };
+    const S = 'http://x/api/v1/sandbox/signup';
+    const T = 'http://x/api/v1/platform/trials';
+    setSandbox(false);
+    for (const m of methods) {
+      expect((await call(signupRoutes, m, S)).status, `signup ${m}`).toBe(404);
+      expect((await call(trialsRoutes, m, T)).status, `trials ${m}`).toBe(404);
+    }
+    setSandbox(true);
+    const on = async (mod: Record<string, unknown>, url: string) => Object.fromEntries(await Promise.all(methods.map(async (m) => [m, (await call(mod, m, url)).status])));
+    expect(await on(signupRoutes, S)).toEqual({ GET: 200, HEAD: 404, POST: 400, PUT: 404, PATCH: 404, DELETE: 404, OPTIONS: 204 });
+    expect(await on(trialsRoutes, T)).toEqual({ GET: 404, HEAD: 404, POST: 401, PUT: 404, PATCH: 404, DELETE: 404, OPTIONS: 204 });
+  });
+
   it('request-code and verify-code behave exactly as before, even with a sandbox sign-up stored', async () => {
     setSandbox(false);
     // A stranger, even one with a (sandbox) sign-up record: nothing sent, nothing made.
@@ -160,6 +194,11 @@ describe('sandbox switch off (the live site)', () => {
       bodyText: `Your Bowron sign-in code is ${r.devCode}\n\nIt expires in 10 minutes. If you didn't try to sign in, you can ignore this email.`,
     });
     expect((await verifyLoginCode(user.email, r.devCode!, client)).me.user.id).toBe(user.id);
+    // A deactivated account: nothing sent, as before.
+    const { user: gone } = await makeUser(o.org.id, ['SITE'], o.a.id);
+    await db.user.update({ where: { id: gone.id }, data: { active: false } });
+    expect(await requestLoginCode(gone.email, client)).toStrictEqual({ ok: true });
+    expect(await db.loginCode.count({ where: { email: gone.email } })).toBe(0);
     await db.platformSetting.deleteMany({ where: { key: pendingSignupKey(stranger) } });
   });
 });
@@ -247,9 +286,7 @@ describe('trial sign-up', () => {
   });
 
   it('caps trials made per day (counted in the database), after the code is checked', async () => {
-    const recent = await db.organization.count({
-      where: { createdAt: { gt: new Date(Date.now() - 86_400_000) }, AND: [{ settings: { path: ['sandboxTrial'], equals: true } }, { settings: { path: ['trialSource'], equals: 'signup' } }] },
-    });
+    const recent = await signupTrialsToday();
     // Fill today's quota with stand-in trials (removed again below).
     const fillers: string[] = [];
     for (let i = recent; i < NEW_TRIALS_PER_DAY; i++) {
@@ -264,8 +301,10 @@ describe('trial sign-up', () => {
     await expect(verifyLoginCode(e, devCode, client)).rejects.toMatchObject({ status: 429, message: TRIALS_FULL_MESSAGE });
     expect(await db.user.findUnique({ where: { email: e } })).toBeNull();
     // Staff trials don't count toward it and aren't stopped by it.
+    const counted = await signupTrialsToday();
     const staff = await trial({ name: 'Staff Made', email: email() }, 'platform');
     expect(staff.created).toBe(true);
+    expect(await signupTrialsToday()).toBe(counted);
     await db.organization.deleteMany({ where: { id: { in: fillers } } });
     fillers.forEach((id) => created.delete(id));
     // Room again: a new code works and makes the trial.
@@ -274,17 +313,118 @@ describe('trial sign-up', () => {
     expect(await trackEmail(e)).not.toBeNull();
   });
 
-  it('a sign-up whose code is never entered expires, and the daily cleanup removes it', async () => {
+  it('a sign-up whose code is never entered stops working after 30 minutes, and is cleared after a day', async () => {
     const e = email();
     await signup({ name: 'Slow Sam', email: e });
     const key = pendingSignupKey(e);
+    expect(await hasPendingSignup(e)).toBe(true);
     const old = new Date(Date.now() - 31 * 60_000).toISOString();
     await db.platformSetting.update({ where: { key }, data: { value: { name: 'Slow Sam', companyName: null, createdAt: old } } });
-    const code = await requestLoginCode(e, client); // no account and no invite: nothing is sent
-    expect(code).toStrictEqual({ ok: true });
-    await db.$executeRaw`UPDATE "PlatformSetting" SET "updatedAt" = now() - interval '31 minutes' WHERE key = ${key}`;
+    expect(await hasPendingSignup(e)).toBe(false);
+    // No new code, and the sandbox no longer lets a sign-in code email through to that address.
+    expect(await requestLoginCode(e, client)).toStrictEqual({ ok: true });
+    const mail = await sendEmail({ fromName: 'Bowron', to: [e], subject: 'Your Bowron sign-in code: 1', text: 'x' }, { organizationId: null, relatedType: 'login' });
+    expect((await db.emailOutbox.findUniqueOrThrow({ where: { id: mail.outboxId } })).status).toBe('DISCARDED');
+    // Even with a valid code in hand, no trial is made.
+    await db.loginCode.create({ data: { email: e, codeHash: (await import('../src/lib/crypto')).hashSecret(`${e}:654321`), expiresAt: new Date(Date.now() + 60_000) } });
+    await expect(verifyLoginCode(e, '654321', client)).rejects.toThrow(/hasn't been invited/);
+    await completeSandboxSignup(e);
+    expect(await db.user.findUnique({ where: { email: e } })).toBeNull();
+    // Kept for a day (the sandbox-wide limit counts it), then the daily cleanup removes it.
+    await cleanupStalePendingSignups();
+    expect(await db.platformSetting.findUnique({ where: { key } })).not.toBeNull();
+    await db.$executeRaw`UPDATE "PlatformSetting" SET "updatedAt" = now() - interval '25 hours' WHERE key = ${key}`;
     expect(await cleanupStalePendingSignups()).toBeGreaterThanOrEqual(1);
     expect(await db.platformSetting.findUnique({ where: { key } })).toBeNull();
+  });
+
+  it('"Send a new code" works after signing up, before the account exists', async () => {
+    const e = email();
+    const first = await (await signup({ name: 'Resend Rita', email: e })).json();
+    const again = await requestLoginCode(e, client);
+    expect(again.devCode).toMatch(/^\d{6}$/);
+    expect(await db.loginCode.count({ where: { email: e } })).toBe(2);
+    await expect(verifyLoginCode(e, again.devCode!, client)).resolves.toBeTruthy();
+    expect(first.ok).toBe(true);
+    expect(await trackEmail(e)).not.toBeNull();
+  });
+
+  it('a waiting sign-up keeps its details when someone signs up again with the same email', async () => {
+    const e = email();
+    await signup({ name: 'Real Rae', email: e, companyName: 'Rae Paving' });
+    const second = await signup({ name: 'Impostor', email: e, companyName: 'Evil Co' });
+    expect(second.status).toBe(200);
+    expect((await db.platformSetting.findUniqueOrThrow({ where: { key: pendingSignupKey(e) } })).value).toMatchObject({ name: 'Real Rae', companyName: 'Rae Paving' });
+    expect(await db.loginCode.count({ where: { email: e } })).toBe(2); // a new code was still sent
+    // Once it has run out (30 minutes), a new sign-up replaces it.
+    await db.platformSetting.update({ where: { key: pendingSignupKey(e) }, data: { value: { name: 'Real Rae', companyName: 'Rae Paving', createdAt: new Date(Date.now() - 31 * 60_000).toISOString() } } });
+    await signup({ name: 'Later Lou', email: e });
+    expect((await db.platformSetting.findUniqueOrThrow({ where: { key: pendingSignupKey(e) } })).value).toMatchObject({ name: 'Later Lou', companyName: null });
+  });
+
+  it('every email gets the same answers and the same limit: active, deactivated and new', async () => {
+    const o = await org();
+    const { user: active } = await makeUser(o.org.id, ['SITE'], o.a.id);
+    const { user: gone } = await makeUser(o.org.id, ['SITE'], o.a.id);
+    await db.user.update({ where: { id: gone.id }, data: { active: false } });
+    const fresh = email();
+    // The code itself only shows in development, so it is left out of the comparison.
+    const answer = async (e: string) => {
+      const r = await signup({ name: 'Same Answer', email: e });
+      const body = await r.json();
+      delete body.devCode;
+      return { status: r.status, body };
+    };
+    for (let i = 0; i < SIGNUPS_PER_EMAIL_PER_15_MIN; i++) {
+      const [a, b, c] = [await answer(active.email), await answer(gone.email), await answer(fresh)];
+      expect(b).toEqual(a);
+      expect(c).toEqual(a);
+      expect(a).toEqual({ status: 200, body: { ok: true } });
+    }
+    const [a, b, c] = [await answer(active.email), await answer(gone.email), await answer(fresh)];
+    expect(a).toEqual({ status: 429, body: { error: { code: 'rate_limited', message: TOO_MANY_SIGNUPS_MESSAGE } } });
+    expect(b).toEqual(a);
+    expect(c).toEqual(a);
+  });
+
+  it('limits sign-up emails across the whole sandbox per day (counted in the database), the same for everyone', async () => {
+    const recent = await db.platformSetting.count({ where: { key: { startsWith: 'sandbox-signup:' }, updatedAt: { gt: new Date(Date.now() - 86_400_000) } } });
+    const fillers = Array.from({ length: Math.max(0, SIGNUP_EMAILS_PER_DAY - recent) }, () => ({ key: `sandbox-signup:filler-${uid()}${uid()}@example.com`, value: { name: 'Filler', companyName: null, createdAt: new Date().toISOString() } }));
+    await db.platformSetting.createMany({ data: fillers });
+    try {
+      const o = await org();
+      const { user } = await makeUser(o.org.id, ['SITE'], o.a.id);
+      const fresh = email();
+      const a = await signup({ name: 'Late', email: fresh });
+      const b = await signup({ name: 'Late', email: user.email });
+      expect(a.status).toBe(429);
+      expect(await a.json()).toEqual(await b.json());
+      expect(b.status).toBe(429);
+      expect(await db.loginCode.count({ where: { email: { in: [fresh, user.email] } } })).toBe(0);
+    } finally {
+      await db.platformSetting.deleteMany({ where: { key: { in: fillers.map((f) => f.key) } } });
+    }
+  });
+
+  it('the daily cap holds when two codes are entered at the same moment', async () => {
+    const fillers: string[] = [];
+    for (let i = await signupTrialsToday(); i < NEW_TRIALS_PER_DAY - 1; i++) {
+      const f = await db.organization.create({ data: { name: 'Filler', slug: `filler-${uid()}`, plan: 'TRIAL', settings: { sandboxTrial: true, trialSource: 'signup' } } });
+      fillers.push(f.id);
+      created.add(f.id);
+    }
+    const [e1, e2] = [email(), email()];
+    const c1 = (await (await signup({ name: 'Racer One', email: e1 })).json()).devCode;
+    const c2 = (await (await signup({ name: 'Racer Two', email: e2 })).json()).devCode;
+    const results = await Promise.allSettled([verifyLoginCode(e1, c1, client), verifyLoginCode(e2, c2, client)]);
+    await trackEmail(e1);
+    await trackEmail(e2);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const failed = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(failed.reason).toMatchObject({ status: 429, message: TRIALS_FULL_MESSAGE });
+    expect(await signupTrialsToday()).toBe(NEW_TRIALS_PER_DAY);
+    await db.organization.deleteMany({ where: { id: { in: fillers } } });
+    fillers.forEach((id) => created.delete(id));
   });
 
   it('two trials for the same new email at the same moment make one', async () => {

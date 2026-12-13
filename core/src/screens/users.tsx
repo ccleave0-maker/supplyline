@@ -6,6 +6,7 @@ import { PROCUREMENT_SCOPES, ROLE_LABELS, ROLES, type Role, type SiteListItem } 
 import { paths } from '../routes';
 import { Badge, Button, ButtonLink, Card, Checkbox, EmptyState, ErrorBanner, List, ListRow, PageHeader, PageLoading, SelectField, TextField } from '../ui/components';
 import { fieldError, useAction, useAsync } from '../ui/hooks';
+import { useApiMeta } from '../ui/meta';
 import { useAuthed } from '../ui/session';
 import { siteTitle } from './sites';
 
@@ -22,6 +23,8 @@ export function UsersScreen() {
   const [showInactive, setShowInactive] = useState(false);
   const users = useAsync(() => api.users.list(showInactive), [api, showInactive]);
   const invites = useAsync(() => api.invites.list(), [api]);
+  /** No invitations in the sandbox */
+  const sandbox = !!useApiMeta()?.sandbox;
   const companyName = (id: string | null) => me.companies.find((c) => c.id === id)?.name ?? 'All companies';
   const revoke = useAction(async (id: string) => {
     await api.invites.revoke(id);
@@ -30,7 +33,11 @@ export function UsersScreen() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="People & access" subtitle="Only people you invite can sign in." actions={<ButtonLink href={paths.userInvite()}>+ Invite someone</ButtonLink>} />
+      <PageHeader
+        title="People & access"
+        subtitle={sandbox ? 'In the sandbox, colleagues start their own free trial at /try' : 'Only people you invite can sign in.'}
+        actions={sandbox ? undefined : <ButtonLink href={paths.userInvite()}>+ Invite someone</ButtonLink>}
+      />
 
       <Card title="Waiting to sign in">
         <ErrorBanner error={invites.error ?? revoke.error} />

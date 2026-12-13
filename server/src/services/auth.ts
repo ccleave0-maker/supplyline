@@ -36,7 +36,11 @@ export async function requestLoginCode(rawEmail: string, client: ClientInfo): Pr
   const email = normalizeEmail(rawEmail);
   const user = await db.user.findUnique({ where: { email } });
   const allowed = (user && user.active && !user.deletedAt) || (!user && (await findActiveInvite(email)));
-  if (!allowed) return { ok: true };
+  if (!allowed) {
+    // Sandbox copy only: "Send a new code" right after "Try Bowron free" (no account yet, a sign-up waiting).
+    if (isSandbox() && !user && (await (await import('./sandbox')).hasPendingSignup(email))) return sendLoginCode(email, null, client);
+    return { ok: true };
+  }
   return sendLoginCode(email, user?.organizationId ?? null, client);
 }
 
