@@ -41,6 +41,9 @@ import { createInvite } from '../src/services/users';
 import { createReceipt, saveStockCheck } from '../src/services/yard';
 import { client, makeOrg, makeUser, uid } from './helpers';
 
+/** A random code of letters only, so error grouping (which turns digits into 0) keeps it unique. */
+const letters = () => Array.from({ length: 12 }, () => 'abcdefghijklmnopqrstuvwxyz'[Math.floor(Math.random() * 26)]).join('');
+
 const setSandbox = (on: boolean) => {
   env().SANDBOX_MODE = on ? 'on' : 'off';
 };
@@ -447,8 +450,10 @@ async function populate(orgId: string, adminEmail: string) {
   await db.platformSetting.create({ data: { key: `pmWeekly:${orgId}`, value: { lastSent: new Date().toISOString() } } });
   await db.platformSetting.create({ data: { key: pendingSignupKey(adminEmail), value: { name: 'Again', companyName: null, createdAt: new Date().toISOString() } } });
   // An error: the error log is shared (one row per distinct error), so it's kept but unlinked.
-  await recordError({ source: 'CLIENT', message: `Trial crash ${uid()}`, organizationId: orgId, userId: adminUser.id });
-  await recordError({ source: 'CLIENT', message: `Org-less crash ${uid()}`, organizationId: null, userId: adminUser.id });
+  // Letters only: the error log turns digits into 0 when grouping (errors.ts normalize), so a random
+  // hex code could make two trials' messages identical and merge them into one shared entry.
+  await recordError({ source: 'CLIENT', message: `Trial crash ${letters()}`, organizationId: orgId, userId: adminUser.id });
+  await recordError({ source: 'CLIENT', message: `Org-less crash ${letters()}`, organizationId: null, userId: adminUser.id });
   await db.notification.create({ data: { userId: site.userId, type: 'TEST', title: 'Hello', body: 'Test' } });
 }
 
