@@ -1,0 +1,78 @@
+# Dependabot: weekly version updates for every package ecosystem in this repo.
+#
+# Minor and patch updates are grouped into one pull request per ecosystem; a major
+# update always gets its own pull request so it can be reviewed on its own. The
+# open-pull-request limits add up to about 10 across all ecosystems.
+#
+# Security updates (Settings › Code security › Dependabot security updates) are
+# separate from this file and arrive as their own pull requests as soon as an
+# advisory is published.
+version: 2
+updates:
+  # JavaScript / TypeScript: the pnpm workspace (root lockfile covers every package).
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Vancouver
+    open-pull-requests-limit: 6
+    groups:
+      npm-minor-and-patch:
+        applies-to: version-updates
+        update-types: [minor, patch]
+    labels: [dependencies, npm]
+    commit-message:
+      prefix: deps
+
+  # Rust crates for the Windows desktop app (Tauri).
+  - package-ecosystem: cargo
+    directory: /apps/pc/src-tauri
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Vancouver
+    open-pull-requests-limit: 2
+    groups:
+      cargo-minor-and-patch:
+        applies-to: version-updates
+        update-types: [minor, patch]
+    labels: [dependencies, cargo]
+    commit-message:
+      prefix: deps
+
+  # The server image's base image (node:24-slim).
+  - package-ecosystem: docker
+    directory: /server
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Vancouver
+    open-pull-requests-limit: 1
+    groups:
+      docker-minor-and-patch:
+        applies-to: version-updates
+        update-types: [minor, patch]
+    labels: [dependencies, docker]
+    commit-message:
+      prefix: deps
+
+  # Actions used by the workflows in .github/workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Vancouver
+    open-pull-requests-limit: 1
+    groups:
+      actions-minor-and-patch:
+        applies-to: version-updates
+        update-types: [minor, patch]
+    labels: [dependencies, github-actions]
+    commit-message:
+      prefix: deps

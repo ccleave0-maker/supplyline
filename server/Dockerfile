@@ -13,7 +13,7 @@ WORKDIR /app
 #   cd server && prisma migrate deploy --config prisma.deploy.config.mjs
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
-  && npm i -g prisma@7.10.0 && npm cache clean --force
+  && npm i -g prisma@7.10.1 && npm cache clean --force
 # HOSTNAME: listen on every network interface (Docker sets HOSTNAME to the container id).
 ENV NODE_ENV=production PORT=4000 HOSTNAME=0.0.0.0
 COPY --from=build /repo/server/.next/standalone ./
