@@ -1,5 +1,6 @@
 import type {
   ApiMeta,
+  CourseView,
   PostPoLoadInput,
   AiTokenHistory,
   ProjectDocumentView,
@@ -663,6 +664,8 @@ export function createApi(opts: ApiClientOptions) {
     activity: (f: { siteId?: string; limit?: number } = {}) => get<ActivityItem[]>('/activity', { siteId: f.siteId, limit: f.limit ? String(f.limit) : undefined }),
     search: (q: string) => get<SearchHit[]>('/search', { q }),
     dashboard: () => get<DashboardTile[]>('/dashboard'),
+    /** Guided course: sandbox copy of Bowron only (404 in production) */
+    course: () => get<CourseView>('/sandbox/course'),
     appearance: (companyId: string, input: AppearanceInput, file: Blob | null, fileName?: string) => upload<{ ok: true }>(`/companies/${enc(companyId)}/appearance`, file, fileName, input),
     health: {
       get: () => get<{ settings: HealthSettings; runs: HealthRunView[] }>('/health'),

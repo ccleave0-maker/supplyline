@@ -104,7 +104,8 @@ const include = {
 } satisfies Prisma.ApInvoiceInclude;
 type Inv = Prisma.ApInvoiceGetPayload<{ include: typeof include }>;
 
-async function where(auth: AuthContext): Promise<Prisma.ApInvoiceWhereInput> {
+/** Invoices this person may see. */
+export async function apInvoiceWhere(auth: AuthContext): Promise<Prisma.ApInvoiceWhereInput> {
   // AP staff see their companies' invoices; approvers see invoices waiting on them.
   const or: Prisma.ApInvoiceWhereInput[] = [{ approvals: { some: { userId: auth.userId } } }, { site: { projectManagerId: auth.userId } }];
   if (can(auth, 'ap:work')) or.push({ companyId: { in: await accessibleCompanyIds(auth) } });
@@ -118,7 +119,7 @@ async function where(auth: AuthContext): Promise<Prisma.ApInvoiceWhereInput> {
 }
 
 async function load(auth: AuthContext, id: string): Promise<Inv> {
-  const inv = await db.apInvoice.findFirst({ where: { AND: [{ id }, await where(auth)] }, include });
+  const inv = await db.apInvoice.findFirst({ where: { AND: [{ id }, await apInvoiceWhere(auth)] }, include });
   if (!inv) throw notFound('Invoice');
   return inv;
 }
@@ -294,7 +295,7 @@ export async function listApInvoices(
   const rows = await db.apInvoice.findMany({
     where: {
       AND: [
-        await where(auth),
+        await apInvoiceWhere(auth),
         st ? { status: { in: st } } : {},
         f.siteId ? { siteId: f.siteId } : {},
         f.companyId ? { companyId: f.companyId } : {},
@@ -713,7 +714,7 @@ export async function editApInvoice(auth: AuthContext, id: string, input: ApInvo
 // Dashboard and pay runs
 // ---------------------------------------------------------------------------
 export async function apDashboard(auth: AuthContext): Promise<ApDashboard> {
-  const w = await where(auth);
+  const w = await apInvoiceWhere(auth);
   const today = todayLocal();
   const [needsReview, inApproval, approved, rejected, onHold, overdue] = await Promise.all([
     db.apInvoice.count({ where: { AND: [w, { status: { in: ['RECEIVED', 'NEEDS_REVIEW'] } }] } }),

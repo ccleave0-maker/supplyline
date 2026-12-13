@@ -27,3 +27,4 @@ export * from './planning';
 export * from './report-builder';
 export * from './assistant';
 export * from './security';
+export * from './course';
