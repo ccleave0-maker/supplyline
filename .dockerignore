@@ -9,8 +9,7 @@ server/backups
 # Rebuilt inside the image
 **/node_modules
 **/.next
-# Not `**/out`: Railpack applies this file to the web service's image too, and apps/web/out
-# is the built site that `serve` publishes. Without it every request answered 404.
+**/out
 **/dist
 apps/pc/src-tauri/target
 apps/ios/ios
