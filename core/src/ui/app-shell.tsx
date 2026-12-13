@@ -204,6 +204,24 @@ function BillingBanner() {
   );
 }
 
+/** The sandbox copy of Bowron says so on every page, signed in or not. */
+function SandboxBanner() {
+  const { api } = useSession();
+  const [sandbox, setSandbox] = useState(false);
+  useEffect(() => {
+    api
+      .meta()
+      .then((m) => setSandbox(!!m.sandbox))
+      .catch(() => undefined);
+  }, [api]);
+  if (!sandbox) return null;
+  return (
+    <div role="note" className="bg-warn-bg px-4 py-2 text-center text-sm font-semibold text-warn-ink">
+      Sandbox: nothing here is real. Try anything; emails only go to you.
+    </div>
+  );
+}
+
 function UpdateBanner() {
   const { api } = useSession();
   const platform = usePlatform();
@@ -259,7 +277,13 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
   }, [api]);
 
-  if (isLogin || isPublic) return <>{children}</>;
+  if (isLogin || isPublic)
+    return (
+      <>
+        <SandboxBanner />
+        {children}
+      </>
+    );
   if (status !== 'authenticated' || !me) return <Splash />;
   // Two-step sign-in not finished: nothing else until it is.
   if (me.mfa?.pending) return <MfaGate />;
@@ -326,6 +350,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             {me.user.initials}
           </Link>
         </div>
+        <SandboxBanner />
         <UpdateBanner />
         <OfflineBanner />
         <BillingBanner />
