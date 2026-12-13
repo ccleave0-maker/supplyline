@@ -22,7 +22,7 @@ export const orgUpdateInput = z.object({
   /** Subscription (platform owner) */
   plan: z.enum(['TRIAL', 'STANDARD', 'PRO', 'CUSTOM', 'FREE']).optional(),
   seats: z.number().int().min(1).max(10000).optional(),
-  trialEndsAt: z.string().regex(/^d{4}-d{2}-d{2}$/).nullable().optional(),
+  trialEndsAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2027-01-31').nullable().optional(),
   billingNotes: z.string().trim().max(2000).nullable().optional(),
 });
 export type OrgUpdateInput = z.infer<typeof orgUpdateInput>;
