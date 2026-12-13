@@ -7,6 +7,7 @@ import { paths } from '../routes';
 import { Badge, ButtonLink, Card, EmptyState, ErrorBanner, List, ListRow, PageLoading } from '../ui/components';
 import { useAsync } from '../ui/hooks';
 import { useAuthed, useLive } from '../ui/session';
+import { GuidedTourCard } from './course';
 import { ActivityCard, DashboardTiles } from './polish';
 import { statusTone } from './order';
 
@@ -74,6 +75,7 @@ export function HomeScreen() {
         </p>
       </div>
 
+      <GuidedTourCard />
       <DashboardTiles />
       <ApTiles />
       <PoTiles />
