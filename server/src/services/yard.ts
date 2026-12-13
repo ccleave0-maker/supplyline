@@ -488,9 +488,8 @@ export async function createReceipt(auth: AuthContext, input: ReceiptInput): Pro
 }
 
 async function loadReceipt(auth: AuthContext, id: string) {
-  const companies = await accessibleCompanyIds(auth);
   const r = await db.yardReceipt.findFirst({
-    where: { id, organizationId: auth.orgId, companyId: { in: companies } },
+    where: { AND: [{ id }, await yardReceiptWhere(auth)] },
     include: {
       yard: { select: { name: true } },
       receivedBy: { select: { name: true } },
@@ -547,11 +546,15 @@ function summarize(r: Awaited<ReturnType<typeof loadReceipt>>): ReceiptSummary {
   };
 }
 
+/** Yard receipts this person may see (callers check yard:view). */
+export async function yardReceiptWhere(auth: AuthContext): Promise<Prisma.YardReceiptWhereInput> {
+  return { organizationId: auth.orgId, companyId: { in: await accessibleCompanyIds(auth) } };
+}
+
 export async function listReceipts(auth: AuthContext, yardId?: string): Promise<ReceiptSummary[]> {
   requirePermission(auth, 'yard:view');
-  const companies = await accessibleCompanyIds(auth);
   const ids = await db.yardReceipt.findMany({
-    where: { organizationId: auth.orgId, companyId: { in: companies }, returnBolId: null, ...(yardId ? { yardId } : {}) },
+    where: { AND: [await yardReceiptWhere(auth), { returnBolId: null, ...(yardId ? { yardId } : {}) }] },
     select: { id: true },
     orderBy: { receivedAt: 'desc' },
     take: 30,
