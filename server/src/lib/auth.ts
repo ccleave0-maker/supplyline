@@ -3,6 +3,7 @@ import { can, type Action } from '@supplyline/core/permissions';
 import { db } from './db';
 import { hashSecret } from './crypto';
 import { forbidden, unauthorized } from './errors';
+import { sandboxTrialEnded, TRIAL_ENDED_MESSAGE } from './trial';
 
 export const SESSION_DAYS = 30;
 
@@ -59,7 +60,7 @@ export async function authenticate(req: Request): Promise<AuthContext> {
   if (!token) throw unauthorized();
   const session = await db.session.findUnique({
     where: { tokenHash: hashSecret(token) },
-    include: { user: { include: { organization: { select: { status: true, settings: true } } } } },
+    include: { user: { include: { organization: { select: { status: true, settings: true, trialEndsAt: true } } } } },
   });
   const now = new Date();
   if (!session || session.revokedAt || session.expiresAt < now) throw unauthorized();
@@ -68,6 +69,7 @@ export async function authenticate(req: Request): Promise<AuthContext> {
   if (user.organization.status !== 'ACTIVE' && !user.isPlatformOwner) {
     throw unauthorized('Your organization is suspended. Contact Bowron support.');
   }
+  if (sandboxTrialEnded(user.organization, now)) throw unauthorized(TRIAL_ENDED_MESSAGE);
 
   // Sliding expiry, written at most every 5 minutes.
   if (now.getTime() - session.lastUsedAt.getTime() > 5 * 60_000) {

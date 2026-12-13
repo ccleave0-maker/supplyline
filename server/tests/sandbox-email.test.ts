@@ -57,15 +57,25 @@ describe('sandbox email', () => {
     expect([...row.to, ...row.cc]).not.toContain(stranger.email);
   });
 
-  it('lets an invitation reach the person invited', async () => {
+  it('does not treat a pending invitation as a way out (there are no invitations in the sandbox)', async () => {
     const { org } = await makeOrg();
     const { user: admin } = await makeUser(org.id, ['ADMIN'], null);
-    const invited = `new-${uid()}@example.com`;
+    const invited = `new-${uid()}@outside.example`;
     await db.invite.create({
       data: { organizationId: org.id, email: invited, roles: ['SITE'], invitedById: admin.id, expiresAt: new Date(Date.now() + 86_400_000) },
     });
     const r = await sendEmail(msg([invited]), { organizationId: org.id });
-    expect((await outbox(r.outboxId)).to).toEqual([invited]);
+    expect((await outbox(r.outboxId)).to).toEqual([admin.email]);
+  });
+
+  it('lets a sign-in code reach someone who just asked for a free trial, and nothing else', async () => {
+    const asked = `asked-${uid()}@example.com`;
+    await db.platformSetting.create({ data: { key: `sandbox-signup:${asked}`, value: { name: 'Asker', companyName: null, createdAt: new Date().toISOString() } } });
+    const code = await sendEmail(msg([asked]), { organizationId: null, relatedType: 'login' });
+    expect(await outbox(code.outboxId)).toMatchObject({ status: 'SENT', to: [asked] });
+    const other = await sendEmail(msg([asked]), { organizationId: null, relatedType: 'report' });
+    expect((await outbox(other.outboxId)).status).toBe('DISCARDED');
+    await db.platformSetting.delete({ where: { key: `sandbox-signup:${asked}` } });
   });
 
   it('does not send at all when nobody in the sandbox can receive it', async () => {

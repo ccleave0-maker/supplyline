@@ -2,7 +2,8 @@ import type { OrgCreateInput, OrgListItem, OrgUpdateInput } from '@supplyline/co
 import { db } from '../lib/db';
 import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
-import { conflict, notFound } from '../lib/errors';
+import { isSandbox } from '../lib/env';
+import { conflict, forbidden, notFound } from '../lib/errors';
 import { sendInviteEmail } from './users';
 
 // Platform-owner screens: create and manage customer organizations.
@@ -34,6 +35,8 @@ export async function listOrganizations(auth: AuthContext): Promise<OrgListItem[
 /** Creates an organization and invites its first admin. */
 export async function createOrganization(auth: AuthContext, input: OrgCreateInput) {
   requirePermission(auth, 'platform:manage');
+  // No invitations in the sandbox: start a free trial for them instead (it emails them how to sign in).
+  if (isSandbox()) throw forbidden('In the sandbox, use “Start a free trial for someone” instead: there are no invitations here.');
   if (await db.organization.findUnique({ where: { slug: input.slug } })) throw conflict('That short name is taken.');
   if (await db.user.findUnique({ where: { email: input.adminEmail } })) throw conflict('That admin email already has access.');
 

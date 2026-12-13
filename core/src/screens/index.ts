@@ -1,4 +1,5 @@
 export { LoginScreen } from './login';
+export { TryScreen } from './try';
 export { HomeScreen } from './home';
 export { SitesScreen } from './sites';
 export { SiteProfileScreen } from './site-profile';

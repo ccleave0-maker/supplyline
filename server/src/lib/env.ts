@@ -24,6 +24,8 @@ const schema = z.object({
   SUPABASE_STORAGE_BUCKET: z.string().default('supplyline'),
   GOOGLE_CLIENT_ID: z.string().default(''),
   GEOCODER_CONTACT_EMAIL: z.string().default('you@example.com'),
+  /** Sandbox only: how long a free trial (sign-up or made by the platform owner) lasts before it is deleted */
+  SANDBOX_TRIAL_DAYS: z.coerce.number().int().min(1).max(90).default(7),
   /** Time zone for 'today' / 'tomorrow' on the load schedule and delivery reminders */
   SCHEDULE_TIMEZONE: z.string().default('America/Vancouver'),
   /** Day-before delivery reminders: run inside the server every hour (on) or not (off) */

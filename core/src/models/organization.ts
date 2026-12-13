@@ -43,3 +43,18 @@ export interface OrgListItem {
   billingStatus: string;
   billingNotes: string | null;
 }
+
+// ── Sandbox trials (only on the sandbox copy of Bowron) ──
+
+/** "Try Bowron free": anyone can start a trial with made-up companies and jobs. */
+export const sandboxSignupInput = z.object({
+  name: z.string().trim().min(1, 'Enter your name').max(120),
+  email: emailSchema,
+  /** Their own company's name (optional; the trial's companies and jobs are made up) */
+  companyName: z.string().trim().max(160).optional(),
+});
+export type SandboxSignupInput = z.infer<typeof sandboxSignupInput>;
+
+/** The platform owner starts a trial for someone. */
+export const trialCreateInput = sandboxSignupInput;
+export type TrialCreateInput = SandboxSignupInput;

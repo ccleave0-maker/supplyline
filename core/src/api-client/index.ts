@@ -192,6 +192,8 @@ import type {
   SiteInventoryRow,
   SubmitResult,
   OrgCreateInput,
+  SandboxSignupInput,
+  TrialCreateInput,
   OrgListItem,
   OrgUpdateInput,
   ProfileUpdateInput,
@@ -395,6 +397,11 @@ export function createApi(opts: ApiClientOptions) {
       verifyCode: (email: string, code: string) => post<AuthResult>('/auth/verify-code', { email, code }),
       google: (idToken: string) => post<AuthResult>('/auth/google', { idToken }),
       logout: () => post<{ ok: true }>('/auth/logout'),
+    },
+    /** Sandbox copy only (404 on the live site): free trials */
+    sandbox: {
+      info: () => get<{ trialDays: number }>('/sandbox/signup'),
+      signup: (input: SandboxSignupInput) => post<RequestCodeResult>('/sandbox/signup', input),
     },
     me: {
       get: () => get<Me>('/me'),
@@ -851,6 +858,8 @@ export function createApi(opts: ApiClientOptions) {
       listOrgs: () => get<OrgListItem[]>('/platform/organizations'),
       createOrg: (input: OrgCreateInput) => post<{ id: string }>('/platform/organizations', input),
       updateOrg: (id: string, input: OrgUpdateInput) => patch<{ ok: true }>(`/platform/organizations/${enc(id)}`, input),
+      /** Sandbox copy only: start a free trial for someone */
+      createTrial: (input: TrialCreateInput) => post<{ id: string }>('/platform/trials', input),
       errors: (all = false) => get<ErrorEventView[]>('/errors', all ? { all: '1' } : {}),
       desktopRelease: () => get<{ version: string; notes: string; pubDate: string } | null>('/platform/desktop-release'),
       publishDesktopRelease: (installer: Blob, fileName: string, f: { version: string; notes: string; signature: string }) => {

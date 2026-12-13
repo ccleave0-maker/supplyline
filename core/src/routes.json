@@ -1,6 +1,7 @@
 [
   {"path": "/", "screen": "HomeScreen"},
   {"path": "/login", "screen": "LoginScreen"},
+  {"path": "/try", "screen": "TryScreen"},
   {"path": "/sites", "screen": "SitesScreen"},
   {"path": "/sites/view", "screen": "SiteProfileScreen"},
   {"path": "/sites/edit", "screen": "SiteEditScreen"},

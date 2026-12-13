@@ -2,8 +2,9 @@ import type { InviteInput, InviteListItem, ProfileUpdateInput, Role, UserListIte
 import { db } from '../lib/db';
 import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
-import { env } from '../lib/env';
-import { badRequest, conflict, notFound } from '../lib/errors';
+import { env, isSandbox } from '../lib/env';
+import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
+import { SANDBOX_NO_INVITES_MESSAGE } from '../lib/trial';
 import { sendEmail, viaName } from '../integrations/email';
 import { buildMe } from './me';
 
@@ -130,6 +131,7 @@ export async function sendInviteEmail(opts: {
 
 export async function createInvite(auth: AuthContext, input: InviteInput) {
   requirePermission(auth, 'user:manage');
+  if (isSandbox()) throw forbidden(SANDBOX_NO_INVITES_MESSAGE);
   if (await db.user.findUnique({ where: { email: input.email } })) {
     throw conflict('Someone with that email already has access.');
   }

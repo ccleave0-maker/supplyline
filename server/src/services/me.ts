@@ -4,6 +4,7 @@ import { navOf } from './access-admin';
 import { db } from '../lib/db';
 import { env } from '../lib/env';
 import { notFound } from '../lib/errors';
+import { isSandboxTrial, trialDaysLeft } from '../lib/trial';
 import { fileUrl } from './files';
 
 export function toCompanySummary(c: {
@@ -73,7 +74,12 @@ export async function buildMe(userId: string, sessionId?: string): Promise<Me> {
 }
 
 /** What an admin should know about the subscription (shown as a banner). */
-export function billingNotice(o: { plan: string; trialEndsAt: Date | null; billingStatus: string }): string | null {
+export function billingNotice(o: { plan: string; trialEndsAt: Date | null; billingStatus: string; settings?: unknown }): string | null {
+  // Sandbox trials: nothing to buy here, just how long is left.
+  if (isSandboxTrial(o.settings) && o.trialEndsAt) {
+    const days = trialDaysLeft(o.trialEndsAt);
+    return `Trial: ${days} day${days === 1 ? '' : 's'} left.`;
+  }
   if (o.billingStatus === 'PAST_DUE') return 'The last payment for Bowron didn’t go through. Update the card under Account › Billing.';
   if (o.plan === 'TRIAL' && o.trialEndsAt) {
     const days = Math.ceil((o.trialEndsAt.getTime() - Date.now()) / 86_400_000);

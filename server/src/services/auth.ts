@@ -5,8 +5,9 @@ import { db } from '../lib/db';
 import { audit } from '../lib/audit';
 import { SESSION_DAYS, type AuthContext } from '../lib/auth';
 import { hashSecret, randomToken, safeEqual, sixDigitCode } from '../lib/crypto';
-import { devShowLoginCode, env } from '../lib/env';
+import { devShowLoginCode, env, isSandbox } from '../lib/env';
 import { badRequest, conflict, tooMany, unauthorized } from '../lib/errors';
+import { sandboxTrialEnded, TRIAL_ENDED_MESSAGE } from '../lib/trial';
 import { sendEmail } from '../integrations/email';
 import { buildMe } from './me';
 
@@ -35,8 +36,19 @@ export async function requestLoginCode(rawEmail: string, client: ClientInfo): Pr
   const email = normalizeEmail(rawEmail);
   const user = await db.user.findUnique({ where: { email } });
   const allowed = (user && user.active && !user.deletedAt) || (!user && (await findActiveInvite(email)));
-  if (!allowed) return { ok: true };
+  if (!allowed) {
+    // Sandbox copy only: "Send a new code" right after "Try Bowron free" (no account yet, a sign-up waiting).
+    if (isSandbox() && !user && (await (await import('./sandbox')).refreshPendingSignup(email))) return sendLoginCode(email, null, client);
+    return { ok: true };
+  }
+  return sendLoginCode(email, user?.organizationId ?? null, client);
+}
 
+/**
+ * Makes a code for this (already normalized) email and emails it, within the per-email limit.
+ * The caller decides who may get one: requestLoginCode, and the sandbox's "Try Bowron free".
+ */
+export async function sendLoginCode(email: string, organizationId: string | null, client: ClientInfo): Promise<RequestCodeResult> {
   const recent = await db.loginCode.count({ where: { email, createdAt: { gt: new Date(Date.now() - 15 * 60_000) } } });
   if (recent >= MAX_CODES_PER_15_MIN) throw tooMany('Too many codes requested. Wait a few minutes and try again.');
 
@@ -59,7 +71,7 @@ export async function requestLoginCode(rawEmail: string, client: ClientInfo): Pr
         `Your Bowron sign-in code is ${code}\n\n` +
         `It expires in ${CODE_TTL_MINUTES} minutes. If you didn't try to sign in, you can ignore this email.`,
     },
-    { organizationId: user?.organizationId ?? null, relatedType: 'login' },
+    { organizationId, relatedType: 'login' },
   );
 
   return devShowLoginCode() ? { ok: true, devCode: code } : { ok: true };
@@ -82,6 +94,8 @@ export async function verifyLoginCode(rawEmail: string, code: string, client: Cl
   }
   await db.loginCode.update({ where: { id: record.id }, data: { consumedAt: new Date() } });
 
+  // Sandbox copy only: someone who signed up for a free trial gets it now that they've shown the email is theirs.
+  if (isSandbox()) await (await import('./sandbox')).completeSandboxSignup(email);
   const userId = await resolveUserForLogin(email, 'EMAIL', email);
   return startSession(userId, client);
 }
@@ -110,9 +124,10 @@ export async function signInWithGoogle(idToken: string, client: ClientInfo): Pro
 
 /** Finds the user for an email, or turns a pending invite into a user. */
 async function resolveUserForLogin(email: string, provider: 'EMAIL' | 'GOOGLE', subject: string): Promise<string> {
-  const existing = await db.user.findUnique({ where: { email } });
+  const existing = await db.user.findUnique({ where: { email }, include: { organization: { select: { settings: true, trialEndsAt: true } } } });
   if (existing) {
     if (!existing.active || existing.deletedAt) throw unauthorized('Your access has been removed. Contact your administrator.');
+    if (sandboxTrialEnded(existing.organization)) throw unauthorized(TRIAL_ENDED_MESSAGE);
     await db.authIdentity.upsert({
       where: { provider_providerSubject: { provider, providerSubject: subject } },
       create: { userId: existing.id, provider, providerSubject: subject },
@@ -124,6 +139,8 @@ async function resolveUserForLogin(email: string, provider: 'EMAIL' | 'GOOGLE', 
 
   const invite = await findActiveInvite(email);
   if (!invite) throw unauthorized(NOT_INVITED);
+  const invitedTo = await db.organization.findUnique({ where: { id: invite.organizationId }, select: { settings: true, trialEndsAt: true } });
+  if (invitedTo && sandboxTrialEnded(invitedTo)) throw unauthorized(TRIAL_ENDED_MESSAGE);
 
   return db.$transaction(async (tx) => {
     const name = invite.name?.trim() || email.split('@')[0]!;
