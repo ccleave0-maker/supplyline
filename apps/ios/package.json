@@ -12,10 +12,10 @@
     "cap:open": "cap open ios"
   },
   "dependencies": {
-    "@capacitor/camera": "^8.2.6",
-    "@capacitor/core": "^8.6.2",
-    "@capacitor/filesystem": "^8.1.5",
-    "@capacitor/ios": "^8.6.2",
+    "@capacitor/camera": "^8.2.8",
+    "@capacitor/core": "^8.7.1",
+    "@capacitor/filesystem": "^8.1.6",
+    "@capacitor/ios": "^8.7.1",
     "@capacitor/share": "^8.0.3",
     "@supplyline/core": "workspace:*",
     "@supplyline/platform": "workspace:*",
@@ -24,10 +24,10 @@
     "react-dom": "19.3.0"
   },
   "devDependencies": {
-    "@capacitor/cli": "^8.6.2",
+    "@capacitor/cli": "^8.7.1",
     "@tailwindcss/postcss": "^4.3.5",
-    "@types/node": "^24.19.2",
-    "@types/react": "^19.3.0",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "tailwindcss": "^4.3.5",
     "typescript": "~5.9.3"

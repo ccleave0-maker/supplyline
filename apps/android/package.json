@@ -12,7 +12,7 @@
     "cap:open": "cap open android"
   },
   "dependencies": {
-    "@capacitor/core": "^8.6.2",
+    "@capacitor/core": "^8.7.1",
     "@supplyline/core": "workspace:*",
     "@supplyline/platform": "workspace:*",
     "next": "16.4.6",
@@ -20,10 +20,10 @@
     "react-dom": "19.3.0"
   },
   "devDependencies": {
-    "@capacitor/cli": "^8.6.2",
+    "@capacitor/cli": "^8.7.1",
     "@tailwindcss/postcss": "^4.3.5",
-    "@types/node": "^24.19.2",
-    "@types/react": "^19.3.0",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "tailwindcss": "^4.3.5",
     "typescript": "~5.9.3"
