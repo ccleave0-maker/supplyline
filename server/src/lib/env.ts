@@ -63,4 +63,5 @@ export function env(): Env {
 
 export const isProduction = () => env().NODE_ENV === 'production';
 export const devShowLoginCode = () => !isProduction() && env().DEV_SHOW_LOGIN_CODE === 'true';
+
 export const isSandbox = () => env().SANDBOX_MODE === 'on';

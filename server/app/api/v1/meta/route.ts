@@ -1,6 +1,6 @@
 import type { ApiMeta } from '@supplyline/core/models';
-import { route } from '@/lib/http';
 import { isSandbox } from '@/lib/env';
+import { route } from '@/lib/http';
 
 export const { GET, OPTIONS } = route({
   GET: {
