@@ -9,6 +9,7 @@ import { compareVersions } from '../domain/version';
 import { can } from '../permissions';
 import { paths } from '../routes';
 import { ColorModeToggle } from './color-mode';
+import { useApiMeta } from './meta';
 import { VoiceNavButton } from './voice';
 import { AssistantButton } from './assistant';
 import { MfaGate } from '../screens/security';
@@ -206,14 +207,7 @@ function BillingBanner() {
 
 /** The sandbox copy of Bowron says so on every page, signed in or not. */
 function SandboxBanner() {
-  const { api } = useSession();
-  const [sandbox, setSandbox] = useState(false);
-  useEffect(() => {
-    api
-      .meta()
-      .then((m) => setSandbox(!!m.sandbox))
-      .catch(() => undefined);
-  }, [api]);
+  const sandbox = useApiMeta()?.sandbox === true;
   if (!sandbox) return null;
   return (
     <div role="note" className="bg-warn-bg px-4 py-2 text-center text-sm font-semibold text-warn-ink">
@@ -223,15 +217,9 @@ function SandboxBanner() {
 }
 
 function UpdateBanner() {
-  const { api } = useSession();
+  const meta = useApiMeta();
   const platform = usePlatform();
-  const [outdated, setOutdated] = useState(false);
-  useEffect(() => {
-    api
-      .meta()
-      .then((m) => setOutdated(compareVersions(platform.info.version, m.minClientVersion[platform.info.app] ?? '0.0.0') < 0))
-      .catch(() => undefined);
-  }, [api, platform]);
+  const outdated = !!meta && compareVersions(platform.info.version, meta.minClientVersion[platform.info.app] ?? '0.0.0') < 0;
   if (!outdated) return null;
   return (
     <div role="alert" className="bg-warn-bg px-4 py-2 text-center text-warn-ink">

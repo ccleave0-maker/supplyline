@@ -1,17 +1,23 @@
 import type { CourseStep, CourseStepKey, CourseView } from '@supplyline/core/models';
+import { can } from '@supplyline/core/permissions';
 import { paths } from '@supplyline/core/routes';
 import type { AuthContext } from '../lib/auth';
 import { db } from '../lib/db';
 import { isSandbox } from '../lib/env';
 import { notFound } from '../lib/errors';
-import { accessibleCompanyIds, siteWhereFor } from './access';
+import { siteWhereFor } from './access';
+import { apInvoiceWhere } from './ap';
+import { bolWhereFor } from './bols';
+import { poWhere } from './purchasing';
+import { yardReceiptWhere } from './yard';
 
 // ---------------------------------------------------------------------------
 // Guided course (sandbox copy of Bowron only)
 //
 // Seven hands-on steps through the main flow. Each step ticks itself off from
-// real records in the person's organization, limited to what they can see
-// (their companies / business units and jobs, as on the dashboard).
+// real records in the person's organization, limited to what they can see:
+// each step reuses the where-builder (and permission) of the screen that lists
+// those records (orders, POs, yard receipts, BOLs, vendor invoices).
 //
 // What counts: trial organizations may be pre-filled with sample data when
 // they're created, so a step only counts when the ACTION itself happened more
@@ -24,7 +30,8 @@ import { accessibleCompanyIds, siteWhereFor } from './access';
 //             it went: straight away or after "Emails to review")
 //   yard    – a vendor delivery received at a yard (YardReceipt.receivedAt; returns
 //             coming back from a job don't count)
-//   ship    – an outbound BOL issued (BillOfLading.issuedAt)
+//   ship    – an outbound BOL issued (BillOfLading.issuedAt); BOLs Bowron makes and
+//             issues by itself for ship-direct POs (PurchaseOrder.directBolId) don't count
 //   site    – an outbound BOL received at a job (SiteReceipt.receivedAt)
 //   invoice – a vendor invoice logged (ApInvoice.createdAt) or dealt with: approved,
 //             rejected, or an approval step decided (approvedAt / rejectedAt /
@@ -87,27 +94,32 @@ export async function getCourse(auth: AuthContext): Promise<CourseView> {
   if (!isSandbox()) throw notFound('Page');
   const org = await db.organization.findUniqueOrThrow({ where: { id: auth.orgId }, select: { createdAt: true } });
   const after = { gt: new Date(org.createdAt.getTime() + SAMPLE_GRACE_MS) };
-  const organizationId = auth.orgId;
-  const companyId = { in: await accessibleCompanyIds(auth) };
-  const siteId = { in: (await db.site.findMany({ where: await siteWhereFor(auth), select: { id: true } })).map((s) => s.id) };
+  // Same visibility as the screens themselves (their own where-builders and permissions).
+  const sites = await siteWhereFor(auth);
+  const siteIds = { in: (await db.site.findMany({ where: sites, select: { id: true } })).map((s) => s.id) };
+  const pos = await poWhere(auth);
+  const bols = can(auth, 'bol:view') ? await bolWhereFor(auth) : null;
+  // BOLs Bowron makes and issues by itself for ship-direct POs aren't the person's own.
+  const directBolIds = (await db.purchaseOrder.findMany({ where: { organizationId: auth.orgId, directBolId: { not: null } }, select: { directBolId: true } })).map((p) => p.directBolId!);
   const found = (p: Promise<unknown>) => p.then((r) => r !== null);
+  const no = Promise.resolve(false);
+  const select = { id: true } as const;
 
   const [order, po, send, yard, ship, site, invoice] = await Promise.all([
-    found(db.orderForm.findFirst({ where: { organizationId, companyId, siteId, sourcePurchaseOrderId: null, submittedAt: after }, select: { id: true } })),
-    found(db.purchaseOrder.findFirst({ where: { organizationId, companyId, createdAt: after }, select: { id: true } })),
-    found(db.purchaseOrder.findFirst({ where: { organizationId, companyId, vendorSentAt: after }, select: { id: true } })),
-    found(db.yardReceipt.findFirst({ where: { organizationId, companyId, returnBolId: null, receivedAt: after }, select: { id: true } })),
-    found(db.billOfLading.findFirst({ where: { organizationId, companyId, direction: 'OUTBOUND', issuedAt: after }, select: { id: true } })),
-    found(
-      db.siteReceipt.findFirst({
-        where: { organizationId, siteId, site: { type: 'JOB' }, bol: { companyId, direction: 'OUTBOUND' }, receivedAt: after },
-        select: { id: true },
-      }),
-    ),
+    can(auth, 'order:view')
+      ? found(db.orderForm.findFirst({ where: { organizationId: auth.orgId, site: sites, sourcePurchaseOrderId: null, submittedAt: after }, select }))
+      : no,
+    found(db.purchaseOrder.findFirst({ where: { AND: [pos, { createdAt: after }] }, select })),
+    found(db.purchaseOrder.findFirst({ where: { AND: [pos, { vendorSentAt: after }] }, select })),
+    can(auth, 'yard:view') ? found(db.yardReceipt.findFirst({ where: { AND: [await yardReceiptWhere(auth), { returnBolId: null, receivedAt: after }] }, select })) : no,
+    bols ? found(db.billOfLading.findFirst({ where: { AND: [bols, { direction: 'OUTBOUND', issuedAt: after, id: { notIn: directBolIds } }] }, select })) : no,
+    bols
+      ? found(db.siteReceipt.findFirst({ where: { organizationId: auth.orgId, siteId: siteIds, site: { type: 'JOB' }, bol: { AND: [bols, { direction: 'OUTBOUND' }] }, receivedAt: after }, select }))
+      : no,
     found(
       db.apInvoice.findFirst({
-        where: { organizationId, companyId, OR: [{ createdAt: after }, { approvedAt: after }, { rejectedAt: after }, { approvals: { some: { decidedAt: after } } }] },
-        select: { id: true },
+        where: { AND: [await apInvoiceWhere(auth), { OR: [{ createdAt: after }, { approvedAt: after }, { rejectedAt: after }, { approvals: { some: { decidedAt: after } } }] }] },
+        select,
       }),
     ),
   ]);

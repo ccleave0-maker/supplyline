@@ -12,6 +12,7 @@ import { listOutbox, sendOutbox } from '../src/services/mail';
 import { createDraft, saveDraft, submitOrder } from '../src/services/orders';
 import { assignPo } from '../src/services/procurement';
 import { createPo, issuePo, sendPoToVendor } from '../src/services/purchasing';
+import { syncShippingLocation } from '../src/services/sites';
 import { createReceipt } from '../src/services/yard';
 import { makeOrg, makeUser, uid } from './helpers';
 
@@ -64,13 +65,13 @@ async function setup() {
 type Setup = Awaited<ReturnType<typeof setup>>;
 
 /** The seven course steps, done for real through the services, one at a time. */
-function flow(s: Setup) {
+function flow(s: Setup, on: { siteUser: AuthContext; jobId: string } = { siteUser: s.site, jobId: s.jobA.id }) {
   const st: { orderId?: string; lineId?: string; poId?: string; bolId?: string } = {};
   const actions: Record<CourseStepKey, () => Promise<unknown>> = {
     order: async () => {
-      const { id } = await createDraft(s.site, s.jobA.id);
-      await saveDraft(s.site, id, { rows: [{ ...emptyDraftRow('TT'), description: '20M rebar', quantity: '10', uom: 'EA' }] });
-      const order = (await submitOrder(s.site, id)).order;
+      const { id } = await createDraft(on.siteUser, on.jobId);
+      await saveDraft(on.siteUser, id, { rows: [{ ...emptyDraftRow('TT'), description: '20M rebar', quantity: '10', uom: 'EA' }] });
+      const order = (await submitOrder(on.siteUser, id)).order;
       st.orderId = order.id;
       st.lineId = order.lines[0]!.id;
     },
@@ -96,7 +97,7 @@ function flow(s: Setup) {
         companyId: s.a.id,
         stops: [
           { key: 'p', kind: 'PICKUP', locationId: yardLoc },
-          { key: 'd', kind: 'DROP', locationId: await locOf(s.jobA.id) },
+          { key: 'd', kind: 'DROP', locationId: await locOf(on.jobId) },
         ],
         lines: [{ lotId: lot.lotId, qty: lot.qtyAvailable, pickupKey: 'p', dropKey: 'd' }],
       });
@@ -104,9 +105,9 @@ function flow(s: Setup) {
       st.bolId = bol.id;
     },
     site: async () => {
-      const bol = await getBol(s.site, st.bolId!);
+      const bol = await getBol(on.siteUser, st.bolId!);
       const drop = bol.stops.find((x) => x.kind === 'DROP')!;
-      await receiveBol(s.site, st.bolId!, { stopId: drop.id, lines: bol.lines.map((l) => ({ bolLineId: l.id, qtyReceived: l.qty, damaged: false })) });
+      await receiveBol(on.siteUser, st.bolId!, { stopId: drop.id, lines: bol.lines.map((l) => ({ bolLineId: l.id, qtyReceived: l.qty, damaged: false })) });
     },
     invoice: async () => {
       await receiveInvoice(s.admin, s.a.id, pdf());
@@ -168,6 +169,44 @@ describe('guided course (sandbox)', () => {
     await flow(s).order();
     expect(await doneKeys(s.admin)).toEqual(['order', 'send']);
     expect((await getCourse(s.admin)).nextKey).toBe('po');
+  });
+});
+
+describe('what counts, and for whom', () => {
+  it('a BOL Bowron makes by itself for a ship-direct PO does not tick “ship”', async () => {
+    const s = await setup();
+    await backdate(s.org.id, 10 * 60_000);
+    const draft = await createPo(s.buyer, { companyId: s.a.id, poNumber: `D-${uid()}`, vendorName: 'Coastal Steel', siteId: s.jobA.id, shipDirect: true, orderedDate: '2026-10-13', expectedDate: '2026-10-20', lines: [{ description: 'Culvert 600mm', qty: 4, uom: 'EA', unitCost: 300 }] });
+    await issuePo(s.buyer, draft.id);
+    const po = await db.purchaseOrder.findUniqueOrThrow({ where: { id: draft.id } });
+    expect(po.directBolId).toBeTruthy();
+    expect((await db.billOfLading.findUniqueOrThrow({ where: { id: po.directBolId! } })).issuedAt).toBeTruthy();
+    expect(await doneKeys(s.admin)).toEqual(['po']);
+  });
+
+  it('a site person only sees steps for their own jobs, not another job’s PO and BOL in the same company', async () => {
+    const s = await setup();
+    await backdate(s.org.id, 10 * 60_000);
+    const jobA2 = await db.site.create({ data: { organizationId: s.org.id, companyId: s.a.id, type: 'JOB', jobNumber: '2250', name: 'Job A2' } });
+    await db.$transaction((tx) => syncShippingLocation(tx, jobA2.id));
+    const { auth: site2 } = await makeUser(s.org.id, ['SITE'], s.a.id, [jobA2.id]);
+    const act = flow(s, { siteUser: site2, jobId: jobA2.id });
+    for (const key of COURSE_STEP_KEYS) await act[key]();
+    expect(await doneKeys(s.admin)).toEqual([...COURSE_STEP_KEYS]);
+    // On Job A only: none of it. (No PO / yard / AP access, and the BOL doesn't stop at Job A.)
+    expect(await doneKeys(s.site)).toEqual([]);
+    // On Job A2: their order, the BOL coming to their job, and receiving it.
+    expect(await doneKeys(site2)).toEqual(['order', 'ship', 'site']);
+  });
+
+  it('the invoice step follows who may see the invoice', async () => {
+    const s = await setup();
+    await backdate(s.org.id, 10 * 60_000);
+    const { auth: apClerk } = await makeUser(s.org.id, ['AP'], s.a.id);
+    await receiveInvoice(apClerk, s.a.id, pdf());
+    expect(await doneKeys(apClerk)).toEqual(['invoice']);
+    expect(await doneKeys(s.yardUser)).toEqual([]);
+    expect(await doneKeys(s.site)).toEqual([]);
   });
 });
 

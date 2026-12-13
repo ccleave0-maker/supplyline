@@ -121,7 +121,8 @@ const poInclude = {
 } satisfies Prisma.PurchaseOrderInclude;
 type PoFull = Prisma.PurchaseOrderGetPayload<{ include: typeof poInclude }>;
 
-async function poWhere(auth: AuthContext): Promise<Prisma.PurchaseOrderWhereInput> {
+/** POs this person may see: their companies' (with po:view), and those for jobs they manage. */
+export async function poWhere(auth: AuthContext): Promise<Prisma.PurchaseOrderWhereInput> {
   const or: Prisma.PurchaseOrderWhereInput[] = [{ site: { projectManagerId: auth.userId } }];
   if (can(auth, 'po:view')) or.push({ companyId: { in: await accessibleCompanyIds(auth) } });
   return { organizationId: auth.orgId, OR: or };

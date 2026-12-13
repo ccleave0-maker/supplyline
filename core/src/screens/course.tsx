@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
 import { Badge, Button, Card, cx, ErrorBanner, Spinner } from '../ui/components';
 import { useAsync } from '../ui/hooks';
+import { useApiMeta } from '../ui/meta';
 import { useAuthed, useLive } from '../ui/session';
 
 // ---------------------------------------------------------------------------
@@ -17,8 +18,7 @@ const hiddenKey = (userId: string) => `guided-tour-hidden:${userId}`;
 export function GuidedTourCard() {
   const { api, me } = useAuthed();
   const platform = usePlatform();
-  const meta = useAsync(() => api.meta().catch(() => null), [api]);
-  const sandbox = meta.data?.sandbox === true;
+  const sandbox = useApiMeta()?.sandbox === true;
 
   // null until the saved choice has loaded (so the card doesn't flash).
   const [hidden, setHidden] = useState<boolean | null>(null);

@@ -1,5 +1,6 @@
 export * from './components';
 export * from './hooks';
+export { loadApiMeta, useApiMeta } from './meta';
 export * from './session';
 export * from './theme';
 export * from './root';
