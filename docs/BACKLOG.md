@@ -33,13 +33,17 @@ Work: a per-job weekly counter (resets Monday, timezone-aware), an "emergency" f
 PO, a permission that lets Site users create and issue a PO only when the window and quota
 allow, a visible "Emergency PO (n of 2 left this week)" action on the Orders screen on
 weekends, and notifications to procurement, the operations manager recipients and the
-vendor. Open questions: should the quota be adjustable per job; may procurement review or
-cancel an emergency PO on Monday; does the window follow the job's company timezone.
+vendor.
+Decided (13 December 2026):
+- **Limit:** 2 per week for every job, the same everywhere (not adjustable per job).
+- **New POs only:** an emergency PO is always a new purchase order, never an edit of an existing one.
+- **Monday review:** procurement may amend or cancel an emergency PO afterwards.
+- **Timezone:** one for the whole organization (`SCHEDULE_TIMEZONE`, America/Vancouver).
+Ready to build.
 
 ## 5. Company edit page follows the header company switcher
-Switching the active company in the header re-themes the app but the edit form keeps the
-company from the page address. Make the edit page navigate to the newly chosen company and
-reset its form while loading. `core/src/screens/companies.tsx`.
+Fixed in pull request 16 (waiting for review): switching company from a company's settings
+page now opens the new company's settings.
 
 ## 6. Windows desktop app (Tauri)
 `apps/pc` still has placeholder values (`com.example.bowron.desktop`, update endpoint at
@@ -50,14 +54,7 @@ from Chrome or Edge. Build needs Rust and MSVC build tools on the PC.
 `staging` branch → separate Railway environment and database (GO-LIVE section 4, step 8).
 Overlaps with item 1; one of the two can serve both purposes.
 
-## 8. Next.js upgrade
-Builds print a security advisory for Next.js 16.4.0. Upgrade and rerun the test suite.
-
-## 9. Create purchase orders from the command line (PowerShell)
-Request: raise POs from a PowerShell prompt based on a set of criteria, for example a job,
-a vendor and a list of items or a rule such as "everything under $X for job 2249 from
-vendor Y". Two possible shapes: (a) a small `bowron` command-line tool that calls the
-existing `/api/v1` purchase-order endpoints with a personal API token, taking criteria as
-flags or a CSV; (b) the same through the in-app assistant using plain-language prompts.
-Either way the server-side rules (role, company, "May buy for", approvals) still apply.
-Decide (a) or (b), and whether created POs should be drafts for review or issued directly.
+## 8. Replace the spreadsheet library (exceljs)
+`exceljs` 4.4.0 (server spreadsheet import/export) is unmaintained since 2023 and brings in
+three of the four security findings left after pull request 6 (`unzipper`, `glob`, `uuid`).
+Swap it for a maintained library and rerun the import/export tests.

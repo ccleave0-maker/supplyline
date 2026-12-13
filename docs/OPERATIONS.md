@@ -184,11 +184,24 @@ Optional, worth doing before real data: Supabase › Database › Settings › N
 (allow only Railway's static outbound IP and the office); Supabase Add-ons › Point-in-time
 recovery.
 
-## 9. Known gaps
+## 9. Dependency updates (Dependabot)
+
+`.github/dependabot.yml` opens pull requests every Monday morning: one grouped minor/patch
+pull request per ecosystem (npm, cargo, docker, GitHub Actions) and a separate one for each
+major upgrade. Security fixes arrive as their own pull requests whenever an advisory lands,
+once Dependabot security updates are on (GitHub › Settings › Code security and analysis).
+
+To merge: wait for the `CI` check to be green, skim the package list in the pull request,
+Squash and merge one at a time, then check https://api.bowron.net/api/health a few minutes
+later. Never merge a red one. Treat major upgrades as normal code changes and try the app
+locally first when the package is user-facing (Next, React, Prisma, Tauri, Capacitor).
+
+## 10. Known gaps
 
 - Data lives in the US (Supabase us-east-1, Railway US West), not Canada as GO-LIVE intended.
   Moving means a new Supabase project in ca-central-1 and a database copy.
 - No staging environment yet (GO-LIVE section 4, step 8).
-- Next.js 16.4.0 prints a security advisory during builds; upgrade when convenient.
+- `exceljs` is unmaintained and accounts for three of the four remaining audit findings
+  (see docs/BACKLOG.md item 8).
 - The GitHub `production` environment has no `DATABASE_URL` secret; migrations run from
   Railway's pre-deploy command instead.
