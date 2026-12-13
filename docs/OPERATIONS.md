@@ -43,6 +43,8 @@ All settings are in the Railway dashboard, listed in section 3.
 |---|---|---|
 | Builder | Variables tab | variable `RAILWAY_DOCKERFILE_PATH` = `server/Dockerfile` (the Build section then shows Dockerfile) |
 | Root Directory | Settings › Source | empty |
+| Branch connected to production | Settings › Source | `main` |
+| Auto deploy | Settings › Source, under the branch | **enabled** |
 | Wait for CI | Settings › Source | on |
 | Custom Start Command | Settings › Deploy | `node server/server.js` |
 | Pre-deploy Command | Settings › Deploy | `prisma migrate deploy --config server/prisma.deploy.config.mjs` |
@@ -56,6 +58,7 @@ All settings are in the Railway dashboard, listed in section 3.
 
 | Setting | Where | Value |
 |---|---|---|
+| Branch connected to production | Settings › Source | `main`, auto deploy enabled |
 | Builder | Settings › Build | Railpack (default) |
 | Custom Build Command | Settings › Build | `pnpm --filter @supplyline/app-web... build` (three dots included) |
 | Custom Start Command | Settings › Deploy | `pnpm --filter @supplyline/app-web start` |
@@ -116,6 +119,7 @@ Supabase signs its certificate with its own authority; `require` fails with
 | `self-signed certificate in certificate chain` | `DATABASE_URL` ends with `sslmode=require` | Use `sslmode=no-verify` |
 | GitHub `Deploy` workflow fails with `Connection url is empty` | No `DATABASE_URL` secret in the GitHub `production` environment | Add the secret (direct connection string), or ignore: the job now skips itself and Railway's pre-deploy applies migrations |
 | New commits never deploy | `Deploy` workflow failing on GitHub while "Wait for CI" is on | Fix the workflow failure, or push any commit after it is fixed |
+| One service deploys a merge and the other shows no new row at all | That service has no branch connected, or auto deploy is disabled (found on the server, December 2026) | Settings › Source › connect `main` and enable auto deploy; meanwhile Ctrl+K › Deploy Latest Commit |
 
 An old deployment stays live while new ones fail. That is a feature, but it also means a
 service can look "Online" while running something months old. Always check the top row's time.
