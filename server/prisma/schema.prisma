@@ -356,6 +356,9 @@ model User {
   equipmentMoves  EquipmentMovement[]
   managedSites    Site[]               @relation("ProjectManager")
   notifyRules     SiteNotifyRule[]
+
+  @@index([companyId])
+  @@index([organizationId])
 }
 
 model AuthIdentity {
@@ -368,6 +371,7 @@ model AuthIdentity {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([provider, providerSubject])
+  @@index([userId])
 }
 
 model LoginCode {
@@ -423,6 +427,9 @@ model Invite {
   invitedBy    User?        @relation("InviteInvitedBy", fields: [invitedById], references: [id])
 
   @@index([email])
+  @@index([companyId])
+  @@index([invitedById])
+  @@index([organizationId])
 }
 
 model DeviceRegistration {
@@ -436,6 +443,7 @@ model DeviceRegistration {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([platform, pushToken])
+  @@index([userId])
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Jobs & yards â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -506,6 +514,8 @@ model Site {
 
   @@unique([companyId, jobNumber])
   @@index([organizationId, type])
+  @@index([customerId])
+  @@index([projectManagerId])
 }
 
 model YardCompany {
@@ -516,6 +526,7 @@ model YardCompany {
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
   @@id([yardId, companyId])
+  @@index([companyId])
 }
 
 model SiteMembership {
@@ -527,6 +538,7 @@ model SiteMembership {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@id([siteId, userId])
+  @@index([userId])
 }
 
 model CompanyEmailRecipient {
@@ -562,6 +574,7 @@ model SiteContact {
   contact Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
 
   @@id([siteId, contactId])
+  @@index([contactId])
 }
 
 model CostCode {
@@ -576,6 +589,7 @@ model CostCode {
   site    Site?   @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
   @@unique([companyId, siteId, code])
+  @@index([siteId])
 }
 
 // Atomic sequence counters. Keys: "list:<jobId>", "order:<companyId>", "bol:<companyId>"
@@ -616,6 +630,8 @@ model OrderForm {
 
   @@unique([siteId, listNo])
   @@unique([companyId, companySeq])
+  @@index([createdById])
+  @@index([submittedById])
 }
 
 model OrderLine {
@@ -679,6 +695,8 @@ model CustomColumn {
 
   company Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
   values  CustomValue[]
+
+  @@index([companyId])
 }
 
 model CustomValue {
@@ -691,6 +709,7 @@ model CustomValue {
   orderLine OrderLine    @relation(fields: [orderLineId], references: [id], onDelete: Cascade)
 
   @@id([columnId, orderLineId])
+  @@index([orderLineId])
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Procurement â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -709,6 +728,7 @@ model Vendor {
   apInvoices     ApInvoice[]
 
   @@unique([companyId, name])
+  @@index([contactId])
 }
 
 model PurchaseOrder {
@@ -777,6 +797,10 @@ model PurchaseOrder {
   directBolId       String?
 
   @@unique([companyId, poNumber])
+  @@index([deliverToYardId])
+  @@index([equipmentId])
+  @@index([siteId])
+  @@index([vendorId])
 }
 
 // Links a PO to an order line (L#). One L# may span several POs.
@@ -802,6 +826,9 @@ model PurchaseOrderLine {
   apLines          ApInvoiceLine[]
   /// Bought off-list: why (shown on the order list it joins)
   offListReason    String?
+
+  @@index([orderLineId])
+  @@index([purchaseOrderId])
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Yard â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -828,6 +855,12 @@ model YardReceipt {
   lines         YardReceiptLine[]
   photos        FileAsset[]
   scans         DocumentScan[]
+
+  @@index([orderFormId])
+  @@index([purchaseOrderId])
+  @@index([receivedById])
+  @@index([returnBolId])
+  @@index([yardId])
 }
 
 model YardReceiptLine {
@@ -846,6 +879,11 @@ model YardReceiptLine {
   poLine       PurchaseOrderLine? @relation(fields: [purchaseOrderLineId], references: [id])
   bolLine      BOLLine?           @relation(fields: [bolLineId], references: [id])
   inventoryLot InventoryLot?
+
+  @@index([bolLineId])
+  @@index([orderLineId])
+  @@index([purchaseOrderLineId])
+  @@index([yardReceiptId])
 }
 
 // A lot of shippable stock at a yard, always tied to the order line it serves.
@@ -887,6 +925,10 @@ model InventoryLot {
 
   @@index([locationId, companyId])
   @@index([orderLineId])
+  @@index([companyId])
+  @@index([equipmentId])
+  @@index([finalSiteId])
+  @@index([parentLotId])
   @@map("YardInventoryItem")
 }
 
@@ -934,6 +976,10 @@ model BillOfLading {
   trailer        Trailer?            @relation(fields: [trailerId], references: [id])
 
   @@unique([companyId, bolNumber])
+  @@index([carrierContactId])
+  @@index([createdById])
+  @@index([siteId])
+  @@index([trailerId])
 }
 
 // Pickup 1, 2, 3â€¦ and Delivery 1, 2, 3â€¦ for milk runs.
@@ -959,6 +1005,7 @@ model BolStop {
 
   @@unique([bolId, seq])
   @@index([plannedDate])
+  @@index([locationId])
 }
 
 model BOLLine {
@@ -989,6 +1036,12 @@ model BOLLine {
   yardReceiptLines YardReceiptLine[]
 
   @@unique([bolId, lineNo])
+  @@index([dropStopId])
+  @@index([forSiteId])
+  @@index([orderLineId])
+  @@index([pickupStopId])
+  @@index([purchaseOrderLineId])
+  @@index([sourceLotId])
 }
 
 model SiteReceipt {
@@ -1009,6 +1062,11 @@ model SiteReceipt {
   receivedBy User              @relation(fields: [receivedById], references: [id])
   lines      SiteReceiptLine[]
   photos     FileAsset[]
+
+  @@index([bolId])
+  @@index([receivedById])
+  @@index([siteId])
+  @@index([stopId])
 }
 
 model SiteReceiptLine {
@@ -1023,6 +1081,9 @@ model SiteReceiptLine {
   siteReceipt SiteReceipt   @relation(fields: [siteReceiptId], references: [id], onDelete: Cascade)
   bolLine     BOLLine       @relation(fields: [bolLineId], references: [id])
   lot         InventoryLot?
+
+  @@index([bolLineId])
+  @@index([siteReceiptId])
 }
 
 // One row per ordered line; totals are recalculated from source records by core/domain.
@@ -1038,6 +1099,8 @@ model SiteInventoryItem {
 
   site      Site      @relation(fields: [siteId], references: [id])
   orderLine OrderLine @relation(fields: [orderLineId], references: [id], onDelete: Cascade)
+
+  @@index([siteId])
 }
 
 // Organization-wide library (shared across companies and yards)
@@ -1072,6 +1135,8 @@ model ShippingLocation {
   equipmentAt  Equipment[]
   movesFrom    EquipmentMovement[] @relation("MoveFrom")
   movesTo      EquipmentMovement[] @relation("MoveTo")
+
+  @@index([organizationId])
 }
 
 // Organization-wide contacts (trucking, businesses, ancillary, people)
@@ -1101,6 +1166,8 @@ model Contact {
   /// Send invoice rejections to this person at the vendor
   isApContact  Boolean               @default(false)
   subHoldbacks SubHoldback[]
+
+  @@index([organizationId])
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Equipment â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -1137,6 +1204,7 @@ model Equipment {
   stockLots        InventoryLot[]      @relation("EquipmentStock")
 
   @@unique([companyId, unitNumber])
+  @@index([currentLocationId])
 }
 
 model EquipmentMovement {
@@ -1157,6 +1225,12 @@ model EquipmentMovement {
   to         ShippingLocation? @relation("MoveTo", fields: [toLocationId], references: [id])
   recordedBy User              @relation(fields: [recordedById], references: [id])
   bol        BillOfLading?     @relation(fields: [bolId], references: [id])
+
+  @@index([bolId])
+  @@index([equipmentId])
+  @@index([fromLocationId])
+  @@index([recordedById])
+  @@index([toLocationId])
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Files & documents â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -1201,6 +1275,14 @@ model FileAsset {
   /// Backup document for a customer invoice (tickets, timesheets, receiving reports)
   arInvoiceId         String?
   meeting             Meeting?             @relation("MeetingAudio", fields: [meetingId], references: [id])
+
+  @@index([connectionId])
+  @@index([documentScanId])
+  @@index([meetingId])
+  @@index([organizationId])
+  @@index([rentalId])
+  @@index([siteReceiptId])
+  @@index([yardReceiptId])
 }
 
 model QCDocument {
@@ -1222,6 +1304,10 @@ model QCDocument {
   purchaseOrder PurchaseOrder?   @relation(fields: [purchaseOrderId], references: [id])
   vendor        Vendor?          @relation(fields: [vendorId], references: [id])
   lines         QCDocumentLine[]
+
+  @@index([purchaseOrderId])
+  @@index([siteId])
+  @@index([vendorId])
 }
 
 model QCDocumentLine {
@@ -1232,6 +1318,7 @@ model QCDocumentLine {
   orderLine  OrderLine  @relation(fields: [orderLineId], references: [id], onDelete: Cascade)
 
   @@id([qcDocumentId, orderLineId])
+  @@index([orderLineId])
 }
 
 model SubcontractDocument {
@@ -1251,6 +1338,9 @@ model SubcontractDocument {
   site    Site      @relation(fields: [siteId], references: [id])
   contact Contact?  @relation(fields: [contactId], references: [id])
   file    FileAsset @relation(fields: [fileId], references: [id])
+
+  @@index([contactId])
+  @@index([siteId])
 }
 
 model StorageConnection {
@@ -1268,6 +1358,8 @@ model StorageConnection {
 
   organization Organization @relation(fields: [organizationId], references: [id])
   files        FileAsset[]
+
+  @@index([organizationId])
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Email â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -1327,6 +1419,9 @@ model SitePost {
 
   site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
   user User @relation(fields: [userId], references: [id])
+
+  @@index([siteId])
+  @@index([userId])
 }
 
 model Notification {
@@ -1451,6 +1546,9 @@ model DocumentScan {
   yardReceipt   YardReceipt?   @relation(fields: [yardReceiptId], references: [id])
   purchaseOrder PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id])
   files         FileAsset[]
+
+  @@index([purchaseOrderId])
+  @@index([yardReceiptId])
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Exports (Phase 6) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -1513,6 +1611,7 @@ model Rental {
   files   FileAsset[]
 
   @@index([siteId])
+  @@index([contactId])
 }
 
 /// WCB clearance / insurance certificates for vendors and subcontractors.
@@ -1537,6 +1636,7 @@ model ComplianceRecord {
   file    FileAsset? @relation(fields: [fileId], references: [id])
 
   @@index([organizationId, expiresOn])
+  @@index([contactId])
 }
 
 /// Editable email wording per company, and whether it sends straight away or waits for review.
@@ -1573,6 +1673,7 @@ model SiteNotifyRule {
 
   @@unique([siteId, userId])
   @@unique([siteId, email])
+  @@index([userId])
 }
 
 /// Holdback % for one subcontractor on one project (overrides the project's default).
@@ -1586,6 +1687,7 @@ model SubHoldback {
   contact Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
 
   @@unique([siteId, contactId])
+  @@index([contactId])
 }
 
 /// A vendor invoice or credit note (accounts payable).
@@ -1645,6 +1747,9 @@ model ApInvoice {
 
   @@index([organizationId, status])
   @@index([companyId, invoiceNumber])
+  @@index([purchaseOrderId])
+  @@index([siteId])
+  @@index([vendorId])
 }
 
 model ApInvoiceLine {
@@ -1661,6 +1766,9 @@ model ApInvoiceLine {
 
   invoice ApInvoice          @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   poLine  PurchaseOrderLine? @relation(fields: [poLineId], references: [id])
+
+  @@index([invoiceId])
+  @@index([poLineId])
 }
 
 /// One approval step (MAIN, in order) or side review (SIDE, alongside) on an invoice.
@@ -1743,6 +1851,8 @@ model ArInvoice {
   payments ArPayment[]
 
   @@unique([companyId, invoiceNumber])
+  @@index([customerId])
+  @@index([siteId])
 }
 
 model ArInvoiceLine {
@@ -1757,6 +1867,8 @@ model ArInvoiceLine {
   costCode    String?
 
   invoice ArInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
 }
 
 model ArPayment {
@@ -1770,6 +1882,8 @@ model ArPayment {
   createdAt       DateTime @default(now())
 
   invoice ArInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
 }
 
 /// Budget per job and cost code (compared with committed POs and approved invoices).
@@ -1898,6 +2012,7 @@ model Meeting {
   audio    FileAsset[]         @relation("MeetingAudio")
 
   @@index([organizationId, siteId])
+  @@index([templateId])
 }
 
 /// Who does what by when — from a meeting (typed, or found by the AI in the notes / transcript).
@@ -1924,6 +2039,7 @@ model MeetingActionItem {
 
   @@index([organizationId, status])
   @@index([assigneeUserId, status])
+  @@index([meetingId])
 }
 
 /// One run of the health checks (database, email, storage, AI, folders, Sync app…).
@@ -2111,4 +2227,5 @@ model PurchaseOrderDocument {
 
   @@id([purchaseOrderId, projectDocumentId])
   @@index([purchaseOrderId])
+  @@index([projectDocumentId])
 }
