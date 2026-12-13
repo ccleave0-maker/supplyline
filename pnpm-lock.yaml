@@ -169,8 +169,8 @@ importers:
   apps/android:
     dependencies:
       '@capacitor/core':
-        specifier: ^8.7.1
-        version: 8.7.1
+        specifier: ^9.1.1
+        version: 9.1.1
       '@supplyline/core':
         specifier: workspace:*
         version: link:../../core
@@ -213,19 +213,19 @@ importers:
     dependencies:
       '@capacitor/camera':
         specifier: ^8.2.8
-        version: 8.2.8(@capacitor/core@8.7.1)
+        version: 8.2.8(@capacitor/core@9.1.1)
       '@capacitor/core':
-        specifier: ^8.7.1
-        version: 8.7.1
+        specifier: ^9.1.1
+        version: 9.1.1
       '@capacitor/filesystem':
         specifier: ^8.1.6
-        version: 8.1.6(@capacitor/core@8.7.1)
+        version: 8.1.6(@capacitor/core@9.1.1)
       '@capacitor/ios':
         specifier: ^8.7.1
-        version: 8.7.1(@capacitor/core@8.7.1)
+        version: 8.7.1(@capacitor/core@9.1.1)
       '@capacitor/share':
         specifier: ^8.0.3
-        version: 8.0.3(@capacitor/core@8.7.1)
+        version: 8.0.3(@capacitor/core@9.1.1)
       '@supplyline/core':
         specifier: workspace:*
         version: link:../../core
@@ -524,8 +524,8 @@ packages:
     engines: {node: '>=22.0.0'}
     hasBin: true
 
-  '@capacitor/core@8.7.1':
-    resolution: {integrity: sha512-ysrJo4CG4ympkKotvSWLR1y/mDdJArUcIApVQcULGHWAc06fWwXK66kSFght9q/6Nmcdfr8yTzVn/tu2U9iMZQ==}
+  '@capacitor/core@9.1.1':
+    resolution: {integrity: sha512-0gHa12oHr3CPG7MzzPY9psCKDJlcyCNNRE3PEJ7ZaiH+TZs9lZM8kve9p/sJM2YPGLSnOzCNUoCoJH2+JtZqzQ==}
 
   '@capacitor/filesystem@8.1.6':
     resolution: {integrity: sha512-gDSaxJB85Q4Iy0Ot4Qd/i8bCFK+qkT6RDQdr1Mv51UgWvHJQHXw+kzGP8wniBklakOor4Gh/6r4rEEFd0U+6Ww==}
@@ -3007,6 +3007,10 @@ packages:
     resolution: {integrity: sha512-g50586zr4bZmwFiTlflMu8E0bDTb5I5gertgwAKmsdUlTQIhZtunzUlD1WSzwcVWPoAVpsrA6vlfCD7oXvRwgg==}
     engines: {node: ^10 || ^12 || >=14}
 
+  postcss@8.5.34:
+    resolution: {integrity: sha512-P1Qzj0XXZjMda74C7qiVnBG90UKNbyNUAOeQRBW8X63RsIMV57gevRqjnkELdwtZ/S2/uQFksJhmwuN8xShLPw==}
+    engines: {node: ^10 || ^12 || >=14}
+
   postcss@8.5.35:
     resolution: {integrity: sha512-BcO2AITrmcLMT9E6ePMePF2b8zIO3bDQrwcojnCZFncJ0V5cdITS09TOST7mj1wm/lCCMPmwkYUX3kY5zdLifA==}
     engines: {node: ^10 || ^12 || >=14}
@@ -3745,9 +3749,9 @@ snapshots:
 
   '@babel/runtime@7.29.19': {}
 
-  '@capacitor/camera@8.2.8(@capacitor/core@8.7.1)':
+  '@capacitor/camera@8.2.8(@capacitor/core@9.1.1)':
     dependencies:
-      '@capacitor/core': 8.7.1
+      '@capacitor/core': 9.1.1
 
   '@capacitor/cli@8.7.1(supports-color@7.2.0)':
     dependencies:
@@ -3772,22 +3776,22 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@capacitor/core@8.7.1':
+  '@capacitor/core@9.1.1':
     dependencies:
       tslib: 2.9.1
 
-  '@capacitor/filesystem@8.1.6(@capacitor/core@8.7.1)':
+  '@capacitor/filesystem@8.1.6(@capacitor/core@9.1.1)':
     dependencies:
-      '@capacitor/core': 8.7.1
+      '@capacitor/core': 9.1.1
       '@capacitor/synapse': 1.0.4
 
-  '@capacitor/ios@8.7.1(@capacitor/core@8.7.1)':
+  '@capacitor/ios@8.7.1(@capacitor/core@9.1.1)':
     dependencies:
-      '@capacitor/core': 8.7.1
+      '@capacitor/core': 9.1.1
 
-  '@capacitor/share@8.0.3(@capacitor/core@8.7.1)':
+  '@capacitor/share@8.0.3(@capacitor/core@9.1.1)':
     dependencies:
-      '@capacitor/core': 8.7.1
+      '@capacitor/core': 9.1.1
 
   '@capacitor/synapse@1.0.4': {}
 
@@ -6205,6 +6209,12 @@ snapshots:
       picocolors: 1.1.1
       source-map-js: 1.3.0
 
+  postcss@8.5.34:
+    dependencies:
+      nanoid: 3.3.20
+      picocolors: 1.1.1
+      source-map-js: 1.3.0
+
   postcss@8.5.35:
     dependencies:
       nanoid: 3.3.20
@@ -6839,7 +6849,7 @@ snapshots:
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
-      postcss: 8.5.35
+      postcss: 8.5.34
       rolldown: 1.4.0
       tinyglobby: 0.2.17
     optionalDependencies:
