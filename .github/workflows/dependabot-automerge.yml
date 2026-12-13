@@ -1,0 +1,80 @@
+# Merges Dependabot's minor and patch updates once the test suite has passed on them.
+#
+# - Only pull requests opened by Dependabot, and only if every update in them is a minor or
+#   patch version change (the weekly "-minor-and-patch" groups, and single-package security
+#   patches). Major upgrades always wait for a person.
+# - Waits for the CI workflow's run on this exact commit and merges only if it passed.
+# - Skips the merge if main has moved on since the commit was tested; Dependabot then rebases
+#   the pull request, the tests run again, and this workflow tries again.
+#
+# Works without GitHub's paid branch rules: it does its own waiting instead of relying on
+# GitHub's built-in auto-merge.
+name: Dependabot auto-merge
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+
+concurrency:
+  group: dependabot-automerge
+  cancel-in-progress: false
+
+jobs:
+  automerge:
+    if: github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+      BASE: ${{ github.event.pull_request.base.ref }}
+    steps:
+      - name: Read what Dependabot is updating
+        id: meta
+        uses: dependabot/fetch-metadata@v2
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Decide
+        id: decide
+        env:
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          case "$UPDATE_TYPE" in
+            version-update:semver-minor|version-update:semver-patch) ok=true ;;
+            *) ok=false ;;
+          esac
+          case "$HEAD_REF" in *-minor-and-patch-*) ok=true ;; esac
+          if [ "$UPDATE_TYPE" = "version-update:semver-major" ]; then ok=false; fi
+          echo "update type: ${UPDATE_TYPE:-unknown}, branch: $HEAD_REF, auto-merge: $ok"
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the test suite on this exact commit
+        if: steps.decide.outputs.ok == 'true'
+        run: |
+          RUN=""
+          for i in $(seq 1 30); do
+            RUN=$(gh run list -R "$REPO" --workflow ci.yml --commit "$SHA" --event pull_request --json databaseId --jq '.[0].databaseId // empty')
+            [ -n "$RUN" ] && break
+            sleep 10
+          done
+          if [ -z "$RUN" ]; then echo "No CI run found for $SHA"; exit 1; fi
+          gh run watch "$RUN" -R "$REPO" --exit-status --interval 30
+
+      - name: Merge if still current
+        if: steps.decide.outputs.ok == 'true'
+        run: |
+          BEHIND=$(gh api "repos/$REPO/compare/$BASE...$SHA" --jq .behind_by)
+          if [ "$BEHIND" != "0" ]; then
+            echo "$BASE has moved on since this commit was tested ($BEHIND commits). Leaving it for Dependabot to rebase."
+            exit 0
+          fi
+          gh pr merge "$PR" -R "$REPO" --squash --match-head-commit "$SHA"
