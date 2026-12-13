@@ -230,6 +230,12 @@ describe('course endpoint', () => {
       expect((await mod.GET(new Request('http://localhost/api/v1/sandbox/course'), ctx)).status).toBe(404);
       expect((await mod.OPTIONS(req('OPTIONS'), ctx)).status).toBe(404);
       expect((await (await meta.GET(new Request('http://localhost/api/v1/meta'), ctx)).json()).sandbox).toBe(false);
+      // Every other method is a plain 404 too (not Next's 405), so the live site doesn't reveal the route.
+      for (const m of ['HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const) {
+        const r = await mod[m](new Request('http://localhost/api/v1/sandbox/course', { method: m }), ctx);
+        expect(r.status, m).toBe(404);
+        expect(r.headers.get('allow'), m).toBeNull();
+      }
 
       setSandbox(true);
       const res = await mod.GET(req(), ctx);
@@ -237,6 +243,7 @@ describe('course endpoint', () => {
       const body = await res.json();
       expect([body.total, body.doneCount, body.steps.length]).toEqual([7, 0, 7]);
       expect((await mod.GET(new Request('http://localhost/api/v1/sandbox/course'), ctx)).status).toBe(401);
+      for (const m of ['HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const) expect((await mod[m](req(m), ctx)).status, m).toBe(404);
       expect((await (await meta.GET(new Request('http://localhost/api/v1/meta'), ctx)).json()).sandbox).toBe(true);
     } finally {
       setSandbox(true);

@@ -54,6 +54,19 @@ function readPending(value: unknown): PendingSignup | null {
   return { name: v.name, companyName: typeof v.companyName === 'string' ? v.companyName : null, createdAt: v.createdAt };
 }
 
+/**
+ * A new code was just asked for: if a sign-up is still waiting, restart its 30-minute window (keeping
+ * its name and company), so the fresh 10-minute code can't outlive the sign-up it belongs to.
+ * Returns whether a sign-up is waiting.
+ */
+export async function refreshPendingSignup(email: string): Promise<boolean> {
+  const key = pendingSignupKey(email);
+  const live = readPending((await db.platformSetting.findUnique({ where: { key } }))?.value);
+  if (!live) return false;
+  await db.platformSetting.update({ where: { key }, data: { value: { ...live, createdAt: new Date().toISOString() } } });
+  return true;
+}
+
 /** True while an email has a sign-up waiting for its code (the sandbox lets the code email through). */
 export async function hasPendingSignup(email: string): Promise<boolean> {
   const row = await db.platformSetting.findUnique({ where: { key: pendingSignupKey(email) } });
@@ -190,10 +203,10 @@ export async function sandboxSignup(input: SandboxSignupInput, client: ClientInf
   const recent = await db.platformSetting.count({ where: { key: { startsWith: 'sandbox-signup:' }, updatedAt: { gt: new Date(Date.now() - 86_400_000) } } });
   if (recent >= SIGNUP_EMAILS_PER_DAY) throw tooMany(TOO_MANY_SIGNUPS_MESSAGE);
 
-  // A request still waiting for its code keeps its details (someone else can't overwrite them); a new code is still sent.
+  // A request still waiting for its code keeps its details (someone else can't overwrite them); a new code
+  // is still sent, and its 30-minute window restarts so the new code can't outlive it.
   const key = pendingSignupKey(email);
-  const existing = await db.platformSetting.findUnique({ where: { key } });
-  if (!readPending(existing?.value)) {
+  if (!(await refreshPendingSignup(email))) {
     const pending: PendingSignup = { name: input.name.trim(), companyName: input.companyName?.trim() || null, createdAt: new Date().toISOString() };
     await db.platformSetting.upsert({ where: { key }, create: { key, value: { ...pending } }, update: { value: { ...pending } } });
   }

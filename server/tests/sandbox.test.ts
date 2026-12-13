@@ -204,6 +204,38 @@ describe('sandbox switch off (the live site)', () => {
 });
 
 describe('trial sign-up', () => {
+  it('a new code restarts the 30-minute window, keeping the name, so a late code still makes the trial', async () => {
+    const e = email();
+    const key = pendingSignupKey(e);
+    expect((await signup({ name: 'Lou Late', email: e, companyName: 'Late Co' })).status).toBe(200);
+    const age = async (minutes: number) => {
+      const v = (await db.platformSetting.findUniqueOrThrow({ where: { key } })).value as Record<string, unknown>;
+      await db.platformSetting.update({ where: { key }, data: { value: { ...v, createdAt: new Date(Date.now() - minutes * 60_000).toISOString() } } });
+    };
+    const pendingNow = async () => (await db.platformSetting.findUniqueOrThrow({ where: { key } })).value as { name: string; companyName: string | null; createdAt: string };
+
+    // 25 minutes in, someone submits the form again with other details: the details stay, the window restarts.
+    await age(25);
+    expect((await signup({ name: 'Mallory', email: e, companyName: 'Other Co' })).status).toBe(200);
+    let p = await pendingNow();
+    expect([p.name, p.companyName]).toEqual(['Lou Late', 'Late Co']);
+    expect(Date.now() - Date.parse(p.createdAt)).toBeLessThan(60_000);
+
+    // 25 more minutes, then "Send a new code": the window restarts again.
+    await age(25);
+    const resent = await requestLoginCode(e, client);
+    expect(resent.devCode).toBeTruthy();
+    p = await pendingNow();
+    expect(Date.now() - Date.parse(p.createdAt)).toBeLessThan(60_000);
+
+    // The code is entered 6 minutes after it was sent: 56 minutes after the first request, but inside the restarted window.
+    await age(6);
+    await verifyLoginCode(e, resent.devCode!, client);
+    const user = await trackEmail(e);
+    expect(user).toMatchObject({ name: 'Lou Late', roles: ['ADMIN'] });
+    expect((await db.organization.findUniqueOrThrow({ where: { id: user!.organizationId } })).name).toBe('Late Co');
+  });
+
   it('makes nothing until the code is entered; then a trial with made-up companies, a yard, jobs and suppliers', async () => {
     const meta = await (await metaRoute(new Request('http://x/api/v1/meta'), ctx)).json();
     expect(meta.sandbox).toBe(true);
