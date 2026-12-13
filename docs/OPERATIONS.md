@@ -222,6 +222,16 @@ site, and it is safe to break.
   `server/src/integrations/email/index.ts` (`sandboxReroute`).
 - Its own `AUTH_SECRET` and `ENCRYPTION_KEY`: sign-ins and stored keys don't carry over.
 - Guided course on Home (7 steps) that ticks itself as people work.
+- **Free trials:** "Try Bowron free for 7 days" on the sign-in screen opens `/try`. A trial is created
+  only after the person enters the code emailed to them; they become admin of their own organization
+  filled with made-up companies, a yard, jobs and suppliers. The platform owner can also start a trial
+  for someone from the Platform screen. Trial length: `SANDBOX_TRIAL_DAYS` (default 7).
+- **Expiry and clean-up:** when a trial ends its people can't sign in; once a day the sandbox deletes
+  expired trials and everything that belongs to them (`server/src/services/sandbox.ts`).
+- **Limits:** 5 sign-ups per address per hour, 300 sign-up emails and 50 new trials per day. When the
+  day's trials are used up, people see "Free trials are full for today".
+- **No invitations** in the sandbox (they could be abused to email anyone from Bowron's sender); each
+  colleague starts their own trial.
 - Deploys the same way as the live site: from `main`, after CI passes (auto deploy and wait for
   CI are on for both sandbox services).
 
