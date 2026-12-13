@@ -41,6 +41,8 @@ const schema = z.object({
   VAPID_PUBLIC_KEY: z.string().default(''),
   VAPID_PRIVATE_KEY: z.string().default(''),
   VAPID_SUBJECT: z.string().default('mailto:support@example.com'),
+  /** Sandbox copy of Bowron: trial sign-ups, guided course, emails only to sandbox users */
+  SANDBOX_MODE: z.enum(['on', 'off']).default('off'),
 });
 
 export type Env = z.infer<typeof schema>;
@@ -61,3 +63,5 @@ export function env(): Env {
 
 export const isProduction = () => env().NODE_ENV === 'production';
 export const devShowLoginCode = () => !isProduction() && env().DEV_SHOW_LOGIN_CODE === 'true';
+
+export const isSandbox = () => env().SANDBOX_MODE === 'on';

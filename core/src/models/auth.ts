@@ -84,4 +84,6 @@ export interface ApiMeta {
   serverVersion: string;
   /** Minimum app version each client must run; older apps are asked to update. */
   minClientVersion: Record<(typeof CLIENT_APPS)[number], string>;
+  /** True on the sandbox copy of Bowron */
+  sandbox?: boolean;
 }

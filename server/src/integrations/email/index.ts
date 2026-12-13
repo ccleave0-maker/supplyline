@@ -1,6 +1,6 @@
 import nodemailer, { type Transporter } from 'nodemailer';
 import { db } from '../../lib/db';
-import { env } from '../../lib/env';
+import { env, isSandbox } from '../../lib/env';
 
 export interface EmailAttachment {
   fileName: string;
@@ -180,9 +180,64 @@ export async function sendEmail(
   return { ok: await deliverRecord(record.id, msg), outboxId: record.id };
 }
 
+/**
+ * The sandbox copy of Bowron may only email people who use the sandbox: its users, or people
+ * invited to it. Anything else (a vendor, a customer, a site contact) goes to the
+ * organization's admins instead, with a note saying who it would have gone to in the live
+ * system. Returns null when nobody in the sandbox can receive it.
+ */
+export async function sandboxReroute(organizationId: string | null, msg: OutgoingEmail): Promise<OutgoingEmail | null> {
+  const norm = (e: string) => e.trim().toLowerCase();
+  const all = [...new Set([...msg.to, ...(msg.cc ?? [])].map(norm))];
+  const scope = organizationId ? { organizationId } : {};
+  const [users, invites] = await Promise.all([
+    db.user.findMany({ where: { ...scope, email: { in: all }, active: true, deletedAt: null }, select: { email: true } }),
+    db.invite.findMany({ where: { ...scope, email: { in: all }, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, select: { email: true } }),
+  ]);
+  const allowed = new Set([...users, ...invites].map((u) => norm(u.email)));
+  const keep = (list: string[]) => [...new Set(list.map(norm).filter((e) => allowed.has(e)))];
+  const blocked = all.filter((e) => !allowed.has(e));
+  let to = keep(msg.to);
+  const cc = keep(msg.cc ?? []).filter((e) => !to.includes(e));
+  if (blocked.length && organizationId) {
+    const admins = await db.user.findMany({
+      where: { organizationId, active: true, deletedAt: null, roles: { has: 'ADMIN' } },
+      select: { email: true },
+    });
+    to = [...new Set([...to, ...admins.map((a) => norm(a.email))])];
+  }
+  if (!to.length && !cc.length) return null;
+  const note = blocked.length ? `Sandbox: in the live system this email would have gone to ${blocked.join(', ')}.` : '';
+  const subject = msg.subject.startsWith('[Sandbox]') ? msg.subject : `[Sandbox] ${msg.subject}`;
+  const escape = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return {
+    ...msg,
+    to,
+    cc,
+    subject,
+    text: note ? `${note}\n\n${msg.text}` : msg.text,
+    html: msg.html && note ? `<p><strong>${escape(note)}</strong></p>${msg.html}` : msg.html,
+  };
+}
+
 /** Send an outbox record through the provider chain; records SENT or FAILED. */
 export async function deliverRecord(recordId: string, msg: OutgoingEmail): Promise<boolean> {
   const record = { id: recordId };
+
+  // Every email passes through here (new ones and reviewed ones), so the sandbox rule lives here.
+  if (isSandbox()) {
+    const row = await db.emailOutbox.findUnique({ where: { id: recordId }, select: { organizationId: true } });
+    const rerouted = await sandboxReroute(row?.organizationId ?? null, msg);
+    if (!rerouted) {
+      await db.emailOutbox.update({
+        where: { id: recordId },
+        data: { status: 'DISCARDED', error: 'Sandbox: nobody in the sandbox can receive this email, so it was not sent.' },
+      });
+      return true;
+    }
+    await db.emailOutbox.update({ where: { id: recordId }, data: { to: rerouted.to, cc: rerouted.cc ?? [], subject: rerouted.subject } });
+    msg = rerouted;
+  }
 
   const errors: string[] = [];
   let chain: EmailProvider[];
