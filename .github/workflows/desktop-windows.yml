@@ -1,6 +1,6 @@
-# Builds the Windows desktop app (apps/pc, Tauri) on a GitHub Windows machine whenever something
-# it is made from changes: its own code, the shared code, the JavaScript or Rust lock files, or
-# this file. Some desktop dependencies only compile on Windows (for example the updater plugin's
+# Builds the Windows desktop app (apps/pc, Tauri) on a GitHub Windows machine whenever a pull
+# request changes something it is made from: its own code, the shared code, the JavaScript or Rust
+# lock files, or this file. It also runs once a week on main, and on "Run workflow". Some desktop dependencies only compile on Windows (for example the updater plugin's
 # zip library), so the normal CI on Linux cannot catch a broken update to them.
 #
 # Nothing here needs keys: the installer is built unsigned and without auto-update files.
@@ -8,7 +8,7 @@
 # "Bowron-windows"). Windows SmartScreen will warn that it is from an unknown publisher; choose
 # "More info" › "Run anyway".
 #
-# Builds from pull requests and pushes talk to http://localhost:4000 (the default in
+# Builds from pull requests and the weekly run talk to http://localhost:4000 (the default in
 # apps/pc/src/platform.ts). To try it against a real server, use "Run workflow" and enter the
 # server address.
 name: Windows desktop app
@@ -24,19 +24,13 @@ on:
       - '**/Cargo.toml'
       - '**/Cargo.lock'
       - '.github/workflows/desktop-windows.yml'
-  push:
-    branches: [main]
-    # Keep this list the same as the one under pull_request.
-    paths:
-      - 'apps/pc/**'
-      - 'core/**'
-      - 'platform/**'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - '**/Cargo.toml'
-      - '**/Cargo.lock'
-      - '.github/workflows/desktop-windows.yml'
+  # Not on every push to main, on purpose: Railway's "Wait for CI" waits for every GitHub workflow
+  # on a main commit, so a long (or failing) Windows build there would hold back, or block, the
+  # live site's deploy (docs/OPERATIONS.md, section 2). Instead a weekly run on main keeps the Rust
+  # cache warm for pull requests (Sunday 10:17 UTC, early Sunday morning in Canada, ahead of
+  # Dependabot's Monday pull requests).
+  schedule:
+    - cron: '17 10 * * 0'
   workflow_dispatch:
     inputs:
       api_url:
@@ -73,7 +67,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/pc/src-tauri -> target
-          # Only builds of main refresh the cache; pull requests reuse it.
+          # Only builds of main (the weekly run, or "Run workflow" on main) refresh the cache;
+          # pull requests reuse it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: pnpm install --frozen-lockfile --filter @supplyline/app-pc...

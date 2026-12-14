@@ -26,6 +26,11 @@ Supabase. It can be deleted.
 2. GitHub runs the tests (`CI` workflow) and the `Deploy` workflow.
 3. When both pass, Railway builds and deploys each service. "Wait for CI" is on, so a failing
    test blocks the deploy and the live site stays as it was.
+   Railway waits for **every** GitHub workflow that runs on the commit, not only these two, and
+   skips the deploy if any of them fails. That is why the "Windows desktop app" build does not
+   run on pushes to `main` (only on pull requests, once a week, and on "Run workflow"): keep it
+   that way, or a slow or broken Windows build would hold back the live site. If that build
+   fails on the latest `main` commit, a redeploy of that commit may still be held back by it.
 4. The **server** runs its pre-deploy command first (database migrations), then starts. A new
    version only takes traffic after `/api/health` answers 200.
 5. The **web** service builds the screens and serves them. A new version only takes traffic
@@ -118,7 +123,7 @@ Supabase signs its certificate with its own authority; `require` fails with
 | Pre-deploy command fails in 3 seconds | Database password wrong, or `DATABASE_URL` empty | Fix the variable; expand the red step for the exact text |
 | `self-signed certificate in certificate chain` | `DATABASE_URL` ends with `sslmode=require` | Use `sslmode=no-verify` |
 | GitHub `Deploy` workflow fails with `Connection url is empty` | No `DATABASE_URL` secret in the GitHub `production` environment | Add the secret (direct connection string), or ignore: the job now skips itself and Railway's pre-deploy applies migrations |
-| New commits never deploy | `Deploy` workflow failing on GitHub while "Wait for CI" is on | Fix the workflow failure, or push any commit after it is fixed |
+| New commits never deploy | A GitHub workflow failing on that commit while "Wait for CI" is on: usually `Deploy` or `CI`, but Railway waits for every workflow on the commit, including "Windows desktop app" (GitHub › Actions, filter by the commit) | Fix the workflow failure, or push any commit after it is fixed |
 | One service deploys a merge and the other shows no new row at all | That service has no branch connected, or auto deploy is disabled (found on the server, December 2026) | Settings › Source › connect `main` and enable auto deploy; meanwhile Ctrl+K › Deploy Latest Commit |
 
 An old deployment stays live while new ones fail. That is a feature, but it also means a
