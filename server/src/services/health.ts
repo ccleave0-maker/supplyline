@@ -99,7 +99,7 @@ export async function runChecks(orgId: string): Promise<HealthResult[]> {
       }
       const failed = await db.filingJob.count({ where: { organizationId: orgId, status: 'FAILED' } });
       const stuck = await db.filingJob.count({ where: { organizationId: orgId, status: 'PENDING', createdAt: { lt: new Date(Date.now() - 60 * 60_000) } } });
-      if (failed) problems.push(`${failed} cop${failed === 1 ? 'y' : 'ies'} failed (Admin › Network filing › Try again).`);
+      if (failed) problems.push(`${failed} cop${failed === 1 ? 'y' : 'ies'} failed (Admin › Data, filing & imports › Network filing & Sync › Try again).`);
       if (stuck) problems.push(`${stuck} waiting over an hour.`);
       return problems.length ? { ok: false, detail: problems.join(' ') } : { ok: true, detail: 'Folders reachable; nothing stuck.' };
     }),

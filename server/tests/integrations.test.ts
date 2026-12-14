@@ -10,7 +10,7 @@ import { saveAiSettings } from '../src/services/ai';
 import { saveAccountingSettings } from '../src/services/ap';
 import { exportAllData } from '../src/services/data-export';
 import { runExportMapping, saveExportMapping } from '../src/services/export-mappings';
-import { createSyncDevice, deviceFromRequest, fileDocument, listFilingJobs, processFiling, revokeSyncDevice, saveFilingSettings, syncAck, syncApMoved, syncApMoves, syncApUpload, syncConfig, syncPending } from '../src/services/filing';
+import { createSyncDevice, deviceFromRequest, fileDocument, filingOf, listFilingJobs, processFiling, revokeSyncDevice, saveFilingSettings, syncAck, syncApMoved, syncApMoves, syncApUpload, syncConfig, syncPending } from '../src/services/filing';
 import { runImport } from '../src/services/imports';
 import { createPo, issuePo } from '../src/services/purchasing';
 import { saveUpload } from '../src/services/files';
@@ -31,6 +31,15 @@ const issue = async (s: Awaited<ReturnType<typeof setup>>) =>
   issuePo(s.buyer, (await createPo(s.buyer, { companyId: s.a.id, poNumber: `P-${uid()}`, vendorName: 'Coastal Steel', siteId: s.jobA.id, deliverToYardId: s.yard.id, lines: [{ description: 'Pipe pile', qty: 10, uom: 'EA', unitCost: 100, costCode: '300' }] })).id);
 
 describe('network filing', () => {
+  it('reads the old broken exports folder ("{company}Exports{year}") as the nested default, and keeps custom folders', () => {
+    const saved = { filing: { ...DEFAULT_FILING, enabled: true, root: 'P:\\Bowron', folders: { ...DEFAULT_FILING.folders, EXPORTS: '{company}Exports{year}', BOL_PDF: 'Shipping\\{job}' } } };
+    const f = filingOf(saved);
+    expect(f.folders.EXPORTS).toBe('{company}\\Exports\\{year}');
+    expect(f.folders.BOL_PDF).toBe('Shipping\\{job}');
+    expect(filingOf({ filing: { folders: { EXPORTS: 'Sage\\{year}' } } }).folders.EXPORTS).toBe('Sage\\{year}');
+    expect(filingOf(null).folders.EXPORTS).toBe('{company}\\Exports\\{year}');
+  });
+
   it('copies documents into the folders by type when the server can reach them', async () => {
     const s = await setup();
     const root = mkdtempSync(path.join(tmpdir(), 'sl-filing-'));

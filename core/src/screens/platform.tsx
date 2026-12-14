@@ -118,7 +118,7 @@ function BrandingToDo() {
   return (
     <Notice>
       <strong>Website details to fill in</strong> (in core/src/branding.ts): {missing.join(', ')}. Until then the public pages leave these out — for example there is no “Book a demo”
-      button without a support email or demo link.
+      button without a support email or demo link. The Windows app installer takes its publisher name from legalName too.
     </Notice>
   );
 }

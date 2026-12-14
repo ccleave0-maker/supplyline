@@ -12,13 +12,13 @@ network-folder work for it:
   moves along in the app.
 
 If the Bowron server itself runs on your network and can open the folders, you don't
-need this — choose **"The Bowron server writes them"** in Admin › Network filing.
+need this — choose **"The Bowron server writes them"** in Admin › Data, filing & imports › Network filing & Sync.
 
 ## Set up (about 5 minutes)
 
 1. Install **Node.js 22 or newer** from nodejs.org (the LTS version).
 2. Copy this `sync` folder to the PC, e.g. `C:\Bowron Sync`.
-3. In Bowron: **Admin › Network filing & Sync**
+3. In Bowron: **Admin › Data, filing & imports › Network filing & Sync**
    - set *How files get there* to **Bowron Sync app**, and the folder (on that PC),
      e.g. `P:\Bowron` or `\server\share\Bowron`;
    - under **Sync app devices**, click **Add a PC**, name it, and copy the key
@@ -49,6 +49,6 @@ Or leave it running in a window: `node supplyline-sync.mjs` (checks every minute
 - Activity is written to `sync.log` next to the program.
 - Files are never overwritten: if a different file already has the name, the copy gets
   " (1)", " (2)"… added.
-- To stop a PC syncing, remove its key in Admin › Network filing & Sync.
+- To stop a PC syncing, remove its key in Admin › Data, filing & imports › Network filing & Sync.
 - The key only lets this program collect files to file and hand in AP invoices. It can't
   sign in to Bowron or see anything else.
