@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
 import { formatCad, formatQty } from '../domain/inventory';
-import { formatLineNo } from '../domain/numbering';
+import { displayPoNumber, formatLineNo, poFileName, poRef } from '../domain/numbering';
 import { checkDraftRows, describeRowErrors } from '../domain/order-validation';
 import { canCancelLine, LINE_STATUS_LABELS, ORDER_STATUS_LABELS, type LineStatus } from '../domain/status';
 import { emptyDraftRow, isBlankRow, type DraftRow, type OrderDetail, type OrderEmailStatus, type OrderLineView, type RowErrors } from '../models';
@@ -399,7 +399,7 @@ function SubmittedOrder({ order, onChanged, lastEmail }: { order: OrderDetail; o
             { key: 'unit', label: 'Unit cost', align: 'right' },
             { key: 'ext', label: 'Extended', align: 'right' },
           ]}
-          rows={order.lines.map((l) => ({ l: l.lineNo, desc: l.description, qty: l.quantity, uom: l.uom, cc: l.costCode, by: l.orderedByInitials, req: l.requiredOnSite, status: LINE_STATUS_LABELS[l.status], po: l.poNumbers.join(', '), vendor: l.vendorNames.join(', '), eta: l.vendorEta, unit: l.unitCost, ext: l.extendedCost }))}
+          rows={order.lines.map((l) => ({ l: l.lineNo, desc: l.description, qty: l.quantity, uom: l.uom, cc: l.costCode, by: l.orderedByInitials, req: l.requiredOnSite, status: LINE_STATUS_LABELS[l.status], po: l.poNumbers.map(displayPoNumber).join(', '), vendor: l.vendorNames.join(', '), eta: l.vendorEta, unit: l.unitCost, ext: l.extendedCost }))}
         />
         <ButtonLink variant="secondary" href={paths.siteInventory(order.siteId)}>
           Site inventory
@@ -555,20 +555,20 @@ function LineCards({ order, onChanged }: { order: OrderDetail; onChanged: (o: Or
 function PoRefs({ line }: { line: { poNumbers: string[]; poLinks: { id: string; poNumber: string }[] | null } }) {
   const { api } = useAuthed();
   const platform = usePlatform();
-  if (!line.poLinks?.length) return <>{line.poNumbers.join(', ')}</>;
+  if (!line.poLinks?.length) return <>{line.poNumbers.map(displayPoNumber).join(', ')}</>;
   return (
     <>
       {line.poLinks.map((p, i) => (
         <span key={p.id}>
           {i > 0 && ', '}
           <Link href={paths.po(p.id)} className="text-brand-ink underline">
-            {p.poNumber}
+            {displayPoNumber(p.poNumber)}
           </Link>{' '}
           <button
             type="button"
             className="text-xs text-muted underline"
-            aria-label={`Download PO ${p.poNumber}`}
-            onClick={async () => platform.files.saveFile(`PO-${p.poNumber}.pdf`, await api.purchaseOrders.pdf(p.id))}
+            aria-label={`Download ${poRef(p.poNumber)}`}
+            onClick={async () => platform.files.saveFile(poFileName(p.poNumber), await api.purchaseOrders.pdf(p.id))}
           >
             PDF
           </button>

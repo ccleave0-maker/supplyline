@@ -8,6 +8,7 @@ import { Button, Card, Checkbox, ErrorBanner, Notice, PageHeader, PageLoading } 
 import { useAction, useAsync } from '../ui/hooks';
 import { NavEditor } from '../ui/nav-editor';
 import { useAuthed, useSession } from '../ui/session';
+import { PoNumberingCard } from './emails';
 
 // ---------------------------------------------------------------------------
 // Admin › Access & menu
@@ -69,6 +70,8 @@ export function AccessAdminScreen() {
           Save access rules
         </Button>
       </Card>
+
+      <PoNumberingCard />
 
       <Card title="Menu areas">
         <p className="mb-3 text-sm text-muted">Drag items into areas and into order (or use ↑ ↓ and “Area”). Name the areas whatever suits you, e.g. “Field”, “Office”, “Admin”.</p>

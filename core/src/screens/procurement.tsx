@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useId, useState } from 'react';
 import { formatCad, formatQty, parseQty } from '../domain/inventory';
-import { formatLineNo } from '../domain/numbering';
+import { formatLineNo, poRef } from '../domain/numbering';
 import { LINE_STATUS_LABELS, ORDER_STATUS_LABELS } from '../domain/status';
 import { CUSTOM_COLUMN_TYPES, type CustomColumn, type CustomValue, type ProcurementLine, type ProcurementOrder } from '../models';
 import { paths } from '../routes';
@@ -141,7 +141,7 @@ function PoChip({ po, onChanged }: { po: ProcurementLine['pos'][number]; onChang
     return (
       <div className="flex flex-wrap items-center gap-1 py-0.5">
         <Link href={paths.po(po.purchaseOrderId)} className="font-semibold text-ink underline-offset-2 hover:underline">
-          PO {po.poNumber}
+          {poRef(po.poNumber)}
         </Link>
         {po.poStatus !== 'ISSUED' && po.poStatus !== 'CLOSED' && <Badge tone="danger">{po.poStatus === 'PENDING_APPROVAL' ? 'Waiting approval' : po.poStatus === 'DRAFT' ? 'Draft' : po.poStatus}</Badge>}
         <span className="text-sm text-muted">
@@ -157,7 +157,7 @@ function PoChip({ po, onChanged }: { po: ProcurementLine['pos'][number]; onChang
   return (
     <div className="my-1 flex flex-col gap-2 rounded-lg border border-line p-2">
       <span className="font-semibold text-ink">
-        PO {po.poNumber} · {po.vendorName}
+        {poRef(po.poNumber)} · {po.vendorName}
       </span>
       <div className="grid grid-cols-3 gap-2">
         <TextField label="Qty" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} />
@@ -187,6 +187,9 @@ function AssignPoPanel({ order, lines, onDone, onCancel }: { order: ProcurementO
   const [vendor, setVendor] = useState('');
   const [eta, setEta] = useState('');
   const [yardId, setYardId] = useState(order.yards[0]?.id ?? '');
+  // The next PO number for this job (or: numbers are given when the PO is emailed to the supplier).
+  const next = useAsync(() => api.purchaseOrders.nextNumber(order.companyId, { siteId: order.siteId }), [api, order.companyId, order.siteId]);
+  const held = !!next.data?.held;
   const [rows, setRows] = useState(() =>
     Object.fromEntries(lines.map((l) => [l.id, { qty: String(l.qtyToBuy > 0 ? l.qtyToBuy : l.quantity), cost: l.unitCost == null ? '' : String(l.unitCost) }])),
   );
@@ -253,7 +256,21 @@ function AssignPoPanel({ order, lines, onDone, onCancel }: { order: ProcurementO
           />
         </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <TextField label="PO #" required value={poNumber} onChange={(e) => setPoNumber(e.target.value)} error={fieldError(save.error, 'poNumber')} hint="Existing PO numbers add to that PO" />
+          <div>
+            <TextField
+              label="PO #"
+              required={!held}
+              value={poNumber}
+              onChange={(e) => setPoNumber(e.target.value)}
+              error={fieldError(save.error, 'poNumber')}
+              hint={held ? 'Leave empty for a new PO — its number is given when it’s emailed to the supplier. An existing PO # adds to that PO.' : 'Existing PO numbers add to that PO'}
+            />
+            {!held && next.data?.poNumber && poNumber.trim() !== next.data.poNumber && (
+              <button type="button" className="min-h-10 text-sm font-semibold text-brand-ink underline" onClick={() => setPoNumber(next.data!.poNumber)}>
+                Use the next number: {next.data.poNumber}
+              </button>
+            )}
+          </div>
           <div>
             <TextField label="Vendor" required list={listId} value={vendor} onChange={(e) => setVendor(e.target.value)} error={fieldError(save.error, 'vendorName')} />
             <datalist id={listId}>

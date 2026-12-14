@@ -116,6 +116,9 @@ import type {
   PoApprovalInput,
   PoDashboard,
   PoDetail,
+  PoNumbering,
+  PoNumberingView,
+  PoNumberSuggestion,
   PoInput,
   PoSummary,
   PurchasingSettings,
@@ -566,12 +569,21 @@ export function createApi(opts: ApiClientOptions) {
       list: (f: { show?: 'open' | 'drafts' | 'approval' | 'overdue' | 'all'; q?: string; siteId?: string; equipmentId?: string; companyId?: string | null } = {}) =>
         get<PoSummary[]>('/purchase-orders', f),
       dashboard: () => get<PoDashboard>('/purchase-orders/dashboard'),
-      nextNumber: (companyId: string) => get<{ poNumber: string }>('/purchase-orders/next-number', { companyId }),
+      /** The next PO number (job-style numbers need the job or unit) */
+      nextNumber: (companyId: string, target: { siteId?: string | null; equipmentId?: string | null } = {}) =>
+        get<PoNumberSuggestion>('/purchase-orders/next-number', { companyId, siteId: target.siteId || undefined, equipmentId: target.equipmentId || undefined }),
+      /** The organization's PO numbering (style, shared next count, number given when emailed) */
+      numbering: {
+        get: () => get<PoNumberingView>('/purchase-orders/numbering'),
+        save: (input: PoNumbering) => put<PoNumberingView>('/purchase-orders/numbering', input),
+      },
       get: (id: string) => get<PoDetail>(`/purchase-orders/${enc(id)}`),
       create: (input: PoInput) => post<PoDetail>('/purchase-orders', input),
       update: (id: string, input: PoInput) => put<PoDetail>(`/purchase-orders/${enc(id)}`, input),
       remove: (id: string) => del<{ ok: true }>(`/purchase-orders/${enc(id)}`),
       issue: (id: string, emailVendor?: boolean) => post<PoDetail>(`/purchase-orders/${enc(id)}/issue`, { emailVendor }),
+      /** Admin only: issue and number it without emailing the supplier */
+      issueWithoutEmail: (id: string, reason: string) => post<PoDetail>(`/purchase-orders/${enc(id)}/issue-without-email`, { reason }),
       decide: (id: string, input: PoApprovalInput) => post<PoDetail>(`/purchase-orders/${enc(id)}/approval`, input),
       cancel: (id: string) => post<PoDetail>(`/purchase-orders/${enc(id)}/cancel`),
       close: (id: string) => post<PoDetail>(`/purchase-orders/${enc(id)}/close`),
