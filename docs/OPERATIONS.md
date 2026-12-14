@@ -308,13 +308,18 @@ notifications, assistant chats and the logs (audit, AI, health checks, errors). 
 organizations, companies, users and their sign-ins, jobs and yards, vendors, contacts, shipping
 locations, cost codes, equipment units, trailers, templates, AI and other settings, logos and
 login backgrounds. The full table-by-table list, with the reason for each, is at the top of
-`ops-tasks.ts`. PO, order list, BOL and customer invoice numbers start again from the numbers
-set under Admin (for job-style PO numbers, the "next PO count"). It refuses to run in the
-sandbox.
+`ops-tasks.ts`. PO numbers and customer invoice numbers start again from the next numbers set
+under Admin (for job-style PO numbers, the "next PO count"); order list and BOL numbers have no
+setting and start again at 1 (on each job for order lists, per company for BOLs), so check with
+the owner that this won't clash with paper copies already sent out. Deleted contacts, locations,
+custom columns, compliance records and subcontract documents stay in the recycle bin and can
+still be restored (their files are kept; a custom column comes back without the values typed on
+order lines that were cleared). It refuses to run in the sandbox.
 
 **How to run it** (Railway › service **server** › Variables):
 
-1. Make up a token: 6 to 64 letters, digits, dots, dashes or underscores, e.g. `k7Hq2p-dry`.
+1. Make up a token: 6 to 64 letters, digits, dots, dashes or underscores, e.g. `k7Hq2p`. The dry
+   run and the run use the **same** token.
 2. Add the variable `OPS_TASK` = `clear-records:dry-run:<token>` and deploy. The dry run
    changes nothing; it counts what a real run would do.
 3. About a minute after the deploy is Active, read the result in the database (read-only is
@@ -322,29 +327,53 @@ sandbox.
    `state` should be `done`; `counts.deleted` lists, per table, the rows a run would delete,
    `counts.updated` the links on kept rows it would empty, `counts.after` what would be left.
    The Deploy Logs show the same as `[ops] ...` lines.
-4. If the numbers look right, set `OPS_TASK` = `clear-records:run:<new token>` and deploy.
-5. Read `ops-task:clear-records:run:<new token>` the same way. `done` = finished;
-   `failed` = nothing was deleted (the whole clear is one database transaction), and `error`
-   says why. `running` for more than about 10 minutes means the server restarted part-way:
-   check the audit log for an `ops.clear_records` entry (present = it finished, absent = nothing
-   was deleted) and use a new token.
-6. **Remove the `OPS_TASK` variable** (and deploy, or leave it for the next deploy).
+4. If the numbers look right, set `OPS_TASK` = `clear-records:run:<same token>` and deploy,
+   within 24 hours of the dry run. A run refuses (and deletes nothing) if there is no finished
+   dry run with its token, or if that dry run finished more than 24 hours ago; then do a new dry
+   run and run with a new token.
+5. Read `ops-task:clear-records:run:<token>` the same way. `done` = finished (`committed` is
+   `true`, `backup.path` is the backup); `failed` = nothing was deleted (the whole clear is one
+   database transaction), and `error` says why. `running` for more than about 10 minutes means
+   the server restarted part-way. If the row also has `committed: true`, the records were
+   deleted and `backup.path` says where the backup is: the clear is done (only the stored files'
+   clean-up and the final counts are missing), and a restore with the same token works from it.
+   Without `committed`, nothing was deleted; do a new dry run and run with a new token.
+6. **Remove the `OPS_TASK` variable and deploy straight away**, as soon as you have checked the
+   result. Don't leave the removal for a later deploy: the only thing that stops a second run is
+   the task's row in the database. If the database were later put back from a Supabase backup
+   that predates the run, that row would be gone, and a server that still had the old value
+   (after a crash or a restart) would clear again (within 24 hours of the dry run; after that
+   the run refuses, see step 4).
 
 Each task, mode and token runs once only, ever: restarts, redeploys and extra copies of the
 server skip it (the log says "has already been started before"). To run again, use a new token.
-A value that doesn't fit the pattern, or an unknown task, is logged and ignored.
+The one exception is a restore that failed: see below. A value that doesn't fit the pattern, or
+an unknown task, is logged and ignored.
 
 **The backup.** Before deleting anything, a run saves every row it deletes or changes, plus the
 stored PDFs and photos it removes (up to 40 MB of them), to file storage (Supabase bucket
 `supplyline`) at `ops-backups/clear-records-<token>-<time>.json.gz`; the exact path is in the
-result (`backup.path`). If the backup can't be written, nothing is deleted. It is gzipped JSON,
-one list of rows per table, exactly as the database had them. Files over the 40 MB allowance are
-not removed from storage. One audit entry (`ops.clear_records`, no user) records the clear.
+result (`backup.path`, also in the `ops.clear_records` audit entry). If the backup can't be
+written, nothing is deleted. It is gzipped JSON, one list of rows per table, exactly as the
+database had them. Files over the 40 MB allowance are not removed from storage. One audit entry
+(`ops.clear_records`, no user) records the clear. `storage.failed` counts stored files that
+Supabase refused to remove; those stay in the bucket with nothing pointing at them.
 
 **Putting it back.** Set `OPS_TASK` = `clear-records:restore:<token of the run>` and deploy. It
 reads that run's backup and puts every row back in one transaction (all or nothing), restores the
-emptied links on kept files, and puts the stored files back. Read
-`ops-task:clear-records:restore:<token>` for the result, then remove the variable. It works best
-soon after the clear: if new records made since then clash with old ones (for example a new order
-list #1 on a job that had one), it fails and changes nothing. Number counters keep the higher of
-the old and new values. Supabase's nightly database backups (section 12) remain the last resort.
+emptied links on kept files, and puts the stored files back. It works from a run that is `done`,
+and from one still `running` with `committed: true` (step 5). Read
+`ops-task:clear-records:restore:<token>` for the result, then remove the variable and deploy. It
+works best soon after the clear: if new records made since then clash with old ones (for example
+a new order list #1 on a job that had one), it fails and changes nothing. Number counters keep
+the higher of the old and new values.
+
+If the restore says `failed`, nothing was put back. Fix the cause (for example remove the new
+record that clashes, or wait out a storage outage), then set the **same** value again and deploy:
+a failed restore may be tried again (the row's `attempt` counts the tries). A restore that is
+`done` never runs again.
+
+Supabase's nightly database backups (section 12) remain the last resort. **Before putting the
+database back from one, make sure `OPS_TASK` has been removed and that removal deployed**: the
+restored database may not have the task's row, and a server still set to
+`clear-records:run:<token>` would then clear the records again.

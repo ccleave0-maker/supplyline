@@ -70,13 +70,15 @@ export const supabaseStorageProvider: StorageProvider = {
     if (!res.ok) throw new Error(`Supabase download failed (${res.status})`);
     return new Uint8Array(await res.arrayBuffer());
   },
+  /** Throws if Supabase refuses (bad key, wrong bucket, outage). A file that is already gone is not an error, as with local storage. */
   async remove(key) {
     const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_STORAGE_BUCKET } = env();
-    await fetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_STORAGE_BUCKET}`, {
+    const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_STORAGE_BUCKET}`, {
       method: 'DELETE',
       headers: { ...supabaseAuth(SUPABASE_SERVICE_ROLE_KEY), 'Content-Type': 'application/json' },
       body: JSON.stringify({ prefixes: [key] }),
     });
+    if (!res.ok) throw new Error(`Supabase delete failed (${res.status}): ${await res.text()}`);
   },
 };
 

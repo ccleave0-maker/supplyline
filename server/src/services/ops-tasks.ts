@@ -8,15 +8,20 @@
 //   OPS_TASK=<task>:<mode>:<token>      e.g. clear-records:dry-run:k7Hq2p
 //     task   one of TASKS below (only "clear-records" for now). No SQL or other input is taken.
 //     mode   dry-run  count what would change, change nothing
-//            run      back up, then do it (one database transaction)
+//            run      back up, then do it (one database transaction). Only with the SAME token as
+//                     a dry run that finished within the last 24 hours (DRY_RUN_VALID_MS), so an
+//                     old OPS_TASK value left on a server can't clear again later, e.g. after the
+//                     database has been put back from a Supabase backup that lacks this run's row.
 //            restore  put back what the run with this same token removed (one transaction)
 //     token  6–64 letters, digits, dot, dash or underscore, chosen by the operator.
 //
 // Each (task, mode, token) runs once only, ever: before anything else it inserts the row
 // PlatformSetting "ops-task:<task>:<mode>:<token>", and that insert fails if the row is there.
 // Restarts, redeploys and extra replicas therefore never run it twice; to run again, pick a
-// new token. The row then holds the outcome as plain JSON (see OpsResult):
-//   { state: running | done | failed, startedAt, finishedAt,
+// new token. One exception: a restore whose row says "failed" (it was rolled back, nothing was
+// put back) may be tried again with the same value, since the token is what finds the backup.
+// The row then holds the outcome as plain JSON (see OpsResult):
+//   { state: running | done | failed, startedAt, finishedAt, committed,
 //     counts: { before, deleted, updated, after }, backup: { path, bytes, rows } | null, error, … }
 // Unset or empty OPS_TASK: nothing happens. A bad value or unknown task: one "[ops]" log line,
 // nothing else. Tasks that may not run in the sandbox copy (all of them, for now) refuse there.
@@ -52,8 +57,10 @@
 // CostCode                 keep      owner's list
 // Counter                  partial   clear list:, order:, bol:, po:, po-org: (the org's shared PO
 //                                    count) and ar: (customer invoice numbers): their records are
-//                                    gone, so numbering starts again from each setting (the org's
-//                                    PO nextCount, the company's PO / AR next number); keep any other
+//                                    gone, so PO and customer invoice numbers start again from their
+//                                    settings (the org's PO nextCount, the company's PO / AR next
+//                                    number) and order list and BOL numbers (no setting) start again
+//                                    at 1 (ask: owner to confirm); keep any other
 // OrderForm                clear     order lists
 // OrderLine                clear     order list lines
 // CustomColumn             keep      a company's custom column definitions: set-up
@@ -78,8 +85,11 @@
 // FileAsset                partial   clear every file EXCEPT: logos and login backgrounds (kind LOGO /
 //                                    BACKGROUND), and files a kept row points at: a job's or a unit's
 //                                    PST exemption form, compliance certificates, subcontract and
-//                                    project documents, a company's appearance background, and a
-//                                    platform setting's file (the PC app installer). Kept files that
+//                                    project documents, a company's appearance background, a
+//                                    platform setting's file (the PC app installer), and files named
+//                                    in kept recycle-bin entries (a deleted subcontract document or
+//                                    compliance record, a deleted contact's certificates), so those
+//                                    can still be restored from the recycle bin. Kept files that
 //                                    pointed at a removed record (receipt, scan, rental, meeting) are
 //                                    unlinked from it. Stored objects of cleared files are removed after.
 // QCDocument               clear     mill certs / QC documents tied to POs and order lines
@@ -93,7 +103,10 @@
 // AuditLog                 clear     audit trail; one new entry then says the clear ran
 // DeletedRecord            partial   recycle bin: clear entries for cleared kinds (order drafts, PO lines,
 //                                    BOL drafts, rentals, QC documents); keep deleted contacts,
-//                                    locations, custom columns, compliance records and subcontract documents
+//                                    locations, custom columns, compliance records and subcontract
+//                                    documents. They stay restorable: their files are kept (FileAsset
+//                                    above), and a custom column restored from the bin skips values
+//                                    for order lines that no longer exist (services/trash.ts)
 // PlatformSetting          partial   clear "sandbox-sample:<orgId>" (lists sample records); keep the rest
 //                                    (security alert cursor, PM weekly marker, PC app release, these task rows)
 // AiConfig                 keep      owner's list
@@ -134,7 +147,9 @@
 // ProjectDocument          keep      ask: drawings etc. attached to a project (kept with their files)
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 //
-// How a run works (clear-records:run:<token>), all inside ONE database transaction (generous timeout):
+// How a run works (clear-records:run:<token>). First it checks for a finished dry run with the
+// same token from the last 24 hours (else: failed, nothing done). Then, all inside ONE database
+// transaction (generous timeout):
 //  1. Work out exactly which rows go (by id, locked until the end so nobody changes them between
 //     the backup and the delete), and which kept rows point at them through an
 //     optional link (those links are set to empty). A kept row with a required link to a
@@ -142,18 +157,22 @@
 //  2. Back up every row that will be deleted or changed, plus the stored bytes of cleared
 //     files (up to BACKUP_FILE_BYTES in all), as gzipped JSON through the storage helper:
 //     ops-backups/clear-records-<token>-<time>.json.gz. If it can't be written: failed, nothing deleted.
-//  3. Clear the optional links between rows that are going (breaks loops), unlink kept rows,
-//     delete children before parents, and add one audit entry (system, no user).
+//  3. Unlink kept rows, clear the optional links between rows that are going (breaks loops),
+//     delete children before parents (lib/table-rows.ts, shared with the sandbox's organization
+//     delete), add one audit entry (system, no user), and write the backup path, the counts and
+//     committed: true to this task's PlatformSetting row, so that row is right even if the
+//     server stops straight after the commit (a restore accepts such a row).
 //  4. Commit. Any error before this rolls everything back and the state is "failed".
 //  5. Remove the stored objects of the cleared files (best effort: failures are counted,
-//     never fail the task), count every table again and record "done".
+//     never fail the task), count every table again and record "done". Nothing after the commit
+//     can turn the result into "failed": a failed recount leaves counts.after empty and says so.
 
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { audit } from '../lib/audit';
 import { db, type Tx } from '../lib/db';
 import { env, isSandbox } from '../lib/env';
+import { chunks, deleteRowsInFkOrder, q, readCatalog, type ForeignKey, type TableInfo } from '../lib/table-rows';
 import { defaultStorage, storageFor, type StorageKind } from '../integrations/storage';
-import { readCatalog, type ForeignKey, type TableInfo } from './sandbox';
 
 // ───────────────────────── Tasks and the OPS_TASK value ─────────────────────────
 
@@ -198,6 +217,14 @@ export interface OpsResult {
   state: 'running' | 'done' | 'failed';
   startedAt: string;
   finishedAt: string | null;
+  /**
+   * run / restore: true once its database changes have committed. Written inside the same
+   * transaction, so a row still saying "running" with committed: true means the server stopped
+   * after the commit (the changes are in; backup.path says where the backup is).
+   */
+  committed?: boolean;
+  /** restore: which try this is (a failed restore can be tried again with the same value); absent = the first */
+  attempt?: number;
   /** One plain sentence about what happened. */
   summary: string;
   counts: {
@@ -226,13 +253,22 @@ export type OpsOutcome =
   | { status: 'done' | 'failed'; key: string; result: OpsResult };
 
 let failAt: string | null = null;
-/** Tests only: make the task fail at a step ('backup' = the backup can't be written, 'transaction' = after the deletes, before commit). */
-export function failOpsTaskAtStepForTests(step: 'backup' | 'transaction' | null) {
+let afterCommitHook: (() => Promise<void>) | null = null;
+/**
+ * Tests only: make the task fail at a step ('backup' = the backup can't be written, 'transaction' =
+ * after the changes, before commit, 'recount' = counting the tables after the commit).
+ */
+export function failOpsTaskAtStepForTests(step: 'backup' | 'transaction' | 'recount' | null) {
   failAt = step;
+}
+/** Tests only: called right after a run or restore has committed, before anything else happens. */
+export function onOpsTaskCommittedForTests(fn: (() => Promise<void>) | null) {
+  afterCommitHook = fn;
 }
 const maybeFail = (step: string) => {
   if (failAt === step) throw new Error(`Test failure injected at step "${step}"`);
 };
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 const log = (msg: string) => console.log(`[ops] ${msg}`);
 
@@ -265,21 +301,38 @@ export async function runOpsTask(raw: string | undefined | null): Promise<OpsOut
   const key = opsTaskKey(parsed);
   const startedAt = new Date().toISOString();
   const first: OpsResult = { ...parsed, state: 'running', startedAt, finishedAt: null, summary: 'Running.', counts: null, backup: null, error: null };
-  // The claim: fails (0 rows) if this task, mode and token has been started before, anywhere.
-  const claimed = await db.$executeRaw`INSERT INTO "PlatformSetting" ("key", "value", "updatedAt") VALUES (${key}, ${JSON.stringify(first)}::jsonb, now()) ON CONFLICT ("key") DO NOTHING`;
-  if (claimed === 0) {
-    log(`${key} has already been started before (see that PlatformSetting row). Nothing was done; use a new token to run it again.`);
+  // The claim: fails (no row) if this task, mode and token has been started before, anywhere.
+  // A restore whose earlier try failed (rolled back, nothing put back) may claim its row again:
+  // its token is what finds the run's backup, so a new token wouldn't do.
+  const retryable = parsed.mode === 'restore';
+  const claimed = await db.$queryRaw<{ attempt: number | null }[]>`
+    INSERT INTO "PlatformSetting" ("key", "value", "updatedAt") VALUES (${key}, ${JSON.stringify(first)}::jsonb, now())
+    ON CONFLICT ("key") DO UPDATE
+      SET "value" = EXCLUDED."value" || jsonb_build_object('attempt', coalesce(("PlatformSetting"."value"->>'attempt')::int, 1) + 1), "updatedAt" = now()
+      WHERE ${retryable} AND "PlatformSetting"."value"->>'state' = 'failed'
+    RETURNING ("value"->>'attempt')::int AS attempt`;
+  if (!claimed.length) {
+    log(
+      retryable
+        ? `${key} has already been started before and did not fail (see that PlatformSetting row). Nothing was done.`
+        : `${key} has already been started before (see that PlatformSetting row). Nothing was done; use a new token to run it again.`,
+    );
     return { status: 'already-ran', key };
   }
-  log(`${key}: started`);
+  const attempt = claimed[0]!.attempt;
+  if (attempt) first.attempt = attempt;
+  log(`${key}: started${attempt ? ` (try ${attempt})` : ''}`);
   let result: OpsResult;
   try {
     result = await task.execute(parsed.mode, parsed.token, key);
   } catch (e) {
-    const error = e instanceof Error ? e.message : String(e);
-    result = { ...first, state: 'failed', finishedAt: new Date().toISOString(), summary: `Failed: ${error}. Nothing was changed.`, error };
+    // Tasks report their own rollbacks; this only catches what they didn't expect, so it can't
+    // say whether anything changed. (clear-records deals with every error after a commit itself.)
+    const error = errText(e);
+    result = { ...first, state: 'failed', finishedAt: new Date().toISOString(), summary: `Failed: ${error}.`, error };
     console.error(`[ops] ${key}: failed`, e);
   }
+  if (attempt) result = { ...result, attempt };
   await saveResult(key, result);
   log(`${key}: ${result.state}. ${result.summary}`);
   return { status: result.state === 'done' ? 'done' : 'failed', key, result };
@@ -298,7 +351,11 @@ async function saveResult(key: string, result: OpsResult) {
 
 export type Rule = { table: string; keep: true } | { table: string; keep: false; where?: string };
 
-/** A file that stays: a logo / login background, or one a kept row points at. `f` = the FileAsset alias. */
+/**
+ * A file that stays: a logo / login background, one a kept row points at, or one named in a kept
+ * recycle-bin entry (so Restore there still works: a subcontract document must have its file, and
+ * a compliance record's file must exist). `f` = the FileAsset alias.
+ */
 const keptFile = (f: string) => `(
   ${f}."kind" IN ('LOGO', 'BACKGROUND')
   OR EXISTS (SELECT 1 FROM "Company" c WHERE c."logoFileId" = ${f}."id" OR c."loginBackgroundFileId" = ${f}."id" OR c."settings"->'appearance'->>'backgroundFileId' = ${f}."id")
@@ -308,6 +365,9 @@ const keptFile = (f: string) => `(
   OR EXISTS (SELECT 1 FROM "SubcontractDocument" d WHERE d."fileId" = ${f}."id")
   OR EXISTS (SELECT 1 FROM "ProjectDocument" d WHERE d."fileId" = ${f}."id")
   OR EXISTS (SELECT 1 FROM "PlatformSetting" p WHERE jsonb_typeof(p."value") = 'object' AND p."value"->>'fileId' = ${f}."id")
+  OR EXISTS (SELECT 1 FROM "DeletedRecord" dr WHERE dr."entityType" IN ('SUBCONTRACT_DOC', 'COMPLIANCE') AND dr."snapshot"->>'fileId' = ${f}."id")
+  OR EXISTS (SELECT 1 FROM "DeletedRecord" dr CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(dr."snapshot"->'compliance') = 'array' THEN dr."snapshot"->'compliance' ELSE '[]'::jsonb END) cr
+             WHERE dr."entityType" = 'CONTACT' AND cr->>'fileId' = ${f}."id")
 )`;
 
 const KEEP = (table: string): Rule => ({ table, keep: true });
@@ -339,9 +399,6 @@ export const CLEAR_RECORDS_RULES: Rule[] = [
 
 // ───────────────────────── clear-records: the plan ─────────────────────────
 
-const q = (ident: string) => `"${ident.replace(/"/g, '""')}"`;
-const CHUNK = 1000;
-const chunks = <T>(xs: T[], n = CHUNK) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
 /** Stored file bytes included in the backup, in all (the rest stay in storage, untouched). */
 export const BACKUP_FILE_BYTES = 40 * 1_048_576;
 
@@ -495,6 +552,8 @@ async function makeBackup(tx: Tx, p: Plan, token: string): Promise<{ backup: Cle
 /** Runs and restores: read committed, with the rows to change locked (makePlan). Dry runs: one read-only snapshot. */
 const TX = { timeout: 10 * 60_000, maxWait: 30_000 };
 const DRY_TX = { ...TX, isolationLevel: 'RepeatableRead' as const };
+/** A run needs a finished dry run with the same token from no longer ago than this. */
+export const DRY_RUN_VALID_MS = 24 * 3_600_000;
 
 async function clearRecords(mode: OpsMode, token: string, key: string): Promise<OpsResult> {
   const base = { task: 'clear-records', mode, token, startedAt: new Date().toISOString() };
@@ -516,9 +575,19 @@ async function clearRecords(mode: OpsMode, token: string, key: string): Promise<
       error: null,
     };
   }
-  if (mode === 'restore') return restoreRecords(base, token);
+  if (mode === 'restore') return restoreRecords(base, token, key);
 
-  // run
+  // run: only with the token of a dry run that finished in the last 24 hours (see the top of this file).
+  const dryKey = opsTaskKey({ task: 'clear-records', mode: 'dry-run', token });
+  const dry = (await db.platformSetting.findUnique({ where: { key: dryKey } }))?.value as OpsResult | null | undefined;
+  const dryFinished = dry?.state === 'done' && dry.finishedAt ? Date.parse(dry.finishedAt) : NaN;
+  if (!(Date.now() - dryFinished <= DRY_RUN_VALID_MS)) {
+    const error = Number.isNaN(dryFinished)
+      ? `There is no finished dry run with this token (${dryKey}). Do the dry run first with the same token (OPS_TASK=clear-records:dry-run:${token}), check it, then run`
+      : `The dry run with this token finished more than 24 hours ago (${dry!.finishedAt}). Do a new dry run, then run, with a new token`;
+    return { ...base, state: 'failed', finishedAt: new Date().toISOString(), summary: `Not run: ${error}. Nothing was deleted.`, counts: null, backup: null, error };
+  }
+
   const storage = defaultStorage();
   const path = `ops-backups/clear-records-${token}-${base.startedAt.replace(/[:.]/g, '-')}.json.gz`;
   let backupInfo: OpsResult['backup'] = null;
@@ -535,9 +604,10 @@ async function clearRecords(mode: OpsMode, token: string, key: string): Promise<
         maybeFail('backup');
         await storage.put(path, new Uint8Array(gz), 'application/gzip');
       } catch (e) {
-        throw new Error(`The backup could not be written (${e instanceof Error ? e.message : e}), so nothing was deleted`);
+        throw new Error(`The backup could not be written (${errText(e)}), so nothing was deleted`);
       }
-      backupInfo = { path, provider: storage.kind, bytes: gz.length, rows: b.rows, files: { included: b.included, notIncluded: b.notIncluded } };
+      const info = { path, provider: storage.kind, bytes: gz.length, rows: b.rows, files: { included: b.included, notIncluded: b.notIncluded } };
+      backupInfo = info;
       log(`backup written: ${path} (${gz.length} bytes, ${b.rows} rows, ${b.included} stored file(s))`);
       const files = (b.backup.tables.FileAsset ?? []) as { id: string; provider: StorageKind; storageKey: string }[];
       // Only objects whose bytes are in the backup are removed; any other (over the size limit, or
@@ -547,15 +617,28 @@ async function clearRecords(mode: OpsMode, token: string, key: string): Promise<
 
       await deleteAll(tx, p);
       await audit(tx, null, 'ops.clear_records', 'OpsTask', key, null, { summary: 'Created records were cleared (OPS_TASK clear-records)', backup: path, deleted: deletedCounts(p), updated: updatedCounts(p) });
+      // This task's row, in the same transaction: if the server stops right after the commit, the
+      // row still says the deletes are in and where the backup is (a restore accepts it).
+      await markCommitted(tx, key, {
+        ...base,
+        state: 'running',
+        finishedAt: null,
+        committed: true,
+        summary: `The records were deleted (committed); backup at ${path}. Stored files are being removed and the tables counted again.`,
+        counts: { before: p.before, deleted: deletedCounts(p), updated: updatedCounts(p), after: null },
+        backup: info,
+        error: null,
+      });
       maybeFail('transaction');
       return p;
     }, TX);
   } catch (e) {
-    const error = e instanceof Error ? e.message : String(e);
+    const error = errText(e);
     return { ...base, state: 'failed', finishedAt: new Date().toISOString(), summary: `Failed: ${error}. Everything was rolled back; nothing was deleted.`, counts: null, backup: backupInfo, error };
   }
 
-  // 5. Stored objects of the cleared files, best effort.
+  // 5. After the commit. Nothing from here on may make the result "failed": the deletes are in.
+  await committedHook();
   let removed = 0;
   let failed = 0;
   for (const f of filesToRemove) {
@@ -564,17 +647,18 @@ async function clearRecords(mode: OpsMode, token: string, key: string): Promise<
       removed++;
     } catch (e) {
       failed++;
-      log(`could not remove stored file ${f.storageKey}: ${e instanceof Error ? e.message : e}`);
+      log(`could not remove stored file ${f.storageKey}: ${errText(e)}`);
     }
   }
-  const after = await countAll(db, plan.tables.keys());
+  const { after, note } = await recount(plan.tables.keys());
   const deleted = deletedCounts(plan);
   const total = Object.values(deleted).reduce((a, n) => a + n, 0);
   return {
     ...base,
     state: 'done',
     finishedAt: new Date().toISOString(),
-    summary: `Cleared ${total} row(s) in ${Object.keys(deleted).length} table(s); backup at ${path}. Stored files removed: ${removed}, could not remove: ${failed}, left in storage (not in the backup): ${leftInStorage}.`,
+    committed: true,
+    summary: `Cleared ${total} row(s) in ${Object.keys(deleted).length} table(s); backup at ${path}. Stored files removed: ${removed}, could not remove: ${failed}, left in storage (not in the backup): ${leftInStorage}.${note}`,
     counts: { before: plan.before, deleted, updated: updatedCounts(plan), after },
     backup: backupInfo,
     storage: { files: filesToRemove.length + leftInStorage, done: removed, failed, leftInStorage },
@@ -582,17 +666,35 @@ async function clearRecords(mode: OpsMode, token: string, key: string): Promise<
   };
 }
 
+/** Writes a run's or restore's row inside its own transaction, so it commits (or not) with the changes. */
+async function markCommitted(tx: Tx, key: string, value: OpsResult) {
+  await tx.$executeRaw`UPDATE "PlatformSetting" SET "value" = ${JSON.stringify(value)}::jsonb, "updatedAt" = now() WHERE "key" = ${key}`;
+}
+
+/** Tests only (onOpsTaskCommittedForTests); never fails the task. */
+async function committedHook() {
+  try {
+    await afterCommitHook?.();
+  } catch (e) {
+    log(`after-commit test hook failed: ${errText(e)}`);
+  }
+}
+
+/** Counts every table after a commit. A failure here is reported, never thrown: the changes are already in. */
+async function recount(tables: Iterable<string>): Promise<{ after: Record<string, number> | null; note: string }> {
+  try {
+    maybeFail('recount');
+    return { after: await countAll(db, tables), note: '' };
+  } catch (e) {
+    log(`could not count the tables again after the commit: ${errText(e)}`);
+    return { after: null, note: ` The tables could not be counted again afterwards (${errText(e)}), so counts.after is empty; the changes themselves are in.` };
+  }
+}
+
 /** Deletes everything in the plan (inside the caller's transaction). */
 async function deleteAll(tx: Tx, p: Plan) {
-  const idType = (t: string) => p.tables.get(t)!.columns.get('id')!;
-  const going = (t: string) => p.targets.get(t)?.ids ?? [];
-  // Optional links between rows that are going anyway: emptied first (breaks loops such as BOL → file → receipt → BOL).
-  for (const f of p.fks) {
-    if (!f.nullable || p.targets.get(f.child)?.by !== 'id' || !going(f.child).length || !going(f.parent).length) continue;
-    for (const part of chunks(going(f.child)))
-      await tx.$executeRawUnsafe(`UPDATE ${q(f.child)} SET ${q(f.column)} = NULL WHERE id = ANY($1::${idType(f.child)}[]) AND ${q(f.column)} = ANY($2::${idType(f.parent)}[])`, part, going(f.parent));
-  }
   // Kept rows: their link to a removed record is emptied.
+  const idType = (t: string) => p.tables.get(t)!.columns.get('id')!;
   for (const u of p.updates) {
     const n = await tx.$executeRawUnsafe(`UPDATE ${q(u.table)} SET ${q(u.column)} = NULL WHERE id = ANY($1::${idType(u.table)}[])`, u.ids);
     if (n !== u.ids.length) throw new Error(`Unlinking ${u.table}.${u.column}: expected ${u.ids.length} row(s), changed ${n}`);
@@ -603,18 +705,9 @@ async function deleteAll(tx: Tx, p: Plan) {
     const n = await tx.$executeRawUnsafe(`DELETE FROM ${q(t.table)}`);
     if (n !== t.count) throw new Error(`Deleting ${t.table}: expected ${t.count} row(s), deleted ${n}`);
   }
-  // Children before parents (only required links are left).
-  const pending = new Set([...p.targets.values()].filter((t) => t.by === 'id' && t.count).map((t) => t.table));
-  while (pending.size) {
-    const ready = [...pending].filter((t) => !p.fks.some((f) => !f.nullable && f.parent === t && f.child !== t && pending.has(f.child)));
-    if (!ready.length) throw new Error(`Can't clear safely: required links loop between ${[...pending].join(', ')}`);
-    for (const t of ready) {
-      let n = 0;
-      for (const part of chunks(going(t))) n += await tx.$executeRawUnsafe(`DELETE FROM ${q(t)} WHERE id = ANY($1::${idType(t)}[])`, part);
-      if (n !== p.targets.get(t)!.count) throw new Error(`Deleting ${t}: expected ${p.targets.get(t)!.count} row(s), deleted ${n}`);
-      pending.delete(t);
-    }
-  }
+  // Rows with an id: optional links between them emptied, then children before parents (shared helper).
+  await deleteRowsInFkOrder(tx, p, new Map([...p.targets.values()].filter((t) => t.by === 'id' && t.count).map((t) => [t.table, t.ids])));
+  // Rows keyed by text (Counter, PlatformSetting): nothing points at them.
   for (const t of p.targets.values()) {
     if (t.by !== 'key' || !t.count) continue;
     const n = await tx.$executeRawUnsafe(`DELETE FROM ${q(t.table)} WHERE "key" = ANY($1::text[])`, t.ids);
@@ -622,67 +715,99 @@ async function deleteAll(tx: Tx, p: Plan) {
   }
 }
 
-/** restore: put back what clear-records:run:<token> removed, from its backup, in one transaction. */
-async function restoreRecords(base: Pick<OpsResult, 'task' | 'mode' | 'token' | 'startedAt'>, token: string): Promise<OpsResult> {
+/**
+ * restore: put back what clear-records:run:<token> removed, from its backup, in one transaction.
+ * Works from a run that finished, and from one whose server stopped straight after its commit
+ * (row still "running", committed: true). If it fails it is rolled back, and the same OPS_TASK
+ * value can be tried again (runOpsTask lets a failed restore claim its row again).
+ */
+async function restoreRecords(base: Pick<OpsResult, 'task' | 'mode' | 'token' | 'startedAt'>, token: string, key: string): Promise<OpsResult> {
   const runKey = opsTaskKey({ task: 'clear-records', mode: 'run', token });
-  const run = (await db.platformSetting.findUnique({ where: { key: runKey } }))?.value as OpsResult | null;
-  if (!run?.backup?.path || run.state !== 'done') throw new Error(`There is no finished run with this token (${runKey}) to restore from`);
-  const raw = await storageFor(run.backup.provider).get(run.backup.path);
-  const backup = JSON.parse(gunzipSync(Buffer.from(raw)).toString('utf8')) as ClearBackup;
-  if (backup.format !== 'bowron-ops-backup-1' || backup.token !== token) throw new Error(`${run.backup.path} is not the backup of this run`);
-
   const restored: Record<string, number> = {};
   const relinked: Record<string, number> = {};
   let before: Record<string, number> = {};
   let tableNames: string[] = [];
-  await db.$transaction(async (tx) => {
-    const { tables, fks } = await readCatalog(tx);
-    tableNames = [...tables.keys()];
-    before = await countAll(tx, tableNames);
-    const names = Object.keys(backup.tables);
-    for (const t of names) if (!tables.has(t)) throw new Error(`The backup has table ${t}, which this database doesn't have`);
-    // Parents before children (required links); optional links are filled in afterwards.
-    const order: string[] = [];
-    const pending = new Set(names);
-    while (pending.size) {
-      const ready = [...pending].filter((t) => !fks.some((f) => !f.nullable && f.child === t && f.parent !== t && pending.has(f.parent)));
-      if (!ready.length) throw new Error(`Can't restore: required links loop between ${[...pending].join(', ')}`);
-      for (const t of ready) order.push(t), pending.delete(t);
-    }
-    const optional = (t: string) => fks.filter((f) => f.child === t && f.nullable).map((f) => f.column);
-    for (const t of order) {
-      const cols = [...tables.get(t)!.columns.keys()];
-      const nulls = new Set(optional(t));
-      const list = cols.map(q).join(', ');
-      const select = cols.map((c) => (nulls.has(c) ? 'NULL' : `s.${q(c)}`)).join(', ');
-      // Number counters may have moved on since the clear: keep the higher value.
-      const conflict = t === 'Counter' ? ` ON CONFLICT ("key") DO UPDATE SET "value" = GREATEST("Counter"."value", EXCLUDED."value")` : '';
-      let n = 0;
-      for (const part of chunks(backup.tables[t]!, 500))
-        n += await tx.$executeRawUnsafe(`INSERT INTO ${q(t)} (${list}) SELECT ${select} FROM json_populate_recordset(NULL::${q(t)}, $1::json) s${conflict}`, JSON.stringify(part));
-      restored[t] = n;
-    }
-    for (const t of order) {
-      for (const c of optional(t)) {
-        for (const part of chunks(backup.tables[t]!, 500))
-          await tx.$executeRawUnsafe(`UPDATE ${q(t)} x SET ${q(c)} = s.${q(c)} FROM json_populate_recordset(NULL::${q(t)}, $1::json) s WHERE x.id = s.id AND s.${q(c)} IS NOT NULL`, JSON.stringify(part));
-      }
-    }
-    // Kept rows: their emptied links back.
-    for (const u of backup.updates) {
-      let n = 0;
-      for (const part of chunks(u.rows, 500))
-        n += await tx.$executeRawUnsafe(
-          `UPDATE ${q(u.table)} x SET ${q(u.column)} = s.${q(u.column)} FROM json_populate_recordset(NULL::${q(u.table)}, $1::json) s WHERE x.id = s.id AND x.${q(u.column)} IS NULL`,
-          JSON.stringify(part),
-        );
-      relinked[`${u.table}.${u.column}`] = n;
-    }
-    await audit(tx, null, 'ops.restore_records', 'OpsTask', opsTaskKey({ task: 'clear-records', mode: 'restore', token }), null, { summary: 'Records cleared by clear-records were put back', backup: run.backup!.path, restored, relinked });
-    maybeFail('transaction');
-  }, TX);
+  let run: OpsResult | null = null;
+  let backup: ClearBackup;
+  try {
+    run = ((await db.platformSetting.findUnique({ where: { key: runKey } }))?.value as OpsResult | null) ?? null;
+    if (!run?.backup?.path || !(run.state === 'done' || run.committed === true)) throw new Error(`There is no run with this token (${runKey}) whose deletes went through, so there is nothing to restore`);
+    const raw = await storageFor(run.backup.provider).get(run.backup.path);
+    backup = JSON.parse(gunzipSync(Buffer.from(raw)).toString('utf8')) as ClearBackup;
+    if (backup.format !== 'bowron-ops-backup-1' || backup.token !== token) throw new Error(`${run.backup.path} is not the backup of this run`);
+    const from = run.backup;
 
-  // Stored files back where they were, best effort.
+    await db.$transaction(async (tx) => {
+      const { tables, fks } = await readCatalog(tx);
+      tableNames = [...tables.keys()];
+      before = await countAll(tx, tableNames);
+      const names = Object.keys(backup.tables);
+      for (const t of names) if (!tables.has(t)) throw new Error(`The backup has table ${t}, which this database doesn't have`);
+      // Parents before children (required links); optional links are filled in afterwards.
+      const order: string[] = [];
+      const pending = new Set(names);
+      while (pending.size) {
+        const ready = [...pending].filter((t) => !fks.some((f) => !f.nullable && f.child === t && f.parent !== t && pending.has(f.parent)));
+        if (!ready.length) throw new Error(`Can't restore: required links loop between ${[...pending].join(', ')}`);
+        for (const t of ready) order.push(t), pending.delete(t);
+      }
+      const optional = (t: string) => fks.filter((f) => f.child === t && f.nullable).map((f) => f.column);
+      for (const t of order) {
+        const cols = [...tables.get(t)!.columns.keys()];
+        const nulls = new Set(optional(t));
+        const list = cols.map(q).join(', ');
+        const select = cols.map((c) => (nulls.has(c) ? 'NULL' : `s.${q(c)}`)).join(', ');
+        // Number counters may have moved on since the clear: keep the higher value.
+        const conflict = t === 'Counter' ? ` ON CONFLICT ("key") DO UPDATE SET "value" = GREATEST("Counter"."value", EXCLUDED."value")` : '';
+        let n = 0;
+        for (const part of chunks(backup.tables[t]!, 500))
+          n += await tx.$executeRawUnsafe(`INSERT INTO ${q(t)} (${list}) SELECT ${select} FROM json_populate_recordset(NULL::${q(t)}, $1::json) s${conflict}`, JSON.stringify(part));
+        restored[t] = n;
+      }
+      for (const t of order) {
+        for (const c of optional(t)) {
+          for (const part of chunks(backup.tables[t]!, 500))
+            await tx.$executeRawUnsafe(`UPDATE ${q(t)} x SET ${q(c)} = s.${q(c)} FROM json_populate_recordset(NULL::${q(t)}, $1::json) s WHERE x.id = s.id AND s.${q(c)} IS NOT NULL`, JSON.stringify(part));
+        }
+      }
+      // Kept rows: their emptied links back.
+      for (const u of backup.updates) {
+        let n = 0;
+        for (const part of chunks(u.rows, 500))
+          n += await tx.$executeRawUnsafe(
+            `UPDATE ${q(u.table)} x SET ${q(u.column)} = s.${q(u.column)} FROM json_populate_recordset(NULL::${q(u.table)}, $1::json) s WHERE x.id = s.id AND x.${q(u.column)} IS NULL`,
+            JSON.stringify(part),
+          );
+        relinked[`${u.table}.${u.column}`] = n;
+      }
+      await audit(tx, null, 'ops.restore_records', 'OpsTask', key, null, { summary: 'Records cleared by clear-records were put back', backup: from.path, restored, relinked });
+      await markCommitted(tx, key, {
+        ...base,
+        state: 'running',
+        finishedAt: null,
+        committed: true,
+        summary: `The rows from ${from.path} were put back (committed). Stored files are being put back and the tables counted again.`,
+        counts: { before, deleted: {}, updated: relinked, restored, after: null },
+        backup: from,
+        error: null,
+      });
+      maybeFail('transaction');
+    }, TX);
+  } catch (e) {
+    const error = errText(e);
+    return {
+      ...base,
+      state: 'failed',
+      finishedAt: new Date().toISOString(),
+      summary: `Failed: ${error}. Everything was rolled back; nothing was put back. Fix the cause, then set the same OPS_TASK value again to try again.`,
+      counts: null,
+      backup: run?.backup ?? null,
+      error,
+    };
+  }
+
+  // After the commit. Nothing from here on may make the result "failed": the rows are back.
+  await committedHook();
   let done = 0;
   let failed = 0;
   let missing = 0;
@@ -697,17 +822,19 @@ async function restoreRecords(base: Pick<OpsResult, 'task' | 'mode' | 'token' | 
       done++;
     } catch (e) {
       failed++;
-      log(`could not put back stored file ${f.storageKey}: ${e instanceof Error ? e.message : e}`);
+      log(`could not put back stored file ${f.storageKey}: ${errText(e)}`);
     }
   }
+  const { after, note } = await recount(tableNames);
   const total = Object.values(restored).reduce((a, n) => a + n, 0);
   return {
     ...base,
     state: 'done',
     finishedAt: new Date().toISOString(),
-    summary: `Restored ${total} row(s) from ${run.backup.path}. Stored files put back: ${done}, failed: ${failed}, not in the backup: ${missing}.`,
-    counts: { before, deleted: {}, updated: relinked, restored, after: await countAll(db, tableNames) },
-    backup: run.backup,
+    committed: true,
+    summary: `Restored ${total} row(s) from ${run!.backup!.path}. Stored files put back: ${done}, failed: ${failed}, not in the backup: ${missing}.${note}`,
+    counts: { before, deleted: {}, updated: relinked, restored, after },
+    backup: run!.backup,
     storage: { files: done + failed + missing, done, failed, leftInStorage: 0 },
     error: null,
   };
