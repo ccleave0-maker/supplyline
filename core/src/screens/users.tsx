@@ -4,7 +4,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { PROCUREMENT_SCOPES, ROLE_LABELS, ROLES, type Role, type SiteListItem } from '../models';
 import { paths } from '../routes';
-import { Badge, Button, ButtonLink, Card, Checkbox, EmptyState, ErrorBanner, List, ListRow, PageHeader, PageLoading, SelectField, TextField } from '../ui/components';
+import { Badge, Button, ButtonLink, Card, Checkbox, ConfirmDialog, EmptyState, ErrorBanner, List, ListRow, PageHeader, PageLoading, SelectField, TextField } from '../ui/components';
 import { fieldError, useAction, useAsync } from '../ui/hooks';
 import { useApiMeta } from '../ui/meta';
 import { useAuthed } from '../ui/session';
@@ -51,7 +51,7 @@ export function UsersScreen() {
                     {i.roles.map((r) => ROLE_LABELS[r]).join(', ')} · {companyName(i.companyId)} · expires {new Date(i.expiresAt).toLocaleDateString()}
                   </span>
                 </span>
-                <Button variant="ghost" onClick={() => void revoke.run(i.id)}>
+                <Button variant="dangerOutline" onClick={() => void revoke.run(i.id)}>
                   Cancel invite
                 </Button>
               </li>
@@ -220,13 +220,15 @@ export function UserEditScreen() {
       .catch(setLoadError);
   }, [api, id]);
 
-  const save = useAction(async () => {
+  const [askRemove, setAskRemove] = useState(false);
+  /** Saves the form; `active` overrides "can sign in" (Remove access / Give access back). */
+  const persist = async (active: boolean) => {
     if (!form) return;
     await api.users.update(id, {
       name: form.name,
       initials: form.initials,
       phone: form.phone || null,
-      active: form.active,
+      active,
       companyId: access.companyId || null,
       roles: access.roles,
       siteIds: access.siteIds,
@@ -234,7 +236,9 @@ export function UserEditScreen() {
     await api.access.setUser(id, units);
     if (id === me.user.id) await refreshMe();
     router.replace(paths.users());
-  });
+  };
+  const save = useAction(async () => persist(form?.active ?? true));
+  const setActive = useAction(async (active: boolean) => persist(active));
 
   if (loadError) return <ErrorBanner error={loadError} />;
   if (!form) return <PageLoading />;
@@ -249,7 +253,6 @@ export function UserEditScreen() {
       }}
     >
       <PageHeader back={paths.users()} title={form.name} subtitle={email} />
-      <ResetMfaButton userId={id} />
       <ErrorBanner error={save.error} />
       <Card>
         <div className="flex flex-col gap-4">
@@ -293,12 +296,6 @@ export function UserEditScreen() {
               options={PROCUREMENT_SCOPES.map((s) => ({ value: s.key, label: s.label }))}
             />
           )}
-          <Checkbox
-            label="Can sign in"
-            description="Untick to remove this person's access straight away. Their past records stay."
-            checked={form.active}
-            onChange={(v) => setForm({ ...form, active: v })}
-          />
         </div>
       </Card>
       <div className="flex gap-2">
@@ -309,6 +306,43 @@ export function UserEditScreen() {
           Cancel
         </Button>
       </div>
+
+      {/* Signing in: the serious actions, kept apart from the profile and asked about first. */}
+      <Card title="Access">
+        <p className="mb-3 text-ink">
+          {form.active ? <Badge tone="ok">Can sign in</Badge> : <Badge tone="danger">No access</Badge>}
+        </p>
+        <ErrorBanner error={setActive.error} />
+        <div className="flex flex-col gap-3">
+          <ResetMfaButton userId={id} />
+          {form.active ? (
+            <div>
+              <Button type="button" variant="dangerOutline" onClick={() => setAskRemove(true)}>
+                Remove access…
+              </Button>
+            </div>
+          ) : (
+            <div>
+              <Button type="button" variant="secondary" busy={setActive.busy} onClick={() => void setActive.run(true)}>
+                Give access back
+              </Button>
+            </div>
+          )}
+        </div>
+      </Card>
+      <ConfirmDialog
+        open={askRemove}
+        title={`Remove ${form.name}'s access?`}
+        tone="danger"
+        confirmLabel="Remove access"
+        cancelLabel="Keep access"
+        busy={setActive.busy}
+        error={setActive.error}
+        onConfirm={() => void setActive.run(false)}
+        onCancel={() => setAskRemove(false)}
+      >
+        {form.name} will be signed out now and can’t sign in again. Their past records stay. Any other changes on this page are saved too.
+      </ConfirmDialog>
     </form>
   );
 }
@@ -336,7 +370,7 @@ function ResetMfaButton({ userId }: { userId: string }) {
           </Button>
         </>
       ) : (
-        <Button type="button" variant="ghost" onClick={() => setSure(true)}>
+        <Button type="button" variant="secondary" onClick={() => setSure(true)}>
           Reset authenticator app (lost phone)
         </Button>
       )}

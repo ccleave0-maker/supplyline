@@ -35,7 +35,7 @@ export function NicknamesCard() {
               “{x.phrase}” → {x.targetLabel} <span className="text-sm text-muted">({NICKNAME_KINDS.find((k) => k.key === x.kind)?.label}{x.shared ? ', everyone' : ', just you'})</span>
             </span>
             {x.canEdit && (
-              <Button variant="ghost" busy={remove.busy} onClick={() => void remove.run(x.id)}>
+              <Button variant="dangerOutline" busy={remove.busy} onClick={() => void remove.run(x.id)}>
                 Remove
               </Button>
             )}
@@ -82,7 +82,7 @@ export function AssistantAdminScreen() {
           Insights
         </ButtonLink>
       </div>
-      {msg && <Notice>{msg}</Notice>}
+      {msg && <Notice tone="ok">{msg}</Notice>}
       <Card title="Guardrails">
         <Checkbox label="Assistant on" description="Also needs AI turned on (Admin › AI & voice)." checked={v.enabled} onChange={(enabled) => set({ enabled })} />
         <SelectField

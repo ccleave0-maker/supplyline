@@ -15,11 +15,20 @@ import { isFullPath } from '../lib/folder-path';
 import { assertCompanyAccessible } from './access';
 import { fileUrl, readFileAsset } from './files';
 
+/**
+ * Folder names an older default saved by mistake (the backslashes were lost, so exports went to
+ * "FCPExports2026" instead of "FCP\Exports\2026"). Read as today's default so every company's
+ * exports land in the same nested folder, whether or not it ever saved its filing settings.
+ */
+const BROKEN_DEFAULT_FOLDERS: Partial<Record<FilingDocType, string>> = { EXPORTS: '{company}Exports{year}' };
+
 export function filingOf(settings: unknown): FilingSettings {
   const raw = (settings as { filing?: unknown } | null)?.filing;
   const parsed = filingSettingsInput.partial().safeParse(raw ?? {});
   const v = parsed.success ? parsed.data : {};
-  return { ...DEFAULT_FILING, ...v, folders: { ...DEFAULT_FILING.folders, ...(v.folders ?? {}) } } as FilingSettings;
+  const folders: Record<string, string> = { ...DEFAULT_FILING.folders, ...(v.folders ?? {}) };
+  for (const [key, broken] of Object.entries(BROKEN_DEFAULT_FOLDERS)) if (folders[key] === broken) folders[key] = DEFAULT_FILING.folders[key]!;
+  return { ...DEFAULT_FILING, ...v, folders } as FilingSettings;
 }
 
 export async function getFilingSettings(auth: AuthContext, companyId: string) {

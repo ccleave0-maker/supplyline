@@ -4,11 +4,12 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { usePlatform } from '@supplyline/platform';
-import { BRANDING } from '../branding';
+import { BRANDING, brandingValue, demoHref, supportMailto } from '../branding';
 import { paths } from '../routes';
-import { Badge, Button, ButtonLink, Card, Checkbox, EmptyState, ErrorBanner, Notice, PageHeader, PageLoading, TextField } from '../ui/components';
+import { Badge, Button, ButtonLink, Card, Checkbox, EmptyState, ErrorBanner, Notice, PageHeader, PageLoading, TextField, useDocumentTitle } from '../ui/components';
+import { ColorModeToggle } from '../ui/color-mode';
 import { useAction, useAsync } from '../ui/hooks';
-import { useAuthed } from '../ui/session';
+import { useAuthed, useSession } from '../ui/session';
 
 // ---------------------------------------------------------------------------
 // Billing (organization admins)
@@ -29,9 +30,10 @@ export function BillingScreen() {
   const portal = useAction(async () => platform.openExternal((await api.billing.portal()).url));
   if (!b.data) return b.error ? <ErrorBanner error={b.error} /> : <PageLoading />;
   const d = b.data;
+  const supportEmail = brandingValue('supportEmail');
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Billing" subtitle="Your Bowron plan." />
+      <PageHeader title={`${BRANDING.productName} subscription`} subtitle={`Your ${BRANDING.productName} plan and seats. (Customer invoices are under Billing (AR).)`} />
       {params.get('done') && <Notice>Thanks — your subscription is being set up. It shows here within a minute.</Notice>}
       <ErrorBanner error={checkout.error || portal.error} />
       <Card title={d.planLabel}>
@@ -82,10 +84,15 @@ export function BillingScreen() {
       )}
       {!d.onlinePayments && (
         <Notice>
-          To change your plan or seats, email{' '}
-          <a className="underline" href={`mailto:${BRANDING.supportEmail}`}>
-            {BRANDING.supportEmail}
-          </a>
+          To change your plan or seats, contact the {BRANDING.productName} team
+          {supportEmail ? (
+            <>
+              {' '}at{' '}
+              <a className="underline" href={supportMailto(`${BRANDING.productName} subscription`) ?? undefined}>
+                {supportEmail}
+              </a>
+            </>
+          ) : null}
           .
         </Notice>
       )}
@@ -187,36 +194,86 @@ export function PushToggle() {
 }
 
 // ---------------------------------------------------------------------------
-// Public pages: website, privacy, terms (no sign-in)
+// Public pages: website, pricing, privacy, terms, page not found (no sign-in)
+// Owner details (legal name, support email, demo link, address) come from
+// core/src/branding.ts; anything not filled in there is left out, never faked.
 // ---------------------------------------------------------------------------
-function PublicPage({ title, children }: { title: string; children: ReactNode }) {
+
+/** The "B" tile + wordmark, linking to the website home. Shared by every public page and the sign-in screen. */
+export function BrandWordmark({ size = 36, className }: { size?: number; className?: string }) {
   return (
-    <div className="min-h-dvh bg-surface-2">
-      <header className="border-b border-line bg-surface">
-        <div className="mx-auto flex max-w-4xl items-center justify-between gap-3 px-4 py-3">
-          <Link href={paths.welcome()} className="text-xl font-black text-brand-ink">
-            {BRANDING.productName}
-          </Link>
-          <ButtonLink href={paths.login()}>Sign in</ButtonLink>
-        </div>
-      </header>
-      <main className="mx-auto max-w-4xl px-4 py-8">
-        <h1 className="mb-4 text-3xl font-bold text-ink">{title}</h1>
-        {children}
-      </main>
-      <footer className="mx-auto flex max-w-4xl flex-wrap gap-4 px-4 py-6 text-sm text-muted">
-        <span>
-          © {new Date().getFullYear()} {BRANDING.developerName}
-        </span>
-        <Link href={paths.privacy()} className="underline">
+    <Link href={paths.welcome()} className={`inline-flex min-h-12 items-center gap-2 rounded-lg ${className ?? ''}`} aria-label={`${BRANDING.productName} home`}>
+      <span aria-hidden="true" style={{ height: size, width: size }} className="flex items-center justify-center rounded-lg bg-brand text-lg font-black text-brand-fg shadow">
+        {BRANDING.productName.slice(0, 1)}
+      </span>
+      <span className="text-xl font-black tracking-tight text-ink">{BRANDING.productName}</span>
+    </Link>
+  );
+}
+
+/** Footer links: Privacy, Terms, support email, © owner. Each link is a 44px+ tap target. */
+export function PublicFooterLinks({ className }: { className?: string }) {
+  const owner = brandingValue('legalName');
+  const email = brandingValue('supportEmail');
+  const privacy = brandingValue('privacyPolicyUrl');
+  const terms = brandingValue('termsUrl');
+  const link = 'inline-flex min-h-11 items-center px-2 underline-offset-2 hover:text-ink hover:underline';
+  return (
+    <nav aria-label="Legal and contact" className={`flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted ${className ?? ''}`}>
+      {privacy ? (
+        <a href={privacy} className={link}>
+          Privacy
+        </a>
+      ) : (
+        <Link href={paths.privacy()} className={link}>
           Privacy
         </Link>
-        <Link href={paths.terms()} className="underline">
+      )}
+      {terms ? (
+        <a href={terms} className={link}>
+          Terms
+        </a>
+      ) : (
+        <Link href={paths.terms()} className={link}>
           Terms
         </Link>
-        <a href={`mailto:${BRANDING.supportEmail}`} className="underline">
-          {BRANDING.supportEmail}
+      )}
+      {email && (
+        <a href={supportMailto() ?? undefined} className={link}>
+          {email}
         </a>
+      )}
+      <span className="px-2">
+        © {new Date().getFullYear()} {owner ?? BRANDING.productName}
+      </span>
+    </nav>
+  );
+}
+
+function PublicPage({ title, docTitle, children }: { title: string; docTitle?: string; children: ReactNode }) {
+  useDocumentTitle(docTitle ?? title);
+  return (
+    <div className="flex min-h-dvh flex-col bg-surface-2">
+      <header className="border-b border-line bg-surface">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-2">
+          <BrandWordmark />
+          <nav aria-label="Site" className="flex items-center gap-1 sm:gap-2">
+            <Link href={paths.pricing()} className="inline-flex min-h-12 items-center rounded-lg px-3 font-semibold text-ink hover:bg-surface-2">
+              Pricing
+            </Link>
+            <Link href={paths.login()} className="inline-flex min-h-12 items-center rounded-lg px-3 font-semibold text-brand-ink hover:bg-surface-2">
+              Sign in
+            </Link>
+            <ColorModeToggle />
+          </nav>
+        </div>
+      </header>
+      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8">
+        <h1 className="mb-4 text-3xl font-black tracking-tight text-balance text-ink sm:text-4xl">{title}</h1>
+        {children}
+      </main>
+      <footer className="border-t border-line bg-surface">
+        <PublicFooterLinks className="mx-auto max-w-5xl px-2 py-3" />
       </footer>
     </div>
   );
@@ -231,16 +288,38 @@ const FEATURES: [string, string][] = [
   ['Meetings and action items', 'Run your 70-30 meeting step by step, record it, and send the minutes with who-does-what.'],
 ];
 
+/** "Book a demo" when the owner has set a contact; otherwise "See pricing" leads. */
+function ProspectButtons() {
+  const demo = demoHref();
+  return (
+    <div className="mt-6 flex flex-wrap gap-2">
+      {demo ? (
+        <>
+          <a href={demo} className="sl-btn inline-flex min-h-12 items-center justify-center rounded-lg bg-brand px-5 font-semibold text-brand-fg hover:brightness-95">
+            Book a demo
+          </a>
+          <ButtonLink href={paths.pricing()} variant="secondary">
+            See pricing
+          </ButtonLink>
+        </>
+      ) : (
+        <ButtonLink href={paths.pricing()}>See pricing</ButtonLink>
+      )}
+    </div>
+  );
+}
+
 export function WelcomeScreen() {
   return (
-    <PublicPage title={BRANDING.tagline}>
+    <PublicPage title={BRANDING.tagline} docTitle={`${BRANDING.productName}: ${BRANDING.tagline.toLowerCase()}`}>
       <p className="max-w-2xl text-lg text-muted">{BRANDING.productName} keeps materials moving for construction companies — from the crew’s order list to the yard, the truck and the site, with every document filed where your office expects it.</p>
-      <div className="mt-6 flex flex-wrap gap-2">
-        <ButtonLink href={paths.login()}>Sign in</ButtonLink>
-        <a href={`mailto:${BRANDING.supportEmail}?subject=${encodeURIComponent(`${BRANDING.productName} demo`)}`} className="sl-btn inline-flex min-h-12 items-center rounded-lg border border-line bg-surface px-4 font-semibold text-ink">
-          Book a demo
-        </a>
-      </div>
+      <ProspectButtons />
+      <p className="mt-3 text-sm text-muted">
+        Already on a team?{' '}
+        <Link href={paths.login()} className="inline-flex min-h-11 items-center font-semibold text-brand-ink underline">
+          Sign in
+        </Link>
+      </p>
       <div className="mt-8 grid gap-3 sm:grid-cols-2">
         {FEATURES.map(([t, d]) => (
           <Card key={t} title={t}>
@@ -253,8 +332,6 @@ export function WelcomeScreen() {
   );
 }
 
-const TEMPLATE_NOTE = <Notice>Template — have a lawyer review and fill in the owner details before this is published.</Notice>;
-
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="mt-6">
@@ -264,29 +341,74 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+/** How to reach the owner, from whatever is filled in (email, postal address). Nothing when neither is set. */
+function ContactLine({ prefix, subject }: { prefix: string; subject?: string }) {
+  const email = brandingValue('supportEmail');
+  const address = brandingValue('mailingAddress');
+  if (!email && !address) return null;
+  return (
+    <p>
+      {prefix}{' '}
+      {email && (
+        <a className="underline" href={supportMailto(subject) ?? undefined}>
+          {email}
+        </a>
+      )}
+      {email && address && ', or by mail: '}
+      {address}.
+    </p>
+  );
+}
+
 export function PricingScreen() {
+  const email = brandingValue('supportEmail');
   return (
     <PublicPage title="Pricing">
-      <p className="text-ink">Plans and online sign-up are coming soon.</p>
-      <p className="mt-2 text-ink">
-        To start a subscription now, email{' '}
-        <a className="underline" href={`mailto:${BRANDING.supportEmail}?subject=${encodeURIComponent(`${BRANDING.productName} subscription`)}`}>
-          {BRANDING.supportEmail}
-        </a>
+      <p className="max-w-2xl text-lg text-ink">
+        {BRANDING.productName} is priced per person who signs in (a seat), billed in Canadian dollars, plus applicable taxes. Every plan includes the phone, tablet, Windows and browser apps.
+      </p>
+      <p className="mt-2 max-w-2xl text-muted">Online sign-up is coming soon. Until then, we set up each company with you and quote by the number of seats.</p>
+      <ProspectButtons />
+      {email && (
+        <p className="mt-3 text-ink">
+          Or email{' '}
+          <a className="underline" href={supportMailto(`${BRANDING.productName} subscription`) ?? undefined}>
+            {email}
+          </a>
+          .
+        </p>
+      )}
+      <h2 className="mt-8 mb-3 text-xl font-semibold text-ink">What’s included</h2>
+      <div className="grid gap-3 sm:grid-cols-2">
+        {FEATURES.map(([t, d]) => (
+          <Card key={t} title={t}>
+            <p className="text-muted">{d}</p>
+          </Card>
+        ))}
+      </div>
+      <p className="mt-6 text-sm text-muted">
+        Already on a team? Ask your administrator to invite you, then{' '}
+        <Link href={paths.login()} className="inline-flex min-h-11 items-center font-semibold text-brand-ink underline">
+          sign in
+        </Link>
         .
       </p>
     </PublicPage>
   );
 }
 
+/** "Bowron is a service provided by <legal name> (“we”) …" — the name is left out until it's filled in. */
+function providedBy(what: string, to = ''): string {
+  const owner = brandingValue('legalName');
+  return `${BRANDING.productName} is ${what} ${owner ? `provided by ${owner} (“we”)` : 'that we provide'}${to}.`;
+}
+
 export function PrivacyScreen() {
   return (
     <PublicPage title="Privacy policy">
-      {TEMPLATE_NOTE}
       <Section title="Who we are">
-        <p>
-          {BRANDING.productName} is provided by {BRANDING.developerName} (“we”). Questions: <a className="underline" href={`mailto:${BRANDING.supportEmail}`}>{BRANDING.supportEmail}</a>. We follow Canada’s PIPEDA and, where they apply, provincial privacy laws (for example BC PIPA and Alberta PIPA).
-        </p>
+        <p>{providedBy('a service')} We follow Canada’s PIPEDA and, where they apply, provincial privacy laws (for example BC PIPA and Alberta PIPA).</p>
+        <ContactLine prefix="Questions or privacy requests:" subject={`${BRANDING.productName} privacy`} />
       </Section>
       <Section title="What we collect">
         <p>Account details (name, work email, phone, role), the business records your organization puts in (jobs, orders, purchase orders, BOLs, invoices, photos, documents, meeting notes and recordings), and technical logs (sign-in times, device type, app version, errors).</p>
@@ -317,11 +439,9 @@ export function PrivacyScreen() {
 export function TermsScreen() {
   return (
     <PublicPage title="Terms of service">
-      {TEMPLATE_NOTE}
       <Section title="The service">
-        <p>
-          {BRANDING.productName} is a subscription service provided by {BRANDING.developerName} to businesses (“you”). By using it you agree to these terms on behalf of your organization.
-        </p>
+        <p>{providedBy('a subscription service', ' to businesses (“you”)')} By using it you agree to these terms on behalf of your organization.</p>
+        <ContactLine prefix="Questions about these terms:" subject={`${BRANDING.productName} terms`} />
       </Section>
       <Section title="Your account and data">
         <p>You’re responsible for who you invite and what they do. Your data stays yours: you can export it at any time, and we only use it to provide and support the service. Keep sign-in emails secure.</p>
@@ -330,7 +450,7 @@ export function TermsScreen() {
         <p>No unlawful use, no attempts to break or overload the service, no access to other organizations’ data, and no reselling without our written agreement.</p>
       </Section>
       <Section title="Subscriptions and payment">
-        <p>Plans are billed per seat in Canadian dollars, monthly or as agreed, plus applicable taxes. Trials end on the date shown under Billing. You can cancel any time; the plan runs to the end of the paid period. Late payments may lead to suspension after notice.</p>
+        <p>Plans are billed per seat in Canadian dollars, monthly or as agreed, plus applicable taxes. Trials end on the date shown under {BRANDING.productName} subscription. You can cancel any time; the plan runs to the end of the paid period. Late payments may lead to suspension after notice.</p>
       </Section>
       <Section title="AI features">
         <p>AI reading and voice features suggest information; a person always checks before anything is saved or sent. You’re responsible for decisions made with the suggestions.</p>
@@ -347,6 +467,34 @@ export function TermsScreen() {
       <Section title="Law">
         <p>These terms are governed by the laws of British Columbia and the federal laws of Canada that apply there.</p>
       </Section>
+    </PublicPage>
+  );
+}
+
+/** Unknown or mistyped address: say so, instead of showing the sign-in form. */
+export function NotFoundScreen() {
+  const { status } = useSession();
+  if (status === 'authenticated')
+    return (
+      <div className="flex flex-col gap-4">
+        <PageHeader title="We couldn’t find that page" docTitle="Page not found" subtitle="The link may be old or mistyped." />
+        <div className="flex flex-wrap gap-2">
+          <ButtonLink href={paths.home()}>Go to Home</ButtonLink>
+          <ButtonLink href={paths.search()} variant="secondary">
+            Search
+          </ButtonLink>
+        </div>
+      </div>
+    );
+  return (
+    <PublicPage title="We couldn’t find that page" docTitle="Page not found">
+      <p className="max-w-2xl text-lg text-muted">The link may be old or mistyped. Nothing has changed with your account.</p>
+      <div className="mt-6 flex flex-wrap gap-2">
+        <ButtonLink href={paths.home()}>Go to the home page</ButtonLink>
+        <ButtonLink href={paths.login()} variant="secondary">
+          Sign in
+        </ButtonLink>
+      </div>
     </PublicPage>
   );
 }

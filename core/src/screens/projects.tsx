@@ -145,7 +145,7 @@ export function ProjectCard({ site, onChanged }: { site: SiteDetail; onChanged: 
                 {site.pstExemptionFile ? 'Replace form' : 'Upload form'}
               </Button>
               {site.pstExemptionFile && (
-                <Button variant="ghost" busy={remove.busy} onClick={() => void remove.run()}>
+                <Button variant="dangerOutline" busy={remove.busy} onClick={() => void remove.run()}>
                   Remove
                 </Button>
               )}
@@ -346,7 +346,7 @@ function RentalCard({ r, onChanged }: { r: RentalItem; onChanged: () => void }) 
               Yes, delete
             </Button>
           ) : (
-            <Button variant="ghost" onClick={() => setConfirm(true)}>
+            <Button variant="dangerOutline" onClick={() => setConfirm(true)}>
               Delete
             </Button>
           )}
@@ -534,7 +534,7 @@ export function SiteQcScreen() {
                   </span>
                 </span>
                 {can(me.user, 'qc:upload') && (
-                  <Button variant="ghost" busy={remove.busy} onClick={() => void remove.run(d.id)}>
+                  <Button variant="dangerOutline" busy={remove.busy} onClick={() => void remove.run(d.id)}>
                     Delete
                   </Button>
                 )}
@@ -650,7 +650,7 @@ export function SiteSubcontractsScreen() {
                     </span>
                     <FileLink file={d.file} />
                   </span>
-                  <Button variant="ghost" busy={remove.busy} onClick={() => void remove.run(d.id)}>
+                  <Button variant="dangerOutline" busy={remove.busy} onClick={() => void remove.run(d.id)}>
                     Delete
                   </Button>
                 </li>
@@ -772,7 +772,7 @@ export function ComplianceCard({ contactId }: { contactId: string }) {
               {r.file && <FileLink file={r.file} />}
             </span>
             {editable && (
-              <Button variant="ghost" busy={remove.busy} onClick={() => void remove.run(r.id)}>
+              <Button variant="dangerOutline" busy={remove.busy} onClick={() => void remove.run(r.id)}>
                 Delete
               </Button>
             )}
@@ -887,7 +887,7 @@ export function NotificationsCard({ siteId }: { siteId: string }) {
       actions={d?.canEdit && !open && <Button variant="secondary" onClick={() => setOpen(true)}>Change who's told</Button>}
     >
       <ErrorBanner error={setup.error || save.error} onRetry={setup.reload} />
-      {saved && <Notice>Saved.</Notice>}
+      {saved && <Notice tone="ok">Saved.</Notice>}
       {!rows ? (
         <PageLoading />
       ) : !open ? (
@@ -918,7 +918,7 @@ export function NotificationsCard({ siteId }: { siteId: string }) {
                   ))}
                 </div>
                 {!r.isMember && (
-                  <Button variant="ghost" onClick={() => setRows((all) => all!.filter((_, j) => j !== i))}>
+                  <Button variant="dangerOutline" onClick={() => setRows((all) => all!.filter((_, j) => j !== i))}>
                     Remove
                   </Button>
                 )}

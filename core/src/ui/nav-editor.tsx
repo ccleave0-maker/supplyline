@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import type { NavLayout } from '../models';
 import { Button, Checkbox, cx, SelectField, TextField } from './components';
-import { areaIcon, defaultAreas } from './nav-arrange';
+import { areaIcon, defaultAreas, SUGGESTED_AREAS } from './nav-arrange';
 
 export interface CatalogItem {
   href: string;
@@ -146,6 +146,11 @@ export function NavEditor({ catalog, value, onChange, mode }: { catalog: Catalog
             <Button type="button" variant="secondary" onClick={() => onChange({ ...value, groups: defaultAreas([{ href: '/', label: 'Home' }, ...catalog]) })}>
               Start from the standard areas (Project, Yard, HQ, Procurement, Admin)
             </Button>
+          )}{' '}
+          {value.groups.length === 0 && (
+            <Button type="button" variant="secondary" onClick={() => onChange({ ...value, groups: defaultAreas([{ href: '/', label: 'Home' }, ...catalog], SUGGESTED_AREAS) })}>
+              Use the suggested areas (all buying steps under Procurement)
+            </Button>
           )}
         </div>
       )}
@@ -158,7 +163,14 @@ export function NavEditor({ catalog, value, onChange, mode }: { catalog: Catalog
         }}
         className="rounded-xl border border-line p-3"
       >
-        <p className="mb-2 font-semibold text-ink">Not in an area (shown under “More”)</p>
+        {value.groups.length === 0 ? (
+          // Nothing customised: say what people actually see, instead of "not in an area".
+          <p className="mb-2 font-semibold text-ink">
+            Using the standard menu{mode === 'admin' ? ' (Project, Yard, HQ, Procurement, Admin). Start from the standard areas above to change it.' : '.'}
+          </p>
+        ) : (
+          <p className="mb-2 font-semibold text-ink">Not in an area (shown under “More”)</p>
+        )}
         <ul className="flex flex-col gap-1">
           {loose.map((href) => (
             <Item key={href} href={href} groupId={LOOSE} />

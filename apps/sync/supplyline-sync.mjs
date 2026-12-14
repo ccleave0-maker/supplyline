@@ -9,7 +9,7 @@
 //      On hold as the invoice moves along.
 //
 // Setup: copy sync.config.example.json to sync.config.json, put in your
-// Bowron address and the device key from Admin › Network filing & Sync.
+// Bowron address and the device key from Admin › Data, filing & imports › Network filing & Sync.
 //   node supplyline-sync.mjs           keep running (checks every minute)
 //   node supplyline-sync.mjs --once    do one pass and stop (for Task Scheduler)
 //   node supplyline-sync.mjs --test    check the address, key and folders
@@ -36,7 +36,7 @@ function loadConfig() {
   const server = (process.env.SUPPLYLINE_URL || cfg.server || '').replace(/\/+$/, '');
   const key = process.env.SUPPLYLINE_SYNC_KEY || cfg.key || '';
   if (!server || !key) throw new Error(`Put "server" and "key" in ${CONFIG_FILE} (or set SUPPLYLINE_URL and SUPPLYLINE_SYNC_KEY).`);
-  if (!key.startsWith('sls_')) throw new Error('The key should start with sls_ — copy it from Admin › Network filing & Sync.');
+  if (!key.startsWith('sls_')) throw new Error('The key should start with sls_ — copy it from Admin › Data, filing & imports › Network filing & Sync.');
   return { server, key, intervalSeconds: Math.max(30, Number(cfg.intervalSeconds) || 60) };
 }
 

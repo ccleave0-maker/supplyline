@@ -182,7 +182,8 @@ export function ScheduleScreen() {
       </div>
 
       <ErrorBanner error={loads.error || move.error} onRetry={loads.reload} />
-      {(loads.data?.length ?? 0) > 0 && (
+      {/* Always in the same place; the buttons are greyed out for an empty week. */}
+      {loads.data && (
         <ExportButtons
           title="Load schedule"
           subtitle={`${dayName(week, { month: 'long', day: 'numeric' })} – ${dayName(to, { month: 'long', day: 'numeric', year: 'numeric' })}`}
@@ -235,6 +236,15 @@ export function ScheduleScreen() {
         </Card>
       )}
 
+      {loads.data && loads.data.every((l) => !l.firstDate) && (
+        <EmptyState title={`No loads booked ${dayName(week, { month: 'short', day: 'numeric' })} – ${dayName(to, { month: 'short', day: 'numeric' })}`}>
+          {canPlan ? 'Plan one with “+” on a day, or ' : 'Check the filters above, or '}
+          <Link href={paths.loadBoard()} className="font-semibold text-brand-ink underline">
+            see open loads on the load board
+          </Link>
+          .
+        </EmptyState>
+      )}
       {loads.loading && !loads.data ? (
         <PageLoading />
       ) : wide ? (
@@ -291,7 +301,6 @@ export function ScheduleScreen() {
               </section>
             );
           })}
-          {(loads.data ?? []).every((l) => !l.firstDate) && <EmptyState title="No loads this week" />}
         </div>
       )}
 

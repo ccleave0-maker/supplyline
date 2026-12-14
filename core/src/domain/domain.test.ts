@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  brandInkColors,
   brandTextColor,
+  PAGE_BACKGROUNDS,
   contrastRatio,
   displayPoNumber,
   formatJobPoNumber,
@@ -89,6 +91,18 @@ describe('theme colours', () => {
     for (const c of ['#E8701A', '#2E7D32', '#C62828', '#FFD400']) {
       expect(contrastRatio(brandTextColor(c), '#ffffff')).toBeGreaterThanOrEqual(4.5);
     }
+  });
+  it('keeps brand links readable on the grey page and dark panels, close to the brand', () => {
+    for (const c of ['#E8701A', '#2E7D32', '#C62828', '#FFD400', '#1F4E79', '#b45714']) {
+      const ink = brandInkColors(c);
+      for (const bg of PAGE_BACKGROUNDS.light) expect(contrastRatio(ink.light, bg)).toBeGreaterThanOrEqual(4.5);
+      for (const bg of PAGE_BACKGROUNDS.dark) expect(contrastRatio(ink.dark, bg)).toBeGreaterThanOrEqual(4.5);
+    }
+    // The review's orange link (4.4:1 on the grey page) only needs a small nudge.
+    const orange = brandInkColors('#b45714').light;
+    expect(contrastRatio(orange, '#f3f4f6')).toBeLessThan(5.5);
+    // A colour that already passes is left exactly as it is.
+    expect(brandInkColors('#1F4E79').light).toBe('#1F4E79');
   });
 });
 

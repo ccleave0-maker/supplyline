@@ -8,7 +8,7 @@ import { formatCad } from '../domain/inventory';
 import { AP_STATUS_LABELS, type ApInvoiceDetail, type ApStatus, type ApInvoiceSummary } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
-import { Badge, Button, ButtonLink, Card, cx, EmptyState, ErrorBanner, Notice, PageHeader, PageLoading, SelectField, TextArea, TextField } from '../ui/components';
+import { Badge, Button, ButtonLink, Card, cx, EmptyState, ErrorBanner, FilterTabs, Notice, PageHeader, PageLoading, SelectField, TextArea, TextField } from '../ui/components';
 import { ExportButtons } from '../ui/export';
 import { useAction, useAsync, useDebounced } from '../ui/hooks';
 import { useAuthed, useLive } from '../ui/session';
@@ -22,12 +22,24 @@ const TABS = [
   ['mine', 'Waiting on me'],
   ['approval', 'In approval'],
   ['approved', 'To pay'],
-  ['rejected', 'Rejection Area'],
+  ['rejected', 'Rejected'],
   ['hold', 'On hold'],
   ['paid', 'Paid'],
   ['all', 'All'],
 ] as const;
 type Tab = (typeof TABS)[number][0];
+
+/** Empty tabs say what the tab holds and what to do next. */
+const EMPTY: Record<Tab, [string, string]> = {
+  inbox: ['No invoices to check', 'Drop vendor invoice PDFs above, or put them in the network AP folder. They are read and matched to the PO for you.'],
+  mine: ['Nothing waiting on you', 'Invoices that need your approval show up here.'],
+  approval: ['Nothing in approval', 'Checked invoices waiting on an approver show up here.'],
+  approved: ['Nothing to pay', 'Approved invoices show up here until they are paid.'],
+  rejected: ['No rejected invoices', 'Invoices sent back to the vendor show up here until a revised one replaces them.'],
+  hold: ['Nothing on hold', 'Invoices you put on hold show up here.'],
+  paid: ['No paid invoices yet', 'Invoices marked paid, or paid in a pay run, show up here.'],
+  all: ['No vendor invoices yet', 'Drop vendor invoice PDFs above to start.'],
+};
 
 // ---------------------------------------------------------------------------
 // Inbox
@@ -36,7 +48,9 @@ export function ApInboxScreen() {
   const params = useSearchParams();
   const { api, me } = useAuthed();
   const platform = usePlatform();
-  const [show, setShow] = useState<Tab>((params.get('show') as Tab) ?? (can(me.user, 'ap:work') ? 'inbox' : 'mine'));
+  // An old, mistyped or empty ?show= falls back to the usual first tab instead of crashing the page.
+  const asked = params.get('show');
+  const [show, setShow] = useState<Tab>(TABS.find(([k]) => k === asked)?.[0] ?? (can(me.user, 'ap:work') ? 'inbox' : 'mine'));
   const [q, setQ] = useState('');
   const search = useDebounced(q.trim());
   const [companyId, setCompanyId] = useState(me.user.companyId ?? me.companies[0]?.id ?? '');
@@ -131,17 +145,15 @@ export function ApInboxScreen() {
         </div>
       )}
 
-      <div className="flex flex-wrap gap-2" role="tablist">
-        {TABS.filter(([k]) => isAp || ['mine', 'approval', 'all'].includes(k)).map(([k, label]) => (
-          <Button key={k} role="tab" aria-selected={show === k} variant={show === k ? 'primary' : 'secondary'} onClick={() => setShow(k)}>
-            {label}
-            {count(k) > 0 && ` (${count(k)})`}
-          </Button>
-        ))}
-      </div>
+      <FilterTabs
+        label="Invoices to show"
+        value={show}
+        onChange={setShow}
+        tabs={TABS.filter(([k]) => isAp || ['mine', 'approval', 'all'].includes(k)).map(([k, label]) => ({ key: k, label, count: count(k) }))}
+      />
       <TextField label="Search" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Invoice #, vendor or PO #" />
       <ErrorBanner error={list.error} onRetry={list.reload} />
-      {list.loading && !list.data ? <PageLoading /> : list.data?.length ? <ApList rows={list.data} title={TABS.find((t) => t[0] === show)?.[1] ?? 'Invoices'} /> : <EmptyState title="Nothing here" />}
+      {list.loading && !list.data ? <PageLoading /> : list.data?.length ? <ApList rows={list.data} title={TABS.find((t) => t[0] === show)?.[1] ?? 'Invoices'} /> : <EmptyState title={EMPTY[show][0]}>{EMPTY[show][1]}</EmptyState>}
     </div>
   );
 }
@@ -341,7 +353,7 @@ export function ApInvoiceScreen() {
       )}
       {inv.replaces && (
         <Notice>
-          This replaces <Link href={paths.apInvoice(inv.replaces.id)} className="underline">invoice {inv.replaces.invoiceNumber}</Link> (taken out of the Rejection Area).
+          This replaces <Link href={paths.apInvoice(inv.replaces.id)} className="underline">invoice {inv.replaces.invoiceNumber}</Link> (taken out of Rejected).
         </Notice>
       )}
       {inv.replacedBy && (

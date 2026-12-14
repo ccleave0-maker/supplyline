@@ -6,7 +6,7 @@ import { usePlatform } from '@supplyline/platform';
 import { MEETING_STEP_KINDS, STARTER_7030_TEMPLATE, type ActionItemView, type MeetingAttendee, type MeetingDetail, type MeetingStepDef, type MeetingStepState, type MeetingTemplateInput, type MeetingTemplateView, type SuggestedAction } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
-import { Badge, Button, ButtonLink, Card, Checkbox, cx, EmptyState, ErrorBanner, List, ListRow, Notice, PageHeader, PageLoading, SelectField, TextArea, TextField } from '../ui/components';
+import { Badge, Button, ButtonLink, Card, Checkbox, cx, EmptyState, ErrorBanner, FilterTabs, List, ListRow, Notice, PageHeader, PageLoading, SelectField, TextArea, TextField } from '../ui/components';
 import { useAction, useAsync } from '../ui/hooks';
 import { useAuthed } from '../ui/session';
 
@@ -285,7 +285,7 @@ export function MeetingRunScreen() {
         }
       />
       <ErrorBanner error={save.error || recorder.error || addAction.error || markDone.error} />
-      {msg && <Notice>{msg}</Notice>}
+      {msg && <Notice tone="ok">{msg}</Notice>}
 
       <Card
         title="Recording"
@@ -503,13 +503,16 @@ export function ActionItemsScreen() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Action items" subtitle="Who’s doing what by when, from your meetings." />
+      <FilterTabs
+        label="Whose action items"
+        value={mine ? 'mine' : 'all'}
+        onChange={(k) => setMine(k === 'mine')}
+        tabs={[
+          { key: 'mine', label: 'Mine' },
+          { key: 'all', label: 'Everyone’s' },
+        ]}
+      />
       <div className="flex flex-wrap gap-2">
-        <Button variant={mine ? 'primary' : 'secondary'} onClick={() => setMine(true)}>
-          Mine
-        </Button>
-        <Button variant={!mine ? 'primary' : 'secondary'} onClick={() => setMine(false)}>
-          Everyone’s
-        </Button>
         <SelectField
           label="Show"
           value={status}
@@ -522,21 +525,24 @@ export function ActionItemsScreen() {
         />
       </div>
       <ErrorBanner error={list.error || done.error} />
-      {list.data?.length === 0 && <EmptyState title={status === 'OPEN' ? 'Nothing open' : 'Nothing here'} />}
-      <Card>
-        <ul className="divide-y divide-line">
-          {(list.data ?? []).map((a) => (
-            <div key={a.id}>
-              <ActionRow a={{ ...a, meetingTitle: a.meetingTitle }} onDone={(x) => void done.run(x)} />
-              {a.meetingId && (
-                <a href={paths.meeting(a.meetingId)} className="text-sm text-brand-ink underline">
-                  {[a.siteLabel, a.meetingTitle].filter(Boolean).join(' · ')}
-                </a>
-              )}
-            </div>
-          ))}
-        </ul>
-      </Card>
+      {list.data?.length === 0 && <EmptyState title={status === 'OPEN' ? 'Nothing open' : 'Nothing here'}>Action items are added during meetings.</EmptyState>}
+      {/* No empty white card under the "Nothing open" message. */}
+      {!!list.data?.length && (
+        <Card>
+          <ul className="divide-y divide-line">
+            {list.data.map((a) => (
+              <div key={a.id}>
+                <ActionRow a={{ ...a, meetingTitle: a.meetingTitle }} onDone={(x) => void done.run(x)} />
+                {a.meetingId && (
+                  <a href={paths.meeting(a.meetingId)} className="text-sm text-brand-ink underline">
+                    {[a.siteLabel, a.meetingTitle].filter(Boolean).join(' · ')}
+                  </a>
+                )}
+              </div>
+            ))}
+          </ul>
+        </Card>
+      )}
     </div>
   );
 }
@@ -628,7 +634,7 @@ export function MeetingTemplatesScreen() {
                   <Button variant="ghost" aria-label="Move down" disabled={i === steps.length - 1} onClick={() => move(i, 1)}>
                     ↓
                   </Button>
-                  <Button variant="ghost" onClick={() => set({ steps: steps.filter((_, j) => j !== i) })}>
+                  <Button variant="dangerOutline" onClick={() => set({ steps: steps.filter((_, j) => j !== i) })}>
                     Remove
                   </Button>
                 </div>

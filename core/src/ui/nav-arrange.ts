@@ -5,23 +5,34 @@ import { paths } from '../routes';
  * The standard areas, used until an admin sets their own (Admin › Access & menu).
  * Anything not listed goes to HQ; anything under /admin, /platform or billing goes to Admin.
  */
-export const DEFAULT_AREAS: { id: string; name: string; icon: string; items: string[] }[] = [
+type AreaPreset = { id: string; name: string; icon: string; items: string[] }[];
+export const DEFAULT_AREAS: AreaPreset = [
   { id: 'project', name: 'Project', icon: '🏗', items: [paths.orders(), paths.procurement(), paths.compliance(), paths.sites(), paths.meetings(), paths.actionItems()] },
   { id: 'yard', name: 'Yard', icon: '🏭', items: [paths.yard(), paths.bols(), paths.loadBoard(), paths.loadBuilder(), paths.schedule(), paths.equipment(), paths.locations()] },
   { id: 'hq', name: 'HQ', icon: '🏢', items: [paths.reports(), paths.reportBuilder(), paths.activity(), paths.contacts(), paths.emails()] },
   { id: 'procurement', name: 'Procurement', icon: '🛒', items: [paths.pos(), paths.ap(), paths.ar()] },
   { id: 'admin', name: 'Admin', icon: '⚙', items: [] },
 ];
+
+/**
+ * A suggested layout an admin can choose in Admin › Access & menu (not applied on its own): the
+ * buying workflow in one area — what to buy → POs → the PO emails → vendor invoices → billing.
+ */
+export const SUGGESTED_AREAS: AreaPreset = DEFAULT_AREAS.map((a) => {
+  const moved = [paths.procurement(), paths.emails()];
+  if (a.id === 'procurement') return { ...a, items: [paths.procurement(), paths.pos(), paths.emails(), paths.ap(), paths.ar()] };
+  return { ...a, items: a.items.filter((h) => !moved.includes(h)) };
+});
 const isAdminHref = (href: string) => href.startsWith('/admin') || href.startsWith('/platform') || href.startsWith('/account/billing');
 
-/** Put each menu item in its standard area. */
-export function defaultAreas(items: NavLike[]): { id: string; name: string; icon: string; items: string[] }[] {
+/** Put each menu item in its standard area (or in the area a preset such as SUGGESTED_AREAS gives it). */
+export function defaultAreas(items: NavLike[], preset: AreaPreset = DEFAULT_AREAS): AreaPreset {
   const home = items[0]?.href;
-  const out = DEFAULT_AREAS.map((a) => ({ ...a, items: [] as string[] }));
+  const out = preset.map((a) => ({ ...a, items: [] as string[] }));
   const area = (id: string) => out.find((a) => a.id === id)!;
   for (const it of items) {
     if (it.href === home) continue;
-    const listed = DEFAULT_AREAS.find((a) => a.items.includes(it.href));
+    const listed = preset.find((a) => a.items.includes(it.href));
     area(listed ? listed.id : isAdminHref(it.href) ? 'admin' : 'hq').items.push(it.href);
   }
   return out.filter((a) => a.items.length);

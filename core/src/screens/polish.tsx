@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
+import { formatCad } from '../domain/inventory';
 import { REPORTS, SEARCH_KIND_LABELS, type HealthSettings, type ReportKey, type ReportResult, type SearchHit, type SearchKind } from '../models';
 import { paths } from '../routes';
 import { Badge, Button, ButtonLink, Card, Checkbox, cx, EmptyState, ErrorBanner, Notice, PageHeader, PageLoading, SelectField, TextField } from '../ui/components';
@@ -32,7 +33,11 @@ export function DashboardTiles() {
   return (
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
       {tiles.data.map((t) => (
-        <Link key={t.key} href={t.link} className={cx('rounded-xl border bg-surface p-3', t.warn && t.value > 0 ? 'border-danger' : 'border-line')}>
+        // Tiles are links: a chevron and a hover edge say so.
+        <Link key={t.key} href={t.link} className={cx('sl-btn relative rounded-xl border bg-surface p-3 pr-8 hover:border-brand', t.warn && t.value > 0 ? 'border-danger' : 'border-line')}>
+          <span aria-hidden="true" className="absolute top-3 right-3 text-xl leading-none text-muted">
+            ›
+          </span>
           <p className={cx('text-2xl font-bold', t.warn && t.value > 0 ? 'text-danger' : 'text-ink')}>{t.value}</p>
           <p className="text-sm text-muted">{t.label}</p>
         </Link>
@@ -225,7 +230,7 @@ export function HealthScreen() {
         }
       />
       <ErrorBanner error={save.error || run.error} />
-      {msg && <Notice>{msg}</Notice>}
+      {msg && <Notice tone="ok">{msg}</Notice>}
       {last && (
         <Card title={last.ok ? '✔ Everything is working' : '✖ Something needs a look'} actions={<span className="text-sm text-muted">{ago(last.at)}</span>}>
           <ul className="divide-y divide-line">
@@ -257,6 +262,7 @@ export function HealthScreen() {
         </Button>
       </Card>
       <Card title="History">
+        {data.data.runs.length === 0 && <p className="text-sm text-muted">No checks yet. Press “Check now” to run one.</p>}
         <ul className="divide-y divide-line">
           {data.data.runs.map((r) => (
             <li key={r.id} className="flex justify-between py-1 text-sm">
@@ -276,6 +282,9 @@ export function HealthScreen() {
 // ---------------------------------------------------------------------------
 // Reports
 // ---------------------------------------------------------------------------
+/** Columns labelled "($)" or "(CAD)" are money: shown as $260.00, like everywhere else in the app. */
+const MONEY_COLUMN = /\((\$|CAD)\)/;
+
 export function ReportsScreen() {
   const { api, me } = useAuthed();
   const [key, setKey] = useState<ReportKey>('spend-by-job');
@@ -287,10 +296,15 @@ export function ReportsScreen() {
   const def = REPORTS.find((r) => r.key === key)!;
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Reports" subtitle="Ready-made reports. Export any of them to Excel or PDF." />
-      <ButtonLink href={paths.reportBuilder()} variant="secondary">
-        Build your own report (pick the data and fields, send it on a schedule)
-      </ButtonLink>
+      <PageHeader
+        title="Reports"
+        subtitle="Ready-made reports. Export any of them to Excel or PDF. To pick your own data and fields, or send a report on a schedule, use the report builder."
+        actions={
+          <ButtonLink href={paths.reportBuilder()} variant="secondary">
+            Report builder
+          </ButtonLink>
+        }
+      />
       <Card>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <SelectField
@@ -333,7 +347,7 @@ export function ReportsScreen() {
                     <tr key={i} className="border-t border-line">
                       {result.columns.map((c) => (
                         <td key={c.key} className={cx('px-2 py-1 text-ink', c.align === 'right' && 'text-right tabular-nums')}>
-                          {r[c.key] == null ? '—' : typeof r[c.key] === 'number' ? (r[c.key] as number).toLocaleString('en-CA') : r[c.key]}
+                          {r[c.key] == null ? '—' : typeof r[c.key] === 'number' ? (MONEY_COLUMN.test(c.label) ? formatCad(r[c.key] as number) : (r[c.key] as number).toLocaleString('en-CA')) : r[c.key]}
                         </td>
                       ))}
                     </tr>
@@ -380,7 +394,7 @@ export function AppearanceScreen() {
       <PageHeader title="Look & feel" subtitle="A background picture behind every screen (faded so everything stays easy to read) and your logo as a faint decal." />
       {me.companies.length > 1 && <SelectField label="Company" value={companyId} onChange={(e) => setCompanyId(e.target.value)} options={me.companies.map((c) => ({ value: c.id, label: c.name }))} />}
       <ErrorBanner error={save.error} />
-      {msg && <Notice>{msg}</Notice>}
+      {msg && <Notice tone="ok">{msg}</Notice>}
       <Card title="Background picture">
         <div className="relative h-40 overflow-hidden rounded-lg border border-line bg-surface-2">
           {bg && <div className="absolute inset-0 bg-cover bg-center" style={{ backgroundImage: `url("${bg}")` }} />}
@@ -396,14 +410,15 @@ export function AppearanceScreen() {
           <Checkbox label="Show our logo as a faint decal in the corner" checked={decal} onChange={setDecal} />
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
-          <Button busy={save.busy} onClick={() => void save.run({ pick: true })}>
-            {bg ? 'Choose a different picture' : 'Choose a picture'}
-          </Button>
-          <Button variant="secondary" busy={save.busy} onClick={() => void save.run()}>
+          {/* Saving is the main action; picking a picture is secondary. */}
+          <Button busy={save.busy} onClick={() => void save.run()}>
             Save fade & decal
           </Button>
+          <Button variant="secondary" busy={save.busy} onClick={() => void save.run({ pick: true })}>
+            {bg ? 'Choose a different picture' : 'Choose a picture'}
+          </Button>
           {bg && (
-            <Button variant="ghost" onClick={() => void save.run({ clear: true })}>
+            <Button variant="dangerOutline" onClick={() => void save.run({ clear: true })}>
               Remove picture
             </Button>
           )}

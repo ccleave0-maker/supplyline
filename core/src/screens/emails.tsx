@@ -7,7 +7,7 @@ import { formatJobPoNumber } from '../domain/numbering';
 import { DEFAULT_PO_NUMBERING, DEFAULT_PURCHASING, PO_NUMBER_STYLES, type EmailTemplateView, type OutboxItem, type PoNumbering, type PoNumberStyle, type PurchasingSettings } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
-import { Badge, Button, ButtonLink, Card, Checkbox, EmptyState, ErrorBanner, Notice, PageHeader, PageLoading, SelectField, TextArea, TextField } from '../ui/components';
+import { Badge, Button, ButtonLink, Card, Checkbox, EmptyState, ErrorBanner, Notice, PageHeader, PageLoading, SelectField, TextArea, TextField, FilterTabs } from '../ui/components';
 import { fieldError, useAction, useAsync } from '../ui/hooks';
 import { useAuthed } from '../ui/session';
 
@@ -98,19 +98,16 @@ export function EmailsScreen() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Emails" subtitle="Emails set to “review first” wait here. Check them, change anything, then send." />
-      <div className="flex flex-wrap gap-2" role="tablist">
-        {(
-          [
-            ['review', 'Waiting for review'],
-            ['failed', 'Failed'],
-            ['sent', 'Sent'],
-          ] as const
-        ).map(([k, label]) => (
-          <Button key={k} role="tab" aria-selected={show === k} variant={show === k ? 'primary' : 'secondary'} onClick={() => setShow(k)}>
-            {label}
-          </Button>
-        ))}
-      </div>
+      <FilterTabs
+        label="Emails to show"
+        value={show}
+        onChange={setShow}
+        tabs={[
+          { key: 'review', label: 'Waiting for review' },
+          { key: 'failed', label: 'Failed' },
+          { key: 'sent', label: 'Sent' },
+        ]}
+      />
       <ErrorBanner error={items.error} onRetry={items.reload} />
       {items.loading && !items.data ? (
         <PageLoading />
@@ -245,7 +242,7 @@ export function PurchasingSettingsCard({ companyId }: { companyId: string }) {
   return (
     <Card title="Purchase orders" actions={<ButtonLink href={`${paths.emailTemplates()}?companyId=${encodeURIComponent(companyId)}`} variant="secondary">Email wording</ButtonLink>}>
       <ErrorBanner error={loaded.error || save.error} />
-      {saved && <Notice>Saved.</Notice>}
+      {saved && <Notice tone="ok">Saved.</Notice>}
       {jobStyle && (
         <Notice>
           Your organization numbers POs by job number + PO + a count shared by all companies (e.g. {formatJobPoNumber('26-BC265', numbering.data!.upcomingCount)}). The prefix and next number below are only used with “Prefix + number” numbering — change it under Admin › Access &amp; menu › PO numbers.

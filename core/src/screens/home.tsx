@@ -4,7 +4,7 @@ import { ORDER_STATUS_LABELS } from '../domain/status';
 import { ROLE_LABELS } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
-import { Badge, ButtonLink, Card, EmptyState, ErrorBanner, List, ListRow, PageLoading } from '../ui/components';
+import { Badge, ButtonLink, Card, EmptyState, ErrorBanner, List, ListRow, PageLoading, useDocumentTitle } from '../ui/components';
 import { useAsync } from '../ui/hooks';
 import { useAuthed, useLive } from '../ui/session';
 import { GuidedTourCard } from './course';
@@ -53,7 +53,7 @@ function ApTiles() {
       {tile(`${paths.ap()}?show=mine`, x.waitingOnMe, 'invoice(s) need your approval', true)}
       {tile(`${paths.ap()}?show=inbox`, x.needsReview, 'invoice(s) to check')}
       {tile(`${paths.ap()}?show=approved`, x.approvedUnpaid, 'invoice(s) to pay')}
-      {tile(`${paths.ap()}?show=rejected`, x.rejected, 'in the Rejection Area')}
+      {tile(`${paths.ap()}?show=rejected`, x.rejected, 'rejected invoice(s)')}
     </div>
   );
 }
@@ -64,6 +64,9 @@ export function HomeScreen() {
   const orders = useAsync(() => api.orders.list({ companyId: activeCompany?.id }), [api, activeCompany?.id]);
   useLive(() => void orders.reload());
   const firstName = me.user.name.split(' ')[0];
+  // Scan is the big button for people in the yard or on site; at a desk it's a secondary one.
+  const fieldRole = me.user.roles.some((r) => r === 'SITE' || r === 'YARD');
+  useDocumentTitle('Home');
 
   return (
     <div className="flex flex-col gap-4">
@@ -80,17 +83,35 @@ export function HomeScreen() {
       <ApTiles />
       <PoTiles />
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <ButtonLink href={paths.scan()} className="min-h-16">
+        {/* The field's #1 job: one tap to start an order list (the job is picked for you if you have one). */}
+        {can(me.user, 'order:create') && (
+          <ButtonLink href={paths.orderNew()} className="min-h-16">
+            + New order list
+          </ButtonLink>
+        )}
+        {/* Buyers: what needs buying, and a new PO, straight from Home. */}
+        {can(me.user, 'procurement:work') && (
+          <ButtonLink href={paths.procurement()} variant="secondary" className="min-h-16">
+            Buying (to buy)
+          </ButtonLink>
+        )}
+        {can(me.user, 'procurement:work') && can(me.user, 'po:view') && (
+          <ButtonLink href={paths.poNew()} variant="secondary" className="min-h-16">
+            + New PO
+          </ButtonLink>
+        )}
+        <ButtonLink href={paths.scan()} variant={fieldRole ? 'primary' : 'secondary'} className="min-h-16">
           📷 Scan
         </ButtonLink>
+        {/* Two kinds of receiving, named by what's arriving. */}
         {can(me.user, 'bol:receive') && (
           <ButtonLink href={paths.bolReceive()} className="min-h-16">
-            📷 Receive a BOL
+            📷 Receive a BOL (our truck)
           </ButtonLink>
         )}
         {can(me.user, 'yard:work') && (
           <ButtonLink href={paths.yardReceive()} variant="secondary" className="min-h-16">
-            Receive a delivery
+            Receive a vendor delivery (PO #)
           </ButtonLink>
         )}
         {can(me.user, 'bol:create') && (
@@ -125,7 +146,7 @@ export function HomeScreen() {
 
       <ActivityCard />
 
-      <Card title="Recent order lists" actions={<ButtonLink href={paths.orders()} variant="secondary">All orders</ButtonLink>}>
+      <Card title="Recent order lists" actions={<ButtonLink href={paths.orders()} variant="secondary">All order lists</ButtonLink>}>
         <ErrorBanner error={orders.error} onRetry={orders.reload} />
         {orders.data && orders.data.length > 0 ? (
           <List>
@@ -140,7 +161,7 @@ export function HomeScreen() {
             ))}
           </List>
         ) : (
-          !orders.loading && <p className="text-muted">No order lists yet. Open a job and tap “Order lists” to start one.</p>
+          !orders.loading && <p className="text-muted">No order lists yet. Tap “+ New order list” above to start one.</p>
         )}
       </Card>
     </div>

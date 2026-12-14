@@ -172,7 +172,7 @@ function PoChip({ po, onChanged }: { po: ProcurementLine['pos'][number]; onChang
         <Button variant="secondary" onClick={() => setEditing(false)}>
           Cancel
         </Button>
-        <Button variant="ghost" busy={remove.busy} onClick={() => void remove.run()}>
+        <Button variant="dangerOutline" busy={remove.busy} onClick={() => void remove.run()}>
           Remove from PO
         </Button>
       </div>
@@ -373,7 +373,7 @@ function ColumnsPanel({ order, onChanged, onClose }: { order: ProcurementOrder; 
               </span>
               <span className="flex items-center gap-2">
                 <Checkbox label="Site can see" checked={c.sharedWithSite} onChange={() => void toggle.run(c)} />
-                <Button variant="ghost" onClick={() => void remove.run(c)} aria-label={`Delete column ${c.name}`}>
+                <Button variant="dangerOutline" onClick={() => void remove.run(c)} aria-label={`Delete column ${c.name}`}>
                   Delete
                 </Button>
               </span>
@@ -488,7 +488,7 @@ export function ProcurementOrderScreen() {
         <Button variant="secondary" disabled={!selected.size} busy={rfq.busy} onClick={() => void rfq.run(true)}>
           Mark sent for RFQ
         </Button>
-        <Button variant="ghost" disabled={!selected.size} onClick={() => void rfq.run(false)}>
+        <Button variant="dangerOutline" disabled={!selected.size} onClick={() => void rfq.run(false)}>
           Clear RFQ
         </Button>
         <span className="flex-1" />

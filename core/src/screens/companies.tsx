@@ -207,7 +207,7 @@ function BrandingImages({ company, onChanged }: { company: CompanyDetail; onChan
               {logo ? 'Replace logo' : 'Upload logo'}
             </Button>
             {logo && (
-              <Button variant="ghost" onClick={() => void clear.run('logo')}>
+              <Button variant="dangerOutline" onClick={() => void clear.run('logo')}>
                 Remove
               </Button>
             )}
@@ -232,7 +232,7 @@ function BrandingImages({ company, onChanged }: { company: CompanyDetail; onChan
               {bg ? 'Replace photo' : 'Upload photo'}
             </Button>
             {bg && (
-              <Button variant="ghost" onClick={() => void clear.run('background')}>
+              <Button variant="dangerOutline" onClick={() => void clear.run('background')}>
                 Remove
               </Button>
             )}
@@ -252,15 +252,32 @@ function Recipients({ company, onChanged }: { company: CompanyDetail; onChanged:
     setEmail('');
     await onChanged();
   });
-  const remove = useAction(async (rid: string) => {
-    await api.companies.removeRecipient(company.id, rid);
+  /** The last person taken off a list, so a slip can be undone. */
+  const [removed, setRemoved] = useState<{ kind: EmailRecipientKind; email: string } | null>(null);
+  const remove = useAction(async (r: { id: string; kind: EmailRecipientKind; email: string }) => {
+    await api.companies.removeRecipient(company.id, r.id);
+    setRemoved({ kind: r.kind, email: r.email });
+    await onChanged();
+  });
+  const undo = useAction(async () => {
+    if (!removed) return;
+    await api.companies.addRecipient(company.id, removed);
+    setRemoved(null);
     await onChanged();
   });
 
   return (
     <Card title="Order email lists">
       <p className="mb-3 text-muted">These people get emailed for every job in this company. Each job can add extra people on its own profile.</p>
-      <ErrorBanner error={add.error ?? remove.error} />
+      <ErrorBanner error={add.error ?? remove.error ?? undo.error} />
+      {removed && (
+        <p role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface-2 p-2 text-ink">
+          Removed {removed.email}.
+          <Button variant="secondary" busy={undo.busy} onClick={() => void undo.run()}>
+            Undo
+          </Button>
+        </p>
+      )}
       {EMAIL_RECIPIENT_KINDS.map((k) => {
         const list = company.emailRecipients.filter((r) => r.kind === k);
         return (
@@ -273,7 +290,7 @@ function Recipients({ company, onChanged }: { company: CompanyDetail; onChanged:
                 {list.map((r) => (
                   <li key={r.id} className="flex min-h-12 flex-wrap items-center gap-2 text-ink">
                     <span className="break-all">{r.email}</span>
-                    <Button variant="ghost" aria-label={`Remove ${r.email}`} onClick={() => void remove.run(r.id)}>
+                    <Button variant="dangerOutline" aria-label={`Remove ${r.email}`} onClick={() => void remove.run(r)}>
                       Remove
                     </Button>
                   </li>
@@ -294,7 +311,7 @@ function Recipients({ company, onChanged }: { company: CompanyDetail; onChanged:
           <SelectField label="List" value={kind} onChange={(e) => setKind(e.target.value as EmailRecipientKind)} options={EMAIL_RECIPIENT_KINDS.map((k) => ({ value: k, label: EMAIL_RECIPIENT_LABELS[k] }))} />
         </div>
         <div className="flex-1">
-          <TextField label="Email" type="email" inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} error={fieldError(add.error, 'email')} />
+          <TextField label="Email" type="email" inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} error={fieldError(add.error, 'email')} hint={email ? undefined : 'Type an email address, then Add.'} />
         </div>
         <Button type="submit" disabled={!email} busy={add.busy}>
           Add

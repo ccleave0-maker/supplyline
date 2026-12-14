@@ -16,7 +16,7 @@ export const FILING_DOC_TYPES = [
   { key: 'QC_DOC', label: 'QC / MTRs', folder: '{company}\\Jobs\\{job}\\QC' },
   { key: 'SUBCONTRACT', label: 'Subcontract documents', folder: '{company}\\Jobs\\{job}\\Subcontracts' },
   { key: 'MEETING_PDF', label: 'Meeting minutes', folder: '{company}\\Jobs\\{job}\\Meetings' },
-  { key: 'EXPORTS', label: 'Scheduled exports (e.g. Sage)', folder: '{company}\Exports\{year}' },
+  { key: 'EXPORTS', label: 'Scheduled exports (e.g. Sage)', folder: '{company}\\Exports\\{year}' },
   { key: 'RECEIVING_REPORT', label: 'Receiving reports', folder: '{company}\\Jobs\\{job}\\Receiving reports' },
   { key: 'AR_BACKUP', label: 'Billing backup documents (tickets, timesheets…)', folder: '{company}\\AR\\{year}\\{invoice} backup' },
 ] as const;

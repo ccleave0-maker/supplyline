@@ -17,6 +17,7 @@
   {"path": "/admin/users/edit", "screen": "UserEditScreen"},
   {"path": "/platform", "screen": "PlatformScreen"},
   {"path": "/account", "screen": "AccountScreen"},
+  {"path": "/more", "screen": "MoreScreen"},
   {"path": "/yard", "screen": "YardHubScreen"},
   {"path": "/yard/stock-check", "screen": "StockCheckListScreen"},
   {"path": "/yard/stock-check/order", "screen": "StockCheckScreen"},

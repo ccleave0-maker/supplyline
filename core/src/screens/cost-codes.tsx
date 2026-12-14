@@ -46,7 +46,7 @@ export function CostCodesCard({ companyId, siteId }: { companyId: string; siteId
                 {siteId && c.siteId === null && <span className="text-sm text-muted"> (company-wide)</span>}
               </span>
               {editable && (!siteId || c.siteId === siteId) && (
-                <Button variant="ghost" aria-label={`Remove cost code ${c.code}`} onClick={() => void remove.run(c.id)}>
+                <Button variant="dangerOutline" aria-label={`Remove cost code ${c.code}`} onClick={() => void remove.run(c.id)}>
                   Remove
                 </Button>
               )}

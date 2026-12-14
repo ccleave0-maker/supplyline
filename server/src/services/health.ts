@@ -60,7 +60,7 @@ export async function runChecks(orgId: string): Promise<HealthResult[]> {
     timed('email', 'Email sending', async () => {
       const e = env();
       const failed = await db.emailOutbox.count({ where: { organizationId: orgId, status: 'FAILED', createdAt: { gte: day } } });
-      if (e.EMAIL_PROVIDER === 'console') return { ok: true, warn: true, detail: 'Emails are only printed on the server (EMAIL_PROVIDER=console). Fine for testing.' };
+      if (e.EMAIL_PROVIDER === 'console') return { ok: true, warn: true, detail: 'Emails aren’t being sent yet: they are only logged on the server (test mode). Ask whoever set up Bowron to connect an email service.' };
       if (e.EMAIL_PROVIDER === 'smtp' && (!e.SMTP_USER || !e.SMTP_PASSWORD)) return { ok: false, detail: 'SMTP is chosen but SMTP_USER / SMTP_PASSWORD are not set in the server settings.' };
       if (e.EMAIL_PROVIDER === 'resend' && !e.RESEND_API_KEY) return { ok: false, detail: 'Resend is chosen but RESEND_API_KEY is not set.' };
       if (failed) return { ok: false, detail: `${failed} email(s) failed to send in the last 24 hours (Emails to review shows them).` };
@@ -99,7 +99,7 @@ export async function runChecks(orgId: string): Promise<HealthResult[]> {
       }
       const failed = await db.filingJob.count({ where: { organizationId: orgId, status: 'FAILED' } });
       const stuck = await db.filingJob.count({ where: { organizationId: orgId, status: 'PENDING', createdAt: { lt: new Date(Date.now() - 60 * 60_000) } } });
-      if (failed) problems.push(`${failed} cop${failed === 1 ? 'y' : 'ies'} failed (Admin › Network filing › Try again).`);
+      if (failed) problems.push(`${failed} cop${failed === 1 ? 'y' : 'ies'} failed (Admin › Data, filing & imports › Network filing & Sync › Try again).`);
       if (stuck) problems.push(`${stuck} waiting over an hour.`);
       return problems.length ? { ok: false, detail: problems.join(' ') } : { ok: true, detail: 'Folders reachable; nothing stuck.' };
     }),

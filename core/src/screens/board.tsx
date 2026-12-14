@@ -50,6 +50,8 @@ export function LoadBoardScreen() {
   });
   const list = loads.data ?? [];
   const sel = list.find((l) => l.id === picked);
+  /** Stops the map can't show, by name, so the warning says which. */
+  const unpinned = [...new Set(list.flatMap((l) => l.stops.filter((s) => s.lat == null).map((s) => s.name)))];
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
@@ -87,7 +89,11 @@ export function LoadBoardScreen() {
       </div>
       <ErrorBanner error={loads.error || prio.error} />
       <LoadMap loads={list} settings={settings.data} onPick={setPicked} />
-      {list.some((l) => l.stops.some((s) => s.lat == null)) && <Notice>Some stops have no pin, so they’re not on the map. Open the location and paste a Google / Apple Maps link (or the address) to pin it.</Notice>}
+      {unpinned.length > 0 && (
+        <Notice>
+          Not on the map (no pin): {unpinned.join(', ')}. Open the location and paste a Google / Apple Maps link (or the address) to pin it.
+        </Notice>
+      )}
       {loads.loading && !loads.data && <PageLoading />}
       {list.length === 0 && !loads.loading && <EmptyState title="No open loads in these dates" />}
       <ul className="flex flex-col gap-2">
@@ -97,7 +103,11 @@ export function LoadBoardScreen() {
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="font-semibold text-ink">
-                    <span className="mr-2 inline-block h-3 w-3 rounded-full align-middle" style={{ background: color(l.priority) }} aria-hidden="true" />
+                    {/* Urgency in words as well as colour (colour-blind users, screen readers). */}
+                    <span className="mr-2 inline-flex items-center gap-1 rounded-full border border-line px-2 align-middle text-sm font-semibold whitespace-nowrap text-ink">
+                      <span className="inline-block h-3 w-3 rounded-full" style={{ background: color(l.priority) }} aria-hidden="true" />
+                      {label(l.priority)}
+                    </span>
                     {l.title ? `${l.title} · ` : ''}
                     {l.label} <span className="font-normal text-muted">· {l.companyName}</span>
                   </p>

@@ -84,8 +84,10 @@ section 3**. (Railway's config-as-code files were deprecated and are no longer i
 ## 7. PC app — signed, auto-updating
 1. Update signing is already set up: the private key is in `%USERPROFILE%\.supplyline-keys\`
    (back it up somewhere safe — without it, installed apps can't be updated).
-2. Change the updater address in `apps/pc/src-tauri/tauri.conf.json` from `api.example.com`
-   to `api.<domain>`, and set `NEXT_PUBLIC_API_URL` for the PC build.
+2. Set `NEXT_PUBLIC_API_URL=https://api.<domain>` for the PC build and fill in `legalName` in
+   `core/src/branding.ts`. `pnpm desktop:build` then uses them for the updater address and the
+   installer's publisher and copyright, in place of the `api.example.com` / “Your Name” template
+   values in `apps/pc/src-tauri/tauri.conf.json` (it says so when either is missing).
 3. Windows code-signing certificate (removes the “unknown publisher” warning): buy an
    OV/EV certificate or use Azure Trusted Signing **on your personal account**, then add
    `bundle.windows.certificateThumbprint` (or the signing command) to `tauri.conf.json`.

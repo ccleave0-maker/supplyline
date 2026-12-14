@@ -67,7 +67,7 @@ const STEPS: Omit<CourseStep, 'done'>[] = [
   {
     key: 'yard',
     title: 'Receive it at the yard',
-    what: 'In Receive a delivery, look up the PO number and enter what arrived.',
+    what: 'In Receive a vendor delivery, look up the PO number and enter what arrived.',
     link: paths.yardReceive(),
   },
   {

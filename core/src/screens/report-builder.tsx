@@ -5,7 +5,7 @@ import { usePlatform } from '@supplyline/platform';
 import { DEFAULT_PM_WEEKLY, REPORT_PERIODS, REPORT_PRESETS, REPORT_SOURCES, type BuiltReportPreview, type PmWeeklySettings, type ReportSchedule, type ReportSource, type SavedReportInput, type SavedReportView } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
-import { Button, ButtonLink, Card, Checkbox, EmptyState, ErrorBanner, Notice, PageHeader, SelectField, TextField } from '../ui/components';
+import { Button, Card, Checkbox, EmptyState, ErrorBanner, Notice, PageHeader, SelectField, TextField } from '../ui/components';
 import { useAction, useAsync } from '../ui/hooks';
 import { useAuthed } from '../ui/session';
 
@@ -150,11 +150,12 @@ export function ReportBuilderScreen() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Report builder" subtitle="Pick the data, the fields and the jobs. Download it as Excel or PDF, save it, or have it emailed on a schedule." />
-      <ButtonLink href={paths.reports()} variant="ghost">
-        ← Ready-made reports
-      </ButtonLink>
-      {msg && <Notice>{msg}</Notice>}
+      <PageHeader
+        back={can(me.user, 'reports:view') ? paths.reports() : undefined}
+        title="Report builder"
+        subtitle="Pick the data, the fields and the jobs. Download it as Excel or PDF, save it, or have it emailed on a schedule."
+      />
+      {msg && <Notice tone="ok">{msg}</Notice>}
       <ErrorBanner error={saved.error || runSaved.error || remove.error} />
 
       {!editing && (
@@ -199,7 +200,7 @@ export function ReportBuilderScreen() {
                         <Button variant="secondary" onClick={() => edit(s.id, { name: s.name, sections: s.sections, filters: s.filters, format: s.format, schedule: s.schedule, recipients: s.recipients })}>
                           Edit
                         </Button>
-                        <Button variant="ghost" busy={remove.busy} onClick={() => void remove.run(s)}>
+                        <Button variant="dangerOutline" busy={remove.busy} onClick={() => void remove.run(s)}>
                           Delete
                         </Button>
                       </>

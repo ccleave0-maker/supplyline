@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arrangeNav } from './nav-arrange';
+import { arrangeNav, defaultAreas, SUGGESTED_AREAS } from './nav-arrange';
 
 const items = ['/', '/orders/', '/bols/', '/reports/', '/contacts/'].map((href) => ({ href, label: href }));
 
@@ -31,5 +31,19 @@ describe('menu arranging', () => {
       ['HQ', '🏢', ['/reports/', '/contacts/']],
       ['Admin', '⚙', ['/admin/users/']],
     ]);
+  });
+  it('keeps the standard areas as they were: Buying under Project, Emails under HQ', () => {
+    const list = ['/', '/orders/', '/procurement/', '/purchase-orders/', '/emails/', '/ap/'].map((href) => ({ href, label: href }));
+    const r = arrangeNav(list, undefined, null, ['PROCUREMENT']);
+    expect(r.groups.find((g) => g.name === 'Project')?.items.map((i) => i.href)).toEqual(['/orders/', '/procurement/']);
+    expect(r.groups.find((g) => g.name === 'HQ')?.items.map((i) => i.href)).toEqual(['/emails/']);
+    expect(r.groups.find((g) => g.name === 'Procurement')?.items.map((i) => i.href)).toEqual(['/purchase-orders/', '/ap/']);
+  });
+  it('offers the suggested areas, with the buying workflow together under Procurement, only when chosen', () => {
+    const list = ['/', '/orders/', '/procurement/', '/purchase-orders/', '/emails/', '/ap/'].map((href) => ({ href, label: href }));
+    const areas = defaultAreas(list, SUGGESTED_AREAS);
+    expect(areas.find((a) => a.id === 'procurement')?.items).toEqual(['/procurement/', '/purchase-orders/', '/emails/', '/ap/']);
+    expect(areas.find((a) => a.id === 'project')?.items).toEqual(['/orders/']);
+    expect(areas.find((a) => a.id === 'hq')).toBeUndefined();
   });
 });

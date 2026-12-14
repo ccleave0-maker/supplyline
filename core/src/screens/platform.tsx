@@ -3,7 +3,8 @@
 import { useEffect, useState } from 'react';
 import { PLANS, type OrgListItem, type OrgUpdateInput } from '../models';
 import { usePlatform } from '@supplyline/platform';
-import { Badge, Button, Card, Checkbox, ErrorBanner, PageHeader, PageLoading, SelectField, TextArea, TextField } from '../ui/components';
+import { missingBrandingFields } from '../branding';
+import { Badge, Button, Card, Checkbox, ConfirmDialog, DangerZone, ErrorBanner, Notice, PageHeader, PageLoading, SelectField, TextArea, TextField } from '../ui/components';
 import { fieldError, useAction, useAsync } from '../ui/hooks';
 import { useApiMeta } from '../ui/meta';
 import { useAuthed } from '../ui/session';
@@ -25,6 +26,7 @@ export function PlatformScreen() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Platform" subtitle="Customer organizations. Each one is fully separate." />
+      <BrandingToDo />
       <ErrorBanner error={orgs.error} onRetry={orgs.reload} />
       {orgs.loading && !orgs.data ? <PageLoading /> : (orgs.data ?? []).map((o) => <OrgCard key={o.id} org={o} onChanged={orgs.reload} />)}
       <SandboxTrialCard onCreated={orgs.reload} />
@@ -109,13 +111,34 @@ function SandboxTrialCard({ onCreated }: { onCreated: () => void }) {
   );
 }
 
+/** The website hides owner details that aren't filled in yet: list them so they get done. */
+function BrandingToDo() {
+  const missing = missingBrandingFields();
+  if (!missing.length) return null;
+  return (
+    <Notice>
+      <strong>Website details to fill in</strong> (in core/src/branding.ts): {missing.join(', ')}. Until then the public pages leave these out — for example there is no “Book a demo”
+      button without a support email or demo link. The Windows app installer takes its publisher name from legalName too.
+    </Notice>
+  );
+}
+
 function OrgCard({ org, onChanged }: { org: OrgListItem; onChanged: () => void }) {
   const { api } = useAuthed();
   const [cap, setCap] = useState(org.aiFallbackMonthlyCapCad?.toString() ?? '');
+  const [askSuspend, setAskSuspend] = useState(false);
+  const [typed, setTyped] = useState('');
   const update = useAction(async (input: Parameters<typeof api.platform.updateOrg>[1]) => {
     await api.platform.updateOrg(org.id, input);
     onChanged();
   });
+  const suspend = useAction(async () => {
+    await api.platform.updateOrg(org.id, { status: 'SUSPENDED' });
+    setAskSuspend(false);
+    setTyped('');
+    onChanged();
+  });
+  const suspended = org.status === 'SUSPENDED';
   const capNumber = cap.trim() === '' ? null : Number(cap);
 
   return (
@@ -129,6 +152,14 @@ function OrgCard({ org, onChanged }: { org: OrgListItem; onChanged: () => void }
       <p className="mb-3 text-muted">
         {org.slug} · {org.companyCount} companies · {org.userCount} people · since {new Date(org.createdAt).toLocaleDateString()}
       </p>
+      {suspended && (
+        <div role="status" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border-2 border-danger bg-surface p-3">
+          <span className="font-semibold text-danger">Suspended: nobody in {org.name} can sign in.</span>
+          <Button variant="secondary" busy={update.busy} onClick={() => void update.run({ status: 'ACTIVE' })}>
+            Re-activate organization
+          </Button>
+        </div>
+      )}
       <ErrorBanner error={update.error} />
       <div className="flex flex-col gap-3 rounded-lg border border-line p-3">
         <Checkbox
@@ -152,11 +183,34 @@ function OrgCard({ org, onChanged }: { org: OrgListItem; onChanged: () => void }
         </div>
       </div>
       <PlanEditor org={org} save={(input) => update.run(input)} busy={update.busy} />
-      <div className="mt-3">
-        <Button variant="secondary" onClick={() => void update.run({ status: org.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE' })}>
-          {org.status === 'ACTIVE' ? 'Suspend organization' : 'Re-activate organization'}
-        </Button>
-      </div>
+      {!suspended && (
+        <DangerZone>
+          <p className="mb-3 text-sm text-muted">Suspending signs everyone in this organization out and stops them signing in. Their data is kept, and you can re-activate any time.</p>
+          <Button variant="dangerOutline" onClick={() => setAskSuspend(true)}>
+            Suspend organization…
+          </Button>
+        </DangerZone>
+      )}
+      <ConfirmDialog
+        open={askSuspend}
+        title={`Suspend ${org.name}?`}
+        tone="danger"
+        confirmLabel="Suspend organization"
+        cancelLabel="Keep it active"
+        busy={suspend.busy}
+        error={suspend.error}
+        confirmDisabled={typed.trim().toLowerCase() !== org.slug.toLowerCase()}
+        onConfirm={() => void suspend.run()}
+        onCancel={() => {
+          setAskSuspend(false);
+          setTyped('');
+        }}
+      >
+        <p className="mb-3">
+          {org.userCount} {org.userCount === 1 ? 'person' : 'people'} will be signed out and can’t sign in until you re-activate it. Nothing is deleted.
+        </p>
+        <TextField label={`Type ${org.slug} to confirm`} autoCapitalize="none" autoComplete="off" value={typed} onChange={(e) => setTyped(e.target.value)} />
+      </ConfirmDialog>
     </Card>
   );
 }
@@ -174,7 +228,7 @@ function PlanEditor({ org, save, busy }: { org: OrgListItem; save: (input: OrgUp
       </p>
       <div className="grid gap-3 sm:grid-cols-4">
         <SelectField label="Plan" value={plan} onChange={(e) => setPlan(e.target.value)} options={PLANS.map((p) => ({ value: p.key, label: p.label }))} />
-        <TextField label="Seats" inputMode="numeric" value={seats} onChange={(e) => setSeats(e.target.value.replace(/D/g, ''))} />
+        <TextField label="Seats" inputMode="numeric" value={seats} onChange={(e) => setSeats(e.target.value.replace(/\D/g, ''))} />
         <TextField label="Trial ends" type="date" value={trial} disabled={plan !== 'TRIAL'} onChange={(e) => setTrial(e.target.value)} />
         <TextField label="Notes" value={notes} onChange={(e) => setNotes(e.target.value)} />
       </div>
@@ -210,8 +264,12 @@ function DesktopReleaseCard() {
   return (
     <Card title="PC app updates">
       <p className="mb-2 text-muted">
-        Now offered: {current.data?.version ? `${current.data.version} (${new Date(current.data.pubDate).toLocaleDateString()})` : 'nothing yet'}. Build with “pnpm desktop:build” (after raising the version), then publish the …-setup.exe and paste its .sig file here.
+        Now offered: {current.data?.version ? `${current.data.version} (${new Date(current.data.pubDate).toLocaleDateString()})` : 'nothing yet'}. Publishing a new version makes every installed PC app offer “Restart to update”.
       </p>
+      <details className="mb-2 text-sm text-muted">
+        <summary className="min-h-11 cursor-pointer font-semibold text-ink">Advanced: how to make a new version (for the developer)</summary>
+        <p className="mt-1">Build with “pnpm desktop:build” (after raising the version), then publish the …-setup.exe and paste its .sig file here.</p>
+      </details>
       <ErrorBanner error={current.error || publish.error} />
       <div className="grid gap-3 sm:grid-cols-2">
         <TextField label="Version" placeholder="0.2.0" value={version} onChange={(e) => setVersion(e.target.value)} />

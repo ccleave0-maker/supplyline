@@ -34,7 +34,7 @@ export function SitesScreen() {
   return (
     <div>
       <PageHeader
-        title="Jobs / projects & yards"
+        title="Jobs & yards"
         actions={canCreate && <ButtonLink href={paths.siteNew(type)}>{type === 'JOB' ? '+ New job / project' : '+ New yard'}</ButtonLink>}
       />
 

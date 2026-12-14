@@ -42,7 +42,7 @@ export function AccessAdminScreen() {
     <div className="flex flex-col gap-4">
       <PageHeader title="Access & menu" subtitle="How business units are kept apart, and what the menu looks like for everyone." />
       <ErrorBanner error={loaded.error || saveAccess.error || saveNav.error} />
-      {msg && <Notice>{msg}</Notice>}
+      {msg && <Notice tone="ok">{msg}</Notice>}
 
       <Card title="Business units (companies)">
         <Checkbox
@@ -83,11 +83,12 @@ export function AccessAdminScreen() {
 
       <Card title="What each role may have">
         <p className="mb-2 text-sm text-muted">Untick to take an item out of that role's menu (on top of what their permissions already allow). People with several roles keep an item if any of their roles may have it.</p>
+        <p className="mb-1 text-sm font-semibold text-muted sm:hidden">Scroll sideways to see every role →</p>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-muted">
-                <th className="px-2 py-1">Menu item</th>
+                <th className="sticky left-0 z-10 bg-surface px-2 py-1">Menu item</th>
                 {ROLES.map((r) => (
                   <th key={r} className="px-2 py-1 text-center">
                     {ROLE_LABELS[r]}
@@ -98,12 +99,12 @@ export function AccessAdminScreen() {
             <tbody>
               {catalog.slice(1).map((c) => (
                 <tr key={c.href} className="border-t border-line">
-                  <td className="px-2 py-1 text-ink">
+                  <td className="sticky left-0 z-10 min-w-36 bg-surface px-2 py-1 text-ink">
                     {c.icon} {c.label}
                   </td>
                   {ROLES.map((r) => (
                     <td key={r} className="px-2 py-1 text-center">
-                      <input type="checkbox" className="h-5 w-5" aria-label={`${ROLE_LABELS[r]} may have ${c.label}`} checked={!hidden(r, c.href)} onChange={(e) => toggleHidden(r, c.href, !e.target.checked)} />
+                      <input type="checkbox" className="h-6 w-6 accent-[var(--brand)]" aria-label={`${ROLE_LABELS[r]} may have ${c.label}`} checked={!hidden(r, c.href)} onChange={(e) => toggleHidden(r, c.href, !e.target.checked)} />
                     </td>
                   ))}
                 </tr>
@@ -152,7 +153,7 @@ export function MyMenuScreen() {
     <div className="flex flex-col gap-4">
       <PageHeader back={paths.account()} title="My menu" subtitle="Drag items into the order you like, or hide ones you don't use." />
       <ErrorBanner error={save.error || reset.error} />
-      {msg && <Notice>{msg}</Notice>}
+      {msg && <Notice tone="ok">{msg}</Notice>}
       <NavEditor catalog={catalog} mode="personal" value={layout} onChange={setLayout} />
       <div className="flex flex-wrap gap-2">
         <Button busy={save.busy} onClick={() => void save.run()}>

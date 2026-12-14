@@ -141,7 +141,7 @@ function NeedRow({ n, onChanged }: { n: EquipmentNeedView; onChanged: () => void
           <div className="w-40">
             <SelectField label="Covered by" value={n.coverage} onChange={(e) => void update.run({ coverage: e.target.value as EquipmentCoverage })} options={EQUIPMENT_COVERAGE.map((c) => ({ value: c.key, label: c.label }))} />
           </div>
-          <Button variant="ghost" busy={remove.busy} onClick={() => void remove.run()}>
+          <Button variant="dangerOutline" busy={remove.busy} onClick={() => void remove.run()}>
             Remove
           </Button>
         </div>
