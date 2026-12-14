@@ -248,6 +248,10 @@ export function LoginScreen() {
               <>
                 We sent a 6-digit code to <strong className="break-all text-ink">{email}</strong>. Enter it to start your free trial. It expires in 10 minutes.
               </>
+            ) : sandbox ? (
+              <>
+                If <strong className="break-all text-ink">{email}</strong> has a trial, a 6-digit code is on its way. It expires in 10 minutes. If it doesn’t, we’ll email you how to start one.
+              </>
             ) : (
               <>
                 If <strong className="break-all text-ink">{email}</strong> has access, a 6-digit code is on its way. It expires in 10 minutes.
@@ -347,7 +351,18 @@ export function LoginScreen() {
                 <strong className="text-ok">New code sent</strong> to <span className="break-all">{email}</span>. Older codes no longer work.
               </p>
             ) : (
-              <p className="mt-4 text-sm text-muted">Didn’t get it? Check your spam or junk folder, or send a new code.</p>
+              <p className="mt-4 text-sm text-muted">
+                Didn’t get it? Check your spam or junk folder, or send a new code.
+                {sandbox && !fromSignup && (
+                  <>
+                    {' '}
+                    No trial yet?{' '}
+                    <Link href={paths.tryFree()} className="font-semibold text-brand-ink underline underline-offset-2">
+                      Start one free →
+                    </Link>
+                  </>
+                )}
+              </p>
             ))}
 
           {step === 'code' ? null : sandbox ? (
@@ -356,10 +371,10 @@ export function LoginScreen() {
               className="sl-btn group mt-8 flex items-center justify-between gap-4 rounded-xl border border-line bg-surface-2 p-4 text-ink"
             >
               <span>
-                <span className="block font-semibold">
-                  Try {BRANDING.productName} free{trialDays ? ` for ${trialDays} days` : ''}
+                <span className="block font-semibold">No trial yet? Start one free</span>
+                <span className="block text-sm text-muted">
+                  Try {BRANDING.productName} free{trialDays ? ` for ${trialDays} days` : ''}: your own copy with sample companies, jobs and suppliers. No card needed.
                 </span>
-                <span className="block text-sm text-muted">Your own copy with sample companies, jobs and suppliers. No card needed.</span>
               </span>
               <span aria-hidden="true" className="text-xl text-brand-ink transition-transform group-hover:translate-x-1">
                 →

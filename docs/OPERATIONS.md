@@ -229,7 +229,7 @@ site, and it is safe to break.
 - Guided tour on Home (12 steps). Steps that ask the person to do something tick when they do it;
   "have a look" steps (repository, PM view, order sheet) tick when the page is opened. Each step
   links to a sample record to try it on (`server/src/services/course.ts`).
-- **Free trials:** "Try Bowron free for 7 days" on the sign-in screen opens `/try`. A trial is created
+- **Free trials:** "No trial yet? Start one free" on the sign-in screen opens `/try`. A trial is created
   only after the person enters the code emailed to them; they become admin of their own organization
   filled with made-up companies, a yard, jobs and suppliers. The platform owner can also start a trial
   for someone from the Platform screen. Trial length: `SANDBOX_TRIAL_DAYS` (default 7).
@@ -244,8 +244,15 @@ site, and it is safe to break.
   (`server/src/services/sandbox-sample.ts`).
 - **Expiry and clean-up:** when a trial ends its people can't sign in; once a day the sandbox deletes
   expired trials and everything that belongs to them (`server/src/services/sandbox.ts`).
+- **Sign-in with no trial:** plain "Sign in" with an email that has no trial still answers the same
+  on the page (nobody can find out who has an account), but the sandbox emails that address a short
+  note with the link to start a trial. Someone whose trial has ended gets a note saying so (and that
+  they can start again once it has been removed) instead of a code. The live site sends nothing to
+  an address without access (`sendSignInHelp` in `server/src/services/sandbox.ts`).
 - **Limits:** 5 sign-ups per address per hour, 300 sign-up emails and 50 new trials per day. When the
-  day's trials are used up, people see "Free trials are full for today".
+  day's trials are used up, people see "Free trials are full for today". The sign-in notes above count
+  against the same limits (5 sign-in emails per address per 15 minutes, the sign-up limit per IP, and
+  the 300 a day, of which at most 100 may be notes); past a limit the note is quietly skipped.
 - **No invitations** in the sandbox (they could be abused to email anyone from Bowron's sender); each
   colleague starts their own trial.
 - Deploys the same way as the live site: from `main`, after CI passes (auto deploy and wait for

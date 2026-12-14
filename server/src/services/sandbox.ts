@@ -11,6 +11,9 @@
 //    lists, POs, receipts, BOLs and loads, vendor invoices. Quietly (no emails or
 //    notifications), and a failure there never blocks the sign-up.
 //  - Once trialEndsAt has passed its people can't sign in or use the API (lib/trial.ts).
+//  - Asking for a sign-in code with an email that has no trial (or whose trial has ended)
+//    emails that address a short note on how to start one (sendSignInHelp), within the same
+//    limits as sign-in codes and sign-ups. The live site sends nothing in that case.
 //  - A daily job deletes expired trials and every row that belongs to them.
 //
 // Off (404) unless SANDBOX_MODE=on.
@@ -24,10 +27,11 @@ import { db, type Tx } from '../lib/db';
 import { env, isSandbox } from '../lib/env';
 import { ApiError, conflict, tooMany } from '../lib/errors';
 import { rateLimit } from '../lib/rate-limit';
-import { isSandboxTrial } from '../lib/trial';
+import { SIGNIN_HELP_EMAIL, type CodeRequestOutcome } from '../lib/signin-log';
+import { isSandboxTrial, TRIAL_ENDED_MESSAGE } from '../lib/trial';
 import { sendEmail } from '../integrations/email';
 import { storageFor, type StorageKind } from '../integrations/storage';
-import { requestLoginCode, sendLoginCode, type ClientInfo } from './auth';
+import { deliveryOutcome, MAX_CODES_PER_15_MIN, recentSignInEmails, requestLoginCode, sendLoginCode, type ClientInfo } from './auth';
 import { orgSetupSchema, runOrgSetup, type OrgSetup } from './platform-setup';
 import { setTrialPoNumbering, startSampleData, stopSampleData, trialAuth } from './sandbox-sample';
 
@@ -41,6 +45,8 @@ export const TRIALS_FULL_MESSAGE = 'Free trials are full for today, please try a
 export const SIGNUP_EMAILS_PER_DAY = 300;
 export const SIGNUPS_PER_EMAIL_PER_15_MIN = 5;
 export const TOO_MANY_SIGNUPS_MESSAGE = 'Too many sign-ups right now, please try again later';
+/** Of those, at most this many may be sign-in help notes (no trial yet / trial ended), so sign-ups always have room. */
+export const SIGNIN_HELP_EMAILS_PER_DAY = 100;
 /** Serializes the daily-cap count with trial creation (any number of servers). */
 const TRIAL_CAP_LOCK = 72_416_001;
 
@@ -211,9 +217,8 @@ export async function sandboxSignup(input: SandboxSignupInput, client: ClientInf
   rateLimit(`sandbox-signup:${client.ip ?? 'local'}`, SIGNUPS_PER_IP_PER_HOUR, 60 * 60_000, 'Too many sign-ups from here. Try again in an hour.');
   const email = normalizeEmail(input.email);
   rateLimit(`sandbox-signup-email:${email}`, SIGNUPS_PER_EMAIL_PER_15_MIN, 15 * 60_000, TOO_MANY_SIGNUPS_MESSAGE);
-  // Sandbox-wide: sign-up requests (each one emails a code) in the last 24 hours, from the database.
-  const recent = await db.platformSetting.count({ where: { key: { startsWith: 'sandbox-signup:' }, updatedAt: { gt: new Date(Date.now() - 86_400_000) } } });
-  if (recent >= SIGNUP_EMAILS_PER_DAY) throw tooMany(TOO_MANY_SIGNUPS_MESSAGE);
+  // Sandbox-wide: sign-up requests (each one emails a code) and sign-in help notes in the last 24 hours, from the database.
+  if ((await sandboxEmailsToday()).total >= SIGNUP_EMAILS_PER_DAY) throw tooMany(TOO_MANY_SIGNUPS_MESSAGE);
 
   // A request still waiting for its code keeps its details (someone else can't overwrite them); a new code
   // is still sent, and its 30-minute window restarts so the new code can't outlive it.
@@ -231,6 +236,64 @@ export async function sandboxSignup(input: SandboxSignupInput, client: ClientInf
     if ((e as { status?: number }).status === 429) throw tooMany(TOO_MANY_SIGNUPS_MESSAGE);
     throw e;
   }
+}
+
+/**
+ * Emails the sandbox sent in the last 24 hours to people who aren't (yet) in it: sign-up requests
+ * (each one emails a code) and sign-in help notes. From the database, so every server counts the same.
+ */
+export async function sandboxEmailsToday(): Promise<{ total: number; help: number }> {
+  const since = new Date(Date.now() - 86_400_000);
+  const [signups, help] = await Promise.all([
+    db.platformSetting.count({ where: { key: { startsWith: 'sandbox-signup:' }, updatedAt: { gt: since } } }),
+    db.emailOutbox.count({ where: { relatedType: SIGNIN_HELP_EMAIL, createdAt: { gt: since } } }),
+  ]);
+  return { total: signups + help, help };
+}
+
+/**
+ * Sandbox copy only: someone asked for a sign-in code with an email that has no trial
+ * (`no-trial`), or whose trial has ended (`trial-ended`). Instead of nothing, email that address
+ * a short note on what to do. No code is made. It counts against the same limits as codes and
+ * sign-ups (per address, per IP and sandbox-wide per day); past them it is quietly skipped,
+ * because the answer on the page must not change (requestLoginCode always says "ok").
+ * Returns the outcome for the sign-in log.
+ */
+export async function sendSignInHelp(email: string, kind: 'no-trial' | 'trial-ended', client: ClientInfo): Promise<CodeRequestOutcome> {
+  if (!isSandbox()) return kind === 'no-trial' ? 'no-account' : 'trial-ended';
+  if ((await recentSignInEmails(email)) >= MAX_CODES_PER_15_MIN) return 'rate-limited';
+  const today = await sandboxEmailsToday();
+  if (today.total >= SIGNUP_EMAILS_PER_DAY || today.help >= SIGNIN_HELP_EMAILS_PER_DAY) return 'rate-limited';
+  try {
+    rateLimit(`sandbox-signup:${client.ip ?? 'local'}`, SIGNUPS_PER_IP_PER_HOUR, 60 * 60_000);
+  } catch {
+    return 'rate-limited';
+  }
+
+  const days = env().SANDBOX_TRIAL_DAYS;
+  const tryUrl = `${env().APP_URL.replace(/\/$/, '')}/try/`;
+  const ignore = "If you didn't try to sign in, you can ignore this email.";
+  const msg =
+    kind === 'no-trial'
+      ? {
+          subject: 'No Bowron sandbox trial with this email yet',
+          text:
+            `You don't have a Bowron sandbox trial with this email yet, so there's no sign-in code to send.\n\n` +
+            `Start your free ${days}-day trial: ${tryUrl}\n\n` +
+            `If you meant the real Bowron, sign in at bowron.net.\n\n${ignore}`,
+        }
+      : {
+          subject: 'Your Bowron trial has ended',
+          text:
+            `${TRIAL_ENDED_MESSAGE}\n\n` +
+            `That's why there's no sign-in code. The trial is removed within a day of its end date; after that you can start a new free ${days}-day trial with this email: ${tryUrl}\n\n` +
+            `To keep using Bowron for real, sign in or get in touch at bowron.net.\n\n${ignore}`,
+        };
+  const sent = await sendEmail(
+    { fromName: env().EMAIL_FROM_NAME, to: [email], subject: msg.subject, text: msg.text },
+    { organizationId: null, relatedType: SIGNIN_HELP_EMAIL, templateKey: kind === 'no-trial' ? 'NO_TRIAL' : 'TRIAL_ENDED' },
+  );
+  return deliveryOutcome(sent, kind === 'no-trial' ? 'no-account-help-sent' : 'trial-ended');
 }
 
 /** Sign-up trials made in the last 24 hours (from the database, so every server counts the same). */

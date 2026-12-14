@@ -1,18 +1,20 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import type { AuthResult, RequestCodeResult } from '@supplyline/core/models';
-import { initialsFromName, normalizeEmail } from '@supplyline/core/domain';
+import type { AuthResult, RequestCodeResult, SignInEmailItem, SignInEmailsView } from '@supplyline/core/models';
+import { initialsFromName, maskEmail, normalizeEmail } from '@supplyline/core/domain';
 import { db } from '../lib/db';
 import { audit } from '../lib/audit';
-import { SESSION_DAYS, type AuthContext } from '../lib/auth';
+import { requirePermission, SESSION_DAYS, type AuthContext } from '../lib/auth';
 import { hashSecret, randomToken, safeEqual, sixDigitCode } from '../lib/crypto';
 import { devShowLoginCode, env, isSandbox } from '../lib/env';
 import { badRequest, conflict, tooMany, unauthorized } from '../lib/errors';
+import { LOGIN_CODE_EMAIL, logCodeCheck, logCodeRequest, SIGNIN_HELP_EMAIL, signInCounts, type CodeRequestOutcome } from '../lib/signin-log';
 import { sandboxTrialEnded, TRIAL_ENDED_MESSAGE } from '../lib/trial';
 import { sendEmail } from '../integrations/email';
 import { buildMe } from './me';
 
 const CODE_TTL_MINUTES = 10;
-const MAX_CODES_PER_15_MIN = 5;
+/** Sign-in emails per address per 15 minutes: codes, and the sandbox's help emails, together. */
+export const MAX_CODES_PER_15_MIN = 5;
 const MAX_ATTEMPTS = 5;
 
 export interface ClientInfo {
@@ -31,17 +33,53 @@ async function findActiveInvite(email: string) {
   });
 }
 
-/** Sends a 6-digit code. Always answers "ok" so it can't be used to discover who has access. */
+/**
+ * Sends a 6-digit code. Always answers "ok" so it can't be used to discover who has access.
+ * The live site sends nothing to an address without access. The sandbox copy emails that
+ * address a short note instead (how to start a trial, or that theirs has ended), within the
+ * same limits as codes; the answer on the page is the same either way.
+ */
 export async function requestLoginCode(rawEmail: string, client: ClientInfo): Promise<RequestCodeResult> {
   const email = normalizeEmail(rawEmail);
-  const user = await db.user.findUnique({ where: { email } });
+  const user = await db.user.findUnique({ where: { email }, include: { organization: { select: { settings: true, trialEndsAt: true } } } });
   const allowed = (user && user.active && !user.deletedAt) || (!user && (await findActiveInvite(email)));
   if (!allowed) {
-    // Sandbox copy only: "Send a new code" right after "Try Bowron free" (no account yet, a sign-up waiting).
-    if (isSandbox() && !user && (await (await import('./sandbox')).refreshPendingSignup(email))) return sendLoginCode(email, null, client);
+    if (isSandbox() && !user) {
+      const sandbox = await import('./sandbox');
+      // "Send a new code" right after "Try Bowron free" (no account yet, a sign-up waiting).
+      if (await sandbox.refreshPendingSignup(email)) return sendLoginCode(email, null, client);
+      logCodeRequest(email, await sandbox.sendSignInHelp(email, 'no-trial', client));
+      return { ok: true };
+    }
+    logCodeRequest(email, user ? 'access-removed' : 'no-account');
+    return { ok: true };
+  }
+  // Sandbox copy only: a code is no use once the trial has ended, so say that instead.
+  if (isSandbox() && user && sandboxTrialEnded(user.organization)) {
+    logCodeRequest(email, await (await import('./sandbox')).sendSignInHelp(email, 'trial-ended', client));
     return { ok: true };
   }
   return sendLoginCode(email, user?.organizationId ?? null, client);
+}
+
+/** Sign-in emails to this (normalized) address in the last 15 minutes: codes, and the sandbox's help emails. */
+export async function recentSignInEmails(email: string): Promise<number> {
+  const since = new Date(Date.now() - 15 * 60_000);
+  const [codes, help] = await Promise.all([
+    db.loginCode.count({ where: { email, createdAt: { gt: since } } }),
+    db.emailOutbox.count({ where: { relatedType: SIGNIN_HELP_EMAIL, to: { has: email }, createdAt: { gt: since } } }),
+  ]);
+  return codes + help;
+}
+
+/** What became of a sign-in email, for the log: `delivered` when it went, else why not. */
+export async function deliveryOutcome(sent: { ok: boolean; outboxId: string; held?: boolean }, delivered: CodeRequestOutcome): Promise<CodeRequestOutcome> {
+  if (sent.held) return 'held';
+  const row = await db.emailOutbox.findUnique({ where: { id: sent.outboxId }, select: { status: true } });
+  if (row?.status === 'SENT') return delivered;
+  if (row?.status === 'DISCARDED') return 'not-sent';
+  if (row?.status === 'FAILED' || !sent.ok) return 'email-failed';
+  return 'held';
 }
 
 /**
@@ -49,8 +87,10 @@ export async function requestLoginCode(rawEmail: string, client: ClientInfo): Pr
  * The caller decides who may get one: requestLoginCode, and the sandbox's "Try Bowron free".
  */
 export async function sendLoginCode(email: string, organizationId: string | null, client: ClientInfo): Promise<RequestCodeResult> {
-  const recent = await db.loginCode.count({ where: { email, createdAt: { gt: new Date(Date.now() - 15 * 60_000) } } });
-  if (recent >= MAX_CODES_PER_15_MIN) throw tooMany('Too many codes requested. Wait a few minutes and try again.');
+  if ((await recentSignInEmails(email)) >= MAX_CODES_PER_15_MIN) {
+    logCodeRequest(email, 'rate-limited');
+    throw tooMany('Too many codes requested. Wait a few minutes and try again.');
+  }
 
   const code = sixDigitCode();
   await db.loginCode.create({
@@ -62,7 +102,7 @@ export async function sendLoginCode(email: string, organizationId: string | null
     },
   });
 
-  await sendEmail(
+  const sent = await sendEmail(
     {
       fromName: env().EMAIL_FROM_NAME,
       to: [email],
@@ -71,10 +111,45 @@ export async function sendLoginCode(email: string, organizationId: string | null
         `Your Bowron sign-in code is ${code}\n\n` +
         `It expires in ${CODE_TTL_MINUTES} minutes. If you didn't try to sign in, you can ignore this email.`,
     },
-    { organizationId, relatedType: 'login' },
+    { organizationId, relatedType: LOGIN_CODE_EMAIL },
   );
+  logCodeRequest(email, await deliveryOutcome(sent, 'sent'));
 
   return devShowLoginCode() ? { ok: true, devCode: code } : { ok: true };
+}
+
+/** Masks every email address in a provider's error, and anything that looks like a sign-in code. */
+function safeError(error: string | null): string | null {
+  if (!error) return null;
+  return error.replace(/[^\s<>"'(),;:]+@[^\s<>"'(),;:]+/g, (m) => maskEmail(m)).replace(/\b\d{6}\b/g, '******').slice(0, 500);
+}
+
+const EMAIL_STATUS: Record<string, SignInEmailItem['status']> = { SENT: 'sent', FAILED: 'failed', REVIEW: 'held', QUEUED: 'held', DISCARDED: 'not sent' };
+
+/**
+ * Platform owner: the latest 100 sign-in emails across all organizations (codes, and the sandbox's
+ * help notes), to tell whether a code went out. Addresses are masked; subjects and bodies (which
+ * hold the code) are never read here. Plus this server's sign-in outcome counts for the last 24 hours.
+ */
+export async function listSignInEmails(auth: AuthContext): Promise<SignInEmailsView> {
+  requirePermission(auth, 'platform:manage');
+  const rows = await db.emailOutbox.findMany({
+    where: { relatedType: { in: [LOGIN_CODE_EMAIL, SIGNIN_HELP_EMAIL] } },
+    orderBy: { createdAt: 'desc' },
+    take: 100,
+    select: { id: true, createdAt: true, to: true, status: true, error: true, relatedType: true, templateKey: true },
+  });
+  return {
+    emails: rows.map((r) => ({
+      id: r.id,
+      createdAt: r.createdAt.toISOString(),
+      to: r.to.map(maskEmail).join(', '),
+      kind: r.relatedType === LOGIN_CODE_EMAIL ? 'code' : r.templateKey === 'TRIAL_ENDED' ? 'trial-ended' : 'no-trial',
+      status: EMAIL_STATUS[r.status] ?? 'held',
+      error: r.status === 'FAILED' || r.status === 'DISCARDED' ? safeError(r.error) : null,
+    })),
+    counts: signInCounts(),
+  };
 }
 
 export async function verifyLoginCode(rawEmail: string, code: string, client: ClientInfo): Promise<AuthResult> {
@@ -83,16 +158,24 @@ export async function verifyLoginCode(rawEmail: string, code: string, client: Cl
     where: { email, consumedAt: null, expiresAt: { gt: new Date() } },
     orderBy: { createdAt: 'desc' },
   });
-  if (!record) throw badRequest('That code has expired. Request a new one.');
-  if (record.attempts >= MAX_ATTEMPTS) throw tooMany('Too many wrong tries. Request a new code.');
+  if (!record) {
+    logCodeCheck(email, 'expired');
+    throw badRequest('That code has expired. Request a new one.');
+  }
+  if (record.attempts >= MAX_ATTEMPTS) {
+    logCodeCheck(email, 'too-many-tries');
+    throw tooMany('Too many wrong tries. Request a new code.');
+  }
 
   if (!safeEqual(record.codeHash, hashSecret(`${email}:${code}`))) {
     await db.loginCode.update({ where: { id: record.id }, data: { attempts: { increment: 1 } } });
+    logCodeCheck(email, record.attempts + 1 >= MAX_ATTEMPTS ? 'locked' : 'wrong-code');
     const who = await db.user.findUnique({ where: { email }, select: { id: true, organizationId: true } });
     if (who && record.attempts + 1 >= MAX_ATTEMPTS) await audit(db, null, 'auth.code_locked', 'User', who.id, null, { ip: client.ip }, who.organizationId);
     throw badRequest("That code isn't right. Check the email and try again.");
   }
   await db.loginCode.update({ where: { id: record.id }, data: { consumedAt: new Date() } });
+  logCodeCheck(email, 'ok');
 
   // Sandbox copy only: someone who signed up for a free trial gets it now that they've shown the email is theirs.
   if (isSandbox()) await (await import('./sandbox')).completeSandboxSignup(email);

@@ -207,6 +207,7 @@ import type {
   SandboxSignupInput,
   TrialCreateInput,
   OrgListItem,
+  SignInEmailsView,
   OrgUpdateInput,
   ProfileUpdateInput,
   PublicBranding,
@@ -902,6 +903,8 @@ export function createApi(opts: ApiClientOptions) {
       /** Sandbox copy only: start a free trial for someone */
       createTrial: (input: TrialCreateInput) => post<{ id: string }>('/platform/trials', input),
       errors: (all = false) => get<ErrorEventView[]>('/errors', all ? { all: '1' } : {}),
+      /** The latest sign-in emails across all organizations (masked addresses, never codes) */
+      signInEmails: () => get<SignInEmailsView>('/platform/sign-in-emails'),
       desktopRelease: () => get<{ version: string; notes: string; pubDate: string } | null>('/platform/desktop-release'),
       publishDesktopRelease: (installer: Blob, fileName: string, f: { version: string; notes: string; signature: string }) => {
         const form = new FormData();

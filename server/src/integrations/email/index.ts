@@ -2,6 +2,7 @@ import nodemailer, { type Transporter } from 'nodemailer';
 import { db } from '../../lib/db';
 import { env, isSandbox } from '../../lib/env';
 import { isSampleData, SAMPLE_EMAIL_NOTE } from '../../lib/quiet';
+import { LOGIN_CODE_EMAIL, SIGNIN_HELP_EMAIL } from '../../lib/signin-log';
 
 export interface EmailAttachment {
   fileName: string;
@@ -189,9 +190,11 @@ export async function sendEmail(
  * The sandbox copy of Bowron may only email people who use the sandbox: its users (there are
  * no invitations in the sandbox; colleagues start their own trial). Anything else (a vendor,
  * a customer, a site contact) goes to the organization's admins instead, with a note saying
- * who it would have gone to in the live system. The one exception: a sign-in code may go to
+ * who it would have gone to in the live system. The exceptions: a sign-in code may go to
  * someone who has just asked for a free trial ("Try Bowron free"), so they can prove the
- * email is theirs. Returns null when nobody in the sandbox can receive it.
+ * email is theirs; and the sign-in help note (no trial yet, or the trial has ended) goes to
+ * the address that asked for a code (sendSignInHelp applies the limits). Returns null when
+ * nobody in the sandbox can receive it.
  */
 export async function sandboxReroute(organizationId: string | null, msg: OutgoingEmail, opts: { relatedType?: string | null } = {}): Promise<OutgoingEmail | null> {
   const norm = (e: string) => e.trim().toLowerCase();
@@ -199,10 +202,11 @@ export async function sandboxReroute(organizationId: string | null, msg: Outgoin
   const scope = organizationId ? { organizationId } : {};
   const users = await db.user.findMany({ where: { ...scope, email: { in: all }, active: true, deletedAt: null }, select: { email: true } });
   const allowed = new Set(users.map((u) => norm(u.email)));
-  if (!organizationId && opts.relatedType === 'login') {
+  if (!organizationId && opts.relatedType === LOGIN_CODE_EMAIL) {
     const { hasPendingSignup } = await import('../../services/sandbox');
     for (const e of all) if (!allowed.has(e) && (await hasPendingSignup(e))) allowed.add(e);
   }
+  if (!organizationId && opts.relatedType === SIGNIN_HELP_EMAIL) for (const e of all) allowed.add(e);
   const keep = (list: string[]) => [...new Set(list.map(norm).filter((e) => allowed.has(e)))];
   const blocked = all.filter((e) => !allowed.has(e));
   let to = keep(msg.to);

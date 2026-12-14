@@ -58,3 +58,31 @@ export type SandboxSignupInput = z.infer<typeof sandboxSignupInput>;
 /** The platform owner starts a trial for someone. */
 export const trialCreateInput = sandboxSignupInput;
 export type TrialCreateInput = SandboxSignupInput;
+
+// ── Sign-in emails (platform owner) ──
+
+/** One sign-in email from EmailOutbox. Addresses are masked; codes, subjects and bodies are never included. */
+export interface SignInEmailItem {
+  id: string;
+  createdAt: string;
+  /** Masked, e.g. "c***@gmail.com" */
+  to: string;
+  /** code: a sign-in code; no-trial / trial-ended: the sandbox's help emails (no code in them) */
+  kind: 'code' | 'no-trial' | 'trial-ended';
+  status: 'sent' | 'failed' | 'held' | 'not sent';
+  /** Why it failed (the provider's error) or why it was not sent; addresses in it are masked too */
+  error: string | null;
+}
+
+export interface SignInEmailsView {
+  /** The latest 100, newest first */
+  emails: SignInEmailItem[];
+  /** Outcomes of sign-in code requests and code checks, kept in this server process's memory. */
+  counts: {
+    /** When this server process started (counts restart with it) */
+    since: string;
+    hours: number;
+    requests: Record<string, number>;
+    checks: Record<string, number>;
+  };
+}
