@@ -172,6 +172,8 @@ export const costCodeInput = z.object({
   code: z.string().trim().min(1, 'Code is required').max(40),
   description: z.string().trim().max(200).nullable().optional(),
   siteId: idSchema.nullable().optional(),
+  /** Groups codes in the order & invoice repository */
+  category: z.string().trim().max(80).nullable().optional(),
 });
 export type CostCodeInput = z.infer<typeof costCodeInput>;
 
@@ -180,6 +182,7 @@ export interface CostCodeItem {
   code: string;
   description: string | null;
   siteId: string | null;
+  category?: string | null;
 }
 
 /** Pushed to every open app when data changes, so screens refresh instantly. */

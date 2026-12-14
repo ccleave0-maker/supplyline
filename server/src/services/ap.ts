@@ -258,9 +258,9 @@ async function rejectionRecipientFor(inv: Inv, apContact?: ApContact | null): Pr
   const poIsTheirs = !!po && !!inv.vendorId && po.vendorId === inv.vendorId;
   // The PO's supplier contact on its own first (no vendor fallback), then the vendor's contact.
   const supplier = poIsTheirs && po.supplierContactId ? await supplierContactFor({ supplierContactId: po.supplierContactId, vendor: { name: vendor.name, contact: null } }) : null;
-  if (supplier) return { ...supplier, source: 'PO_SUPPLIER', review: unconfirmed };
+  if (supplier) return { name: supplier.name ?? vendor.name, email: supplier.email, source: 'PO_SUPPLIER', review: unconfirmed };
   const own = await supplierContactFor({ vendor });
-  return own ? { ...own, source: 'VENDOR_CONTACT', review: unconfirmed } : null;
+  return own ? { name: own.name ?? vendor.name, email: own.email, source: 'VENDOR_CONTACT', review: unconfirmed } : null;
 }
 
 /** What happened to the rejection letter, for the invoice page: the latest attempt (a held or failed resend beats an earlier send). */

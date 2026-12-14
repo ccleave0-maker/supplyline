@@ -632,9 +632,17 @@ export async function getBol(auth: AuthContext, id: string): Promise<BolDetail> 
   return toDetail(auth, await loadBol(auth, id));
 }
 
+const bolPdfFile = async (b: BolFull) => ({ bytes: await buildBolPdf(b), fileName: `${bolLabel(b).replace(/[#\s]+/g, '-')}.pdf` });
+
 export async function getBolPdf(auth: AuthContext, id: string) {
-  const b = await loadBol(auth, id);
-  return { bytes: await buildBolPdf(b), fileName: `${bolLabel(b).replace(/[#\s]+/g, '-')}.pdf` };
+  return bolPdfFile(await loadBol(auth, id));
+}
+
+/** A BOL's PDF when the caller has already checked access some other way (the repository: a BOL that moved a PO the person may see). */
+export async function bolPdfFor(id: string) {
+  const b = await db.billOfLading.findUnique({ where: { id }, include: bolInclude });
+  if (!b) throw notFound('BOL');
+  return bolPdfFile(b);
 }
 
 export async function listBols(auth: AuthContext, filter: { status?: string; siteId?: string; companyId?: string }): Promise<BolSummary[]> {

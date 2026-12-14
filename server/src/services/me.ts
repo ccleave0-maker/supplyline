@@ -70,6 +70,7 @@ export async function buildMe(userId: string, sessionId?: string): Promise<Me> {
     nav: { settings: navOf(user.organization.settings), mine: (user.navLayout as NavLayout | null) ?? null },
     isolateUnits: accessOf(user.organization.settings).isolateUnits,
     mfa: mfaStatusOf(user, sessionId ? await db.session.findUnique({ where: { id: sessionId }, select: { mfaVerifiedAt: true } }) : null, user.organization.settings),
+    managesJobs: (await db.site.count({ where: { organizationId: user.organizationId, type: 'JOB', projectManagerId: user.id } })) > 0,
   };
 }
 

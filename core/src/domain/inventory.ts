@@ -59,6 +59,9 @@ export function extendedCost(qty: number, unitCost: number | null | undefined): 
 const cad = new Intl.NumberFormat('en-CA', { style: 'currency', currency: 'CAD' });
 export const formatCad = (n: number | null | undefined) => (n == null ? '' : cad.format(n));
 
+/** A date-only value ("2026-10-20") as people read it: "Oct 20, 2026" ("—" when there's none). */
+export const formatDay = (d: string | null | undefined) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' }) : '—');
+
 export function formatQty(n: number | string | null | undefined): string {
   if (n == null || n === '') return '';
   return round3(Number(n)).toLocaleString('en-CA', { maximumFractionDigits: 3 });
