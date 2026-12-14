@@ -34,18 +34,46 @@ export const orderLineInput = z.object({
 });
 export type OrderLineInput = z.infer<typeof orderLineInput>;
 
+/** The typed fields of a draft row (what people change). */
+export const DRAFT_ROW_FIELDS = ['description', 'quantity', 'uom', 'costCode', 'orderedByInitials', 'requiredOnSite'] as const;
+export type DraftRowField = (typeof DRAFT_ROW_FIELDS)[number];
+
+const rowId = z.string().trim().min(1).max(64);
+
 /** A grid row exactly as typed. Drafts may be incomplete; Submit checks them. */
 export const draftRowSchema = z.object({
+  /** Stable id, made by the app when the row is created (so several people can edit one list). */
+  id: rowId,
   description: z.string().max(500).default(''),
   quantity: z.string().max(30).default(''),
   uom: z.string().max(20).default(''),
   costCode: z.string().max(40).default(''),
   orderedByInitials: z.string().max(4).default(''),
   requiredOnSite: z.string().max(10).default(''),
+  /** Set by the server: who last changed the row, and when */
+  lastEditedBy: z.string().max(120).optional(),
+  editedById: z.string().max(64).optional(),
+  editedAt: z.string().max(40).optional(),
+  /** Set by the server: the list version in which the row last changed */
+  rev: z.number().int().min(0).optional(),
 });
 export type DraftRow = z.infer<typeof draftRowSchema>;
+/** Just the typed fields of a row. */
+export type DraftRowContent = Pick<DraftRow, DraftRowField>;
+
+/** Rows as older apps send them and as drafts were stored before rows had ids. */
+export const looseDraftRowSchema = draftRowSchema.extend({ id: rowId.optional() });
+export type LooseDraftRow = z.infer<typeof looseDraftRowSchema>;
+
+/** A new id for a draft row. Random, so two devices never make the same one. */
+export function newDraftRowId(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (c?.randomUUID) return `r_${c.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+  return `r_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+}
 
 export const emptyDraftRow = (initials = ''): DraftRow => ({
+  id: newDraftRowId(),
   description: '',
   quantity: '',
   uom: '',
@@ -54,13 +82,113 @@ export const emptyDraftRow = (initials = ''): DraftRow => ({
   requiredOnSite: '',
 });
 
-export const isBlankRow = (r: DraftRow) => !r.description.trim() && !r.quantity.trim() && !r.uom.trim() && !r.costCode.trim();
+export const isBlankRow = (r: Pick<DraftRow, 'description' | 'quantity' | 'uom' | 'costCode'>) => !r.description.trim() && !r.quantity.trim() && !r.uom.trim() && !r.costCode.trim();
 
-export const saveDraftInput = z.object({
-  notes: z.string().trim().max(2000).nullable().optional(),
-  rows: z.array(draftRowSchema).max(500, 'An order list can have up to 500 lines'),
+const savedNotes = z.string().trim().max(2000).nullable().optional();
+
+/**
+ * Saving a draft (current apps): only what changed since the version the app last had.
+ * The server merges it with other people's changes; a row both people changed is a conflict.
+ */
+export const draftChangesInput = z.object({
+  /** The list version the app last had from the server */
+  baseVersion: z.number().int().min(0),
+  /** New and changed rows. baseRev: the row's rev the change was made on (none for a new row). */
+  upsert: z
+    .array(
+      draftRowSchema
+        .pick({ id: true, description: true, quantity: true, uom: true, costCode: true, orderedByInitials: true, requiredOnSite: true })
+        .extend({ baseRev: z.number().int().min(0).nullable().optional() }),
+    )
+    .max(500, 'An order list can have up to 500 lines')
+    .default([]),
+  /** Removed rows, by id (optionally with the rev the app last saw) */
+  delete: z
+    .array(z.union([rowId, z.object({ id: rowId, baseRev: z.number().int().min(0).nullable().optional() })]))
+    .max(1000)
+    .default([]),
+  /** The app's order of rows (ids). Rows it doesn't know about keep their place. */
+  order: z.array(rowId).max(1000).optional(),
+  notes: savedNotes,
+  /** The notes as the app last had them from the server (to spot two people changing them) */
+  notesBase: z.string().max(4000).nullable().optional(),
 });
-export type SaveDraftInput = z.infer<typeof saveDraftInput>;
+export type DraftChangesInput = z.input<typeof draftChangesInput>;
+export type DraftChanges = z.infer<typeof draftChangesInput>;
+
+/** Saving a draft the old way (older installed apps): the whole list as that person sees it. */
+export const legacySaveDraftInput = z.object({
+  notes: savedNotes,
+  rows: z.array(looseDraftRowSchema).max(500, 'An order list can have up to 500 lines'),
+});
+export type LegacySaveDraftInput = z.input<typeof legacySaveDraftInput>;
+
+/** Either shape: current apps send changes, older apps send the whole list. */
+export const saveDraftInput = z.union([draftChangesInput, legacySaveDraftInput]);
+export type SaveDraftInput = DraftChangesInput | LegacySaveDraftInput;
+export const isLegacySave = (input: SaveDraftInput | DraftChanges | z.infer<typeof legacySaveDraftInput>): input is z.infer<typeof legacySaveDraftInput> =>
+  'rows' in input && !('baseVersion' in input);
+
+/** Pick the right schema for a save body (clearer messages than a union). */
+export function parseSaveDraft(body: unknown): DraftChanges | z.infer<typeof legacySaveDraftInput> {
+  const b = body as Record<string, unknown> | null;
+  return b && typeof b === 'object' && 'baseVersion' in b ? draftChangesInput.parse(b) : legacySaveDraftInput.parse(b);
+}
+
+/** A line two people changed at the same time. Nothing is overwritten; the person picks. */
+export interface DraftConflict {
+  id: string;
+  /**
+   * bothChanged: you and someone else changed the line;
+   * theyRemoved: you changed a line someone else removed;
+   * youRemoved: you removed a line someone else changed.
+   */
+  kind: 'bothChanged' | 'theyRemoved' | 'youRemoved';
+  /** Your version (null when you removed it) */
+  mine: DraftRow | null;
+  /** The saved version (null when they removed it) */
+  theirs: DraftRow | null;
+  /** Who made the other change */
+  by: string | null;
+}
+
+export interface DraftNotesConflict {
+  mine: string | null;
+  theirs: string | null;
+  by: string | null;
+}
+
+export interface SaveDraftResult {
+  ok: true;
+  savedAt: string;
+  /** The list version after this save */
+  version: number;
+  /** The whole merged list as saved */
+  rows: DraftRow[];
+  notes: string | null;
+  notesBy: string | null;
+  conflicts: DraftConflict[];
+  notesConflict: DraftNotesConflict | null;
+}
+
+/** Who else has a draft open right now. */
+export interface DraftPresence {
+  version: number;
+  status: OrderStatus;
+  editing: { name: string; you: boolean }[];
+}
+
+export const draftPresenceInput = z.object({
+  /** One per open editor (a random id), so one person on two devices shows up */
+  clientId: z.string().trim().min(8).max(64),
+  leaving: z.boolean().optional(),
+});
+export type DraftPresenceInput = z.infer<typeof draftPresenceInput>;
+
+export const submitOrderInput = z.object({
+  /** The list version the person is looking at; if someone saved since, they see the final list first */
+  version: z.number().int().min(0).nullable().optional(),
+});
 
 /** Problems found when submitting, keyed by row number (1-based) and field. */
 export type RowErrors = Record<number, Partial<Record<keyof DraftRow, string>>>;
@@ -126,6 +254,10 @@ export interface OrderDetail extends OrderSummary {
   lines: OrderLineView[];
   /** Draft grid rows (only while DRAFT) */
   draftRows: DraftRow[];
+  /** Draft: bumped on every saved change */
+  draftVersion: number;
+  /** Draft: who last changed the notes */
+  notesBy: string | null;
   canEdit: boolean;
   canSubmit: boolean;
   canCancelLines: boolean;

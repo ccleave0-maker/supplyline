@@ -14,7 +14,6 @@ import {
   LOAD_PRIORITIES,
   assistantSettingsInput,
   emptyDraftRow,
-  isBlankRow,
   nicknameInput,
   type AssistantAction,
   type AssistantAskInput,
@@ -41,7 +40,7 @@ import { listEquipment } from "./equipment";
 import { listLocations } from "./locations";
 import { saveEquipmentNeed } from "./planning";
 import { createPo, issuePo, suggestPoNumber } from "./purchasing";
-import { createDraft, parseDraftRows, saveDraft } from "./orders";
+import { createDraft, saveDraft } from "./orders";
 import { jobMaterials } from "./planning";
 import { search } from "./polish";
 import { listPos } from "./purchasing";
@@ -495,12 +494,11 @@ async function doAction(
     const draft = (await db.orderForm.findFirst({
       where: { siteId: p.siteId, status: "DRAFT", createdById: auth.userId },
       orderBy: { updatedAt: "desc" },
+      select: { id: true, draftVersion: true },
     })) ?? {
       id: (await createDraft(auth, p.siteId)).id,
-      draftRows: [],
-      notes: null,
+      draftVersion: 0,
     };
-    const rows = parseDraftRows(draft.draftRows).filter((r) => !isBlankRow(r));
     const initials =
       (
         await db.user.findUnique({
@@ -508,16 +506,16 @@ async function doAction(
           select: { initials: true },
         })
       )?.initials ?? "";
-    for (const l of p.lines)
-      rows.push({
-        ...emptyDraftRow(initials),
-        description: l.description,
-        quantity: l.quantity,
-        uom: l.uom.toUpperCase(),
-        costCode: l.costCode ?? "",
-        requiredOnSite: l.requiredOnSite ?? "",
-      });
-    await saveDraft(auth, draft.id, { rows, notes: draft.notes ?? null });
+    // Only the new lines are sent: anyone else working on the draft keeps their lines.
+    const rows = p.lines.map((l) => ({
+      ...emptyDraftRow(initials),
+      description: l.description,
+      quantity: l.quantity,
+      uom: l.uom.toUpperCase(),
+      costCode: l.costCode ?? "",
+      requiredOnSite: l.requiredOnSite ?? "",
+    }));
+    await saveDraft(auth, draft.id, { baseVersion: draft.draftVersion, upsert: rows });
     const site = await db.site.findUnique({
       where: { id: p.siteId },
       select: { jobNumber: true, name: true },

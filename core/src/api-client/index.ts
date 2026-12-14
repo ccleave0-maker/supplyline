@@ -201,6 +201,9 @@ import type {
   OrderDetail,
   OrderSummary,
   SaveDraftInput,
+  SaveDraftResult,
+  DraftPresence,
+  DraftPresenceInput,
   SiteInventoryRow,
   SubmitResult,
   OrgCreateInput,
@@ -233,6 +236,8 @@ export class ApiError extends Error {
     public code: string,
     message: string,
     public fields: Record<string, string> = {},
+    /** Anything else the server sent with the error (e.g. row problems on submit) */
+    public details: Record<string, unknown> = {},
   ) {
     super(message);
   }
@@ -298,7 +303,7 @@ export function createApi(opts: ApiClientOptions) {
     if (!res.ok) {
       const err = data?.error ?? {};
       if (res.status === 401 && token) opts.onUnauthorized?.();
-      throw new ApiError(res.status, err.code ?? 'error', err.message ?? `Request failed (${res.status})`, err.details?.fields ?? {});
+      throw new ApiError(res.status, err.code ?? 'error', err.message ?? `Request failed (${res.status})`, err.details?.fields ?? {}, err.details ?? {});
     }
     return data as T;
   }
@@ -825,9 +830,11 @@ export function createApi(opts: ApiClientOptions) {
       list: (f: { siteId?: string; companyId?: string | null; status?: string } = {}) => get<OrderSummary[]>('/orders', f),
       create: (siteId: string) => post<{ id: string }>('/orders', { siteId }),
       get: (id: string) => get<OrderDetail>(`/orders/${enc(id)}`),
-      saveDraft: (id: string, input: SaveDraftInput) => put<{ ok: true; savedAt: string }>(`/orders/${enc(id)}`, input),
+      saveDraft: (id: string, input: SaveDraftInput) => put<SaveDraftResult>(`/orders/${enc(id)}`, input),
+      /** Heartbeat while a draft is open: who else has it open, and its current version */
+      presence: (id: string, input: DraftPresenceInput) => post<DraftPresence>(`/orders/${enc(id)}/presence`, input),
       remove: (id: string) => del<{ ok: true }>(`/orders/${enc(id)}`),
-      submit: (id: string) => post<SubmitResult>(`/orders/${enc(id)}/submit`),
+      submit: (id: string, version?: number) => post<SubmitResult>(`/orders/${enc(id)}/submit`, version == null ? {} : { version }),
       pdf: (id: string) => requestBlob(`/orders/${enc(id)}/pdf`),
       cancelLine: (id: string, lineId: string, reason: string | null) =>
         post<OrderDetail>(`/orders/${enc(id)}/lines/${enc(lineId)}/cancel`, { reason }),

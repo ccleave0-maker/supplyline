@@ -2,7 +2,7 @@
 
 import { ItemList } from './suggest';
 import type { ItemSuggestion } from '../models';
-import { useId, useRef, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { Fragment, useId, useRef, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { formatLineNo } from '../domain/numbering';
 import { emptyDraftRow, isBlankRow, UOM_SUGGESTIONS, type DraftRow, type RowErrors } from '../models/order';
 import { cx } from './components';
@@ -54,6 +54,18 @@ interface GridProps {
   /** Items ordered before that match what's being typed */
   items?: ItemSuggestion[];
   onTyping?: (description: string) => void;
+  /** A note shown on a row (e.g. a conflict to settle), by row id */
+  notices?: Record<string, ReactNode>;
+  /** The person editing: rows last changed by someone else say who */
+  myUserId?: string;
+}
+
+/** "Changed by Mike Smith at Dec. 14, 2026, 2:14 p.m." for a row someone else last changed. */
+function changedBy(row: DraftRow, myUserId: string | undefined): string | null {
+  if (!row.lastEditedBy || !myUserId || row.editedById === myUserId) return null;
+  const at = row.editedAt ? new Date(row.editedAt) : null;
+  const when = at && !Number.isNaN(at.getTime()) ? ` at ${at.toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' })}` : '';
+  return `Changed by ${row.lastEditedBy}${when}`;
 }
 
 export function DraftGrid(props: GridProps) {
@@ -177,51 +189,69 @@ function GridTable(props: GridProps) {
           {rows.map((row, r) => {
             const last = r === rows.length - 1;
             const rowErr = errors[r + 1] ?? {};
+            const notice = props.notices?.[row.id];
+            const by = changedBy(row, props.myUserId);
+            // Keyed by the row's id, so rows other people add never move the cursor.
             return (
-              <tr key={r} className="border-t border-line">
-                <th scope="row" className="px-2 text-left font-mono text-sm text-muted">
-                  {last ? '+' : formatLineNo(r + 1)}
-                </th>
-                {COLS.map((col, c) => {
-                  const err = rowErr[col];
-                  return (
-                    <td key={col} className="p-0.5">
-                      <input
-                        data-cell={`${r}-${c}`}
-                        aria-label={`${last ? 'New line' : formatLineNo(r + 1)} ${COL_LABELS[col]}`}
-                        aria-invalid={!!err}
-                        title={err}
-                        value={row[col]}
-                        onChange={(e) => setCell(r, col, e.target.value)}
-                        onKeyDown={(e) => onKeyDown(e, r, c)}
-                        onPaste={(e) => onPaste(e, r, c)}
-                        type={col === 'requiredOnSite' ? 'date' : 'text'}
-                        inputMode={col === 'quantity' ? 'decimal' : undefined}
-                        list={col === 'uom' ? `${uid}-uom` : col === 'costCode' && costCodes.length ? `${uid}-codes` : col === 'description' ? `${uid}-items` : undefined}
-                        maxLength={col === 'orderedByInitials' ? 4 : undefined}
-                        placeholder={last && col === 'description' ? 'Type or paste from Excel…' : undefined}
-                        className={cx(
-                          'min-h-11 w-full rounded-md border bg-transparent px-2 text-ink focus:bg-surface',
-                          err ? 'border-danger bg-danger/5' : 'border-transparent hover:border-line',
-                          col === 'quantity' && 'text-right',
-                        )}
-                      />
+              <Fragment key={row.id}>
+                <tr className={cx('border-t border-line', !!notice && 'bg-warn-bg')}>
+                  <th scope="row" className="px-2 text-left font-mono text-sm text-muted" title={by ?? undefined}>
+                    {last ? '+' : formatLineNo(r + 1)}
+                    {by && <span className="sr-only"> ({by})</span>}
+                    {by && (
+                      <span aria-hidden="true" className="ml-1 text-xs text-brand-ink">
+                        •
+                      </span>
+                    )}
+                  </th>
+                  {COLS.map((col, c) => {
+                    const err = rowErr[col];
+                    return (
+                      <td key={col} className="p-0.5">
+                        <input
+                          data-cell={`${r}-${c}`}
+                          aria-label={`${last ? 'New line' : formatLineNo(r + 1)} ${COL_LABELS[col]}`}
+                          aria-invalid={!!err}
+                          title={err}
+                          value={row[col]}
+                          onChange={(e) => setCell(r, col, e.target.value)}
+                          onKeyDown={(e) => onKeyDown(e, r, c)}
+                          onPaste={(e) => onPaste(e, r, c)}
+                          type={col === 'requiredOnSite' ? 'date' : 'text'}
+                          inputMode={col === 'quantity' ? 'decimal' : undefined}
+                          list={col === 'uom' ? `${uid}-uom` : col === 'costCode' && costCodes.length ? `${uid}-codes` : col === 'description' ? `${uid}-items` : undefined}
+                          maxLength={col === 'orderedByInitials' ? 4 : undefined}
+                          placeholder={last && col === 'description' ? 'Type or paste from Excel…' : undefined}
+                          className={cx(
+                            'min-h-11 w-full rounded-md border bg-transparent px-2 text-ink focus:bg-surface',
+                            err ? 'border-danger bg-danger/5' : 'border-transparent hover:border-line',
+                            col === 'quantity' && 'text-right',
+                          )}
+                        />
+                      </td>
+                    );
+                  })}
+                  <td className="text-center">
+                    {!last && (
+                      <button
+                        type="button"
+                        onClick={() => removeRow(r)}
+                        aria-label={`Delete ${formatLineNo(r + 1)}`}
+                        className="h-11 w-11 rounded-md text-muted hover:bg-surface-2 hover:text-danger"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </td>
+                </tr>
+                {!!notice && (
+                  <tr className="bg-warn-bg">
+                    <td colSpan={COLS.length + 2} className="px-2 pb-2">
+                      {notice}
                     </td>
-                  );
-                })}
-                <td className="text-center">
-                  {!last && (
-                    <button
-                      type="button"
-                      onClick={() => removeRow(r)}
-                      aria-label={`Delete ${formatLineNo(r + 1)}`}
-                      className="h-11 w-11 rounded-md text-muted hover:bg-surface-2 hover:text-danger"
-                    >
-                      ✕
-                    </button>
-                  )}
-                </td>
-              </tr>
+                  </tr>
+                )}
+              </Fragment>
             );
           })}
         </tbody>
@@ -261,9 +291,11 @@ function GridCards(props: GridProps) {
           </label>
         );
         return (
-          <fieldset key={r} className={cx('rounded-xl border bg-surface p-3', last ? 'border-dashed border-line' : 'border-line')}>
+          <fieldset key={row.id} className={cx('rounded-xl border bg-surface p-3', last ? 'border-dashed border-line' : 'border-line')}>
             <legend className="px-1 font-bold text-ink">{last ? 'New line' : formatLineNo(r + 1)}</legend>
             <div className="flex flex-col gap-3">
+              {props.notices?.[row.id]}
+              {changedBy(row, props.myUserId) && <p className="text-sm text-muted">{changedBy(row, props.myUserId)}</p>}
               {field('description', { placeholder: last ? 'What do you need?' : undefined, list: `${uid}-items` })}
               <div className="grid grid-cols-2 gap-3">
                 {field('quantity', { inputMode: 'decimal' })}

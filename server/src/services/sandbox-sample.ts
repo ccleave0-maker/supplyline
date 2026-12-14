@@ -33,7 +33,7 @@
 // run) and inside each retry's window, so the sample data never ticks a step; acting on a sample
 // record afterwards does, and so does what the person did before a retry.
 
-import type { CourseStepKey, PostPoLoadInput, Role } from '@supplyline/core/models';
+import { newDraftRowId, type CourseStepKey, type PostPoLoadInput, type Role } from '@supplyline/core/models';
 import { formatCad } from '@supplyline/core/domain';
 import { paths } from '@supplyline/core/routes';
 import { accessOf, type AuthContext } from '../lib/auth';
@@ -53,7 +53,7 @@ import { createEquipment } from './equipment';
 import { recordError } from './errors';
 import { saveUpload } from './files';
 import { makePlannedLoads, saveTrailer, setLineSize } from './loads';
-import { createDraft, saveDraft, submitOrder } from './orders';
+import { createDraft, parseDraftRows, saveDraft, submitOrder } from './orders';
 import { pickUpAtVendor, poForBol, postPoToLoadBoard } from './po-bol';
 import { savePoNumbering } from './po-numbers';
 import { assignPo } from './procurement';
@@ -555,10 +555,15 @@ class SampleBuilder {
       return mine ? { id: mine } : createDraft(this.auth, site.id);
     });
     await this.step(`${key}:save`, async () => {
-      if ((await db.orderForm.findUniqueOrThrow({ where: { id }, select: { status: true } })).status !== 'DRAFT') return true;
+      const draft = await db.orderForm.findUniqueOrThrow({ where: { id }, select: { status: true, draftVersion: true, draftRows: true } });
+      if (draft.status !== 'DRAFT') return true;
+      // A rerun of this step finds the lines already there: the list is replaced, not added to twice.
+      const had = parseDraftRows(draft.draftRows);
       await saveDraft(this.auth, id, {
+        baseVersion: draft.draftVersion,
         notes: opts.notes ?? null,
-        rows: rows.map((r) => ({ description: r.d, quantity: String(r.q), uom: r.u, costCode: r.cc, orderedByInitials: this.initials, requiredOnSite: this.d(3) })),
+        delete: had.map((r) => r.id),
+        upsert: rows.map((r) => ({ id: newDraftRowId(), description: r.d, quantity: String(r.q), uom: r.u, costCode: r.cc, orderedByInitials: this.initials, requiredOnSite: this.d(3) })),
       });
       return true;
     });

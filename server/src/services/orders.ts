@@ -1,7 +1,10 @@
+import { createHash } from 'node:crypto';
 import ExcelJS from 'exceljs';
 import QRCode from 'qrcode';
 import { Prisma } from '../generated/prisma/client';
 import {
+  applyDraftChanges,
+  applyLegacySave,
   canCancelLine,
   checkDraftRows,
   counterKeys,
@@ -11,15 +14,23 @@ import {
   siteInventoryView,
   type LineStatus,
   qrPayload,
+  withRowIds,
+  LEGACY_VIEW_TTL_MS,
+  type DraftState,
+  type DraftTombstone,
+  type LegacyView,
 } from '@supplyline/core/domain';
 import {
-  draftRowSchema,
   isBlankRow,
+  isLegacySave,
+  looseDraftRowSchema,
+  parseSaveDraft,
   type DraftRow,
   type OrderDetail,
   type OrderEmailStatus,
   type OrderSummary,
   type SaveDraftInput,
+  type SaveDraftResult,
   type SiteInventoryRow,
   type SubmitResult,
 } from '@supplyline/core/models';
@@ -61,10 +72,38 @@ type OrderWithAll = Prisma.OrderFormGetPayload<{ include: typeof orderInclude }>
 
 const dateOnly = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 
+/** Draft rows as stored. Rows saved before rows had ids get one (see withRowIds). */
 export function parseDraftRows(json: unknown): DraftRow[] {
-  const parsed = draftRowSchema.array().safeParse(json ?? []);
-  return parsed.success ? parsed.data : [];
+  const parsed = looseDraftRowSchema.array().safeParse(json ?? []);
+  return parsed.success ? withRowIds(parsed.data) : [];
 }
+
+/** OrderForm.draftMeta: who last changed the notes, recently removed rows, what older apps last sent. */
+interface DraftMeta {
+  notesBy?: string | null;
+  notesById?: string | null;
+  notesAt?: string | null;
+  removed?: DraftTombstone[];
+  legacy?: Record<string, LegacyView>;
+}
+
+const metaOf = (json: unknown): DraftMeta => (json && typeof json === 'object' && !Array.isArray(json) ? (json as DraftMeta) : {});
+
+function draftStateOf(o: { draftRows: unknown; draftVersion: number; notes: string | null; draftMeta: unknown }): DraftState {
+  const meta = metaOf(o.draftMeta);
+  return {
+    rows: parseDraftRows(o.draftRows),
+    version: o.draftVersion,
+    notes: o.notes,
+    notesBy: meta.notesBy ?? null,
+    notesById: meta.notesById ?? null,
+    notesAt: meta.notesAt ?? null,
+    removed: Array.isArray(meta.removed) ? meta.removed : [],
+  };
+}
+
+/** What older apps last sent is kept per sign-in session; the session id itself is never stored. */
+const sessionKey = (auth: AuthContext) => createHash('sha256').update(`draft-view:${auth.userId}:${auth.sessionId}`).digest('hex').slice(0, 20);
 
 function toSummary(o: {
   id: string;
@@ -136,6 +175,8 @@ async function toDetail(auth: AuthContext, o: OrderWithAll): Promise<OrderDetail
     nextDelivery: upcoming ? { date: upcoming.date!, time: upcoming.time, bolId: upcoming.bolId, bolLabel: upcoming.bolLabel } : null,
     notes: o.notes,
     draftRows: draft ? parseDraftRows(o.draftRows) : [],
+    draftVersion: o.draftVersion,
+    notesBy: draft ? (metaOf(o.draftMeta).notesBy ?? null) : null,
     lines: o.lines.map((l) => {
       const qty = Number(l.quantity);
       const unitCost = lineUnitCost(l);
@@ -231,17 +272,66 @@ export async function createDraft(auth: AuthContext, siteId: string): Promise<{ 
   return { id: o.id };
 }
 
-export async function saveDraft(auth: AuthContext, id: string, input: SaveDraftInput): Promise<{ ok: true; savedAt: string }> {
+/**
+ * Saves a draft. Several people (or one person on two devices) can have the same draft open:
+ * current apps send only what they changed and the server merges it with everyone else's
+ * changes (core/domain/draft-merge.ts); a row two people changed is returned as a conflict and
+ * nothing is overwritten. Older installed apps still send the whole list; that is merged too,
+ * without removing other people's work (see applyLegacySave for the rule).
+ * The merge runs with the draft row locked, so two saves at once are applied one after the other.
+ */
+export async function saveDraft(auth: AuthContext, id: string, raw: SaveDraftInput): Promise<SaveDraftResult> {
   requirePermission(auth, 'order:create');
+  const input = parseSaveDraft(raw);
   const o = await loadOrder(auth, id);
   if (o.status !== 'DRAFT') throw conflict('This list has already been submitted and can no longer be edited.');
-  const updated = await db.orderForm.update({
-    where: { id },
-    data: { draftRows: input.rows, notes: input.notes ?? null },
+  const now = new Date();
+  const who = { userId: auth.userId, name: auth.name };
+  const out = await db.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<{ status: string }[]>`SELECT "status"::text FROM "OrderForm" WHERE "id" = ${id} FOR UPDATE`;
+    if (locked[0]?.status !== 'DRAFT') throw conflict('This list has already been submitted and can no longer be edited.');
+    const row = await tx.orderForm.findUniqueOrThrow({ where: { id }, select: { draftRows: true, draftVersion: true, notes: true, draftMeta: true, updatedAt: true } });
+    const meta = metaOf(row.draftMeta);
+    const state = draftStateOf(row);
+    let legacy = meta.legacy;
+    let result;
+    if (isLegacySave(input)) {
+      const key = sessionKey(auth);
+      const r = applyLegacySave(state, input, meta.legacy?.[key] ?? null, who, now);
+      // Keep what this app sent; forget views no one has used for a week (at most 50).
+      const kept = Object.entries(meta.legacy ?? {}).filter(([k, v]) => k !== key && now.getTime() - Date.parse(v.at) < LEGACY_VIEW_TTL_MS);
+      legacy = Object.fromEntries([...kept.sort((a, b) => b[1].at.localeCompare(a[1].at)).slice(0, 49), [key, r.view]]);
+      result = r;
+    } else {
+      result = applyDraftChanges(state, input, who, now);
+    }
+    const next = result.state;
+    if (next.rows.length > 500) throw badRequest('An order list can have up to 500 lines');
+    let savedAt = row.updatedAt;
+    if (result.changed || legacy !== meta.legacy) {
+      const nextMeta: DraftMeta = { notesBy: next.notesBy, notesById: next.notesById, notesAt: next.notesAt, removed: next.removed, ...(legacy ? { legacy } : {}) };
+      const updated = await tx.orderForm.update({
+        where: { id },
+        data: { draftRows: next.rows as unknown as Prisma.InputJsonValue, notes: next.notes, draftVersion: next.version, draftMeta: nextMeta as unknown as Prisma.InputJsonValue },
+        select: { updatedAt: true },
+      });
+      savedAt = updated.updatedAt;
+    }
+    return { result, savedAt };
   });
   // Drafts autosave often; audit only the fact, not every keystroke.
-  publish(auth.orgId, { type: 'order.changed', orderId: id, siteId: o.siteId, companyId: o.companyId });
-  return { ok: true, savedAt: updated.updatedAt.toISOString() };
+  if (out.result.changed) publish(auth.orgId, { type: 'order.changed', orderId: id, siteId: o.siteId, companyId: o.companyId });
+  const next = out.result.state;
+  return {
+    ok: true,
+    savedAt: out.savedAt.toISOString(),
+    version: next.version,
+    rows: next.rows,
+    notes: next.notes,
+    notesBy: next.notesBy,
+    conflicts: out.result.conflicts,
+    notesConflict: out.result.notesConflict,
+  };
 }
 
 export async function deleteDraft(auth: AuthContext, id: string) {
@@ -394,18 +484,28 @@ async function sendOrderEmails(auth: AuthContext, o: OrderWithAll): Promise<Orde
  * into lines, adds every line to the job's site inventory, then emails
  * procurement and the yard.
  */
-export async function submitOrder(auth: AuthContext, id: string): Promise<SubmitResult> {
+export async function submitOrder(auth: AuthContext, id: string, opts: { version?: number | null } = {}): Promise<SubmitResult> {
   requirePermission(auth, 'order:create');
   const draft = await loadOrder(auth, id);
   if (draft.status !== 'DRAFT') throw conflict('This list has already been submitted.');
   const codes = (await costCodesFor(draft.companyId, draft.siteId)).map((c) => c.code);
-  const check = checkDraftRows(parseDraftRows(draft.draftRows), codes);
+  let check = checkDraftRows(parseDraftRows(draft.draftRows), codes);
   if (!check.ok) throw new ApiError(400, 'invalid_rows', check.message!, { rows: check.errors });
 
   await db.$transaction(async (tx) => {
-    // Lock the draft row so two people pressing Submit at once can't both submit it.
+    // Lock the draft row so two people pressing Submit at once can't both submit it, and so the
+    // list submitted is the saved, merged list at this moment (someone may have saved just now).
     const locked = await tx.$queryRaw<{ status: string }[]>`SELECT "status"::text FROM "OrderForm" WHERE "id" = ${id} FOR UPDATE`;
     if (locked[0]?.status !== 'DRAFT') throw conflict('This list has already been submitted.');
+    const current = await tx.orderForm.findUniqueOrThrow({ where: { id }, select: { draftRows: true, draftVersion: true } });
+    if (opts.version != null && current.draftVersion !== opts.version) {
+      throw new ApiError(409, 'draft_changed', 'Someone else changed this list a moment ago. Check the final list, then submit again.', {
+        version: current.draftVersion,
+        list: parseDraftRows(current.draftRows),
+      });
+    }
+    check = checkDraftRows(parseDraftRows(current.draftRows), codes);
+    if (!check.ok) throw new ApiError(400, 'invalid_rows', check.message!, { rows: check.errors });
     const listNo = await nextCounter(tx, counterKeys.jobList(draft.siteId));
     const companySeq = await nextCounter(tx, counterKeys.companyOrder(draft.companyId));
     const now = new Date();

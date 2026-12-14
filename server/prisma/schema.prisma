@@ -617,6 +617,10 @@ model OrderForm {
   // While DRAFT, rows are kept as typed (may be incomplete). On submit they are
   // checked and become OrderLines; this is then cleared.
   draftRows             Json?
+  /// Shared drafts: bumped on every saved change, so each app can tell what it has already seen.
+  draftVersion          Int         @default(0)
+  /// Shared drafts: who last changed the notes, recently removed lines, and what older apps last sent.
+  draftMeta             Json?
   /// Set when this list was made from lines typed straight onto a PO
   sourcePurchaseOrderId String?     @unique
   createdAt             DateTime    @default(now())

@@ -7,8 +7,21 @@ import { usePlatform } from '@supplyline/platform';
 import { formatCad, formatQty } from '../domain/inventory';
 import { displayPoNumber, formatLineNo, poFileName, poRef } from '../domain/numbering';
 import { checkDraftRows, describeRowErrors } from '../domain/order-validation';
+import { draftChangesSince, firstName, rebaseDraft, type DraftRebase, type DraftSync } from '../domain/draft-merge';
 import { canCancelLine, LINE_STATUS_LABELS, ORDER_STATUS_LABELS, type LineStatus } from '../domain/status';
-import { emptyDraftRow, isBlankRow, type DraftRow, type OrderDetail, type OrderEmailStatus, type OrderLineView, type RowErrors } from '../models';
+import {
+  emptyDraftRow,
+  isBlankRow,
+  newDraftRowId,
+  type DraftConflict,
+  type DraftNotesConflict,
+  type DraftPresence,
+  type DraftRow,
+  type OrderDetail,
+  type OrderEmailStatus,
+  type OrderLineView,
+  type RowErrors,
+} from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
 import { Badge, Button, ButtonLink, Card, ConfirmDialog, ErrorBanner, focusFirstError, FormErrorSummary, Notice, PageHeader, PageLoading, TextArea, TextField, cx } from '../ui/components';
@@ -41,7 +54,7 @@ export function OrderScreen() {
   const [order, setOrder] = useState<OrderDetail | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [lastEmail, setLastEmail] = useState<OrderEmailStatus | null>(null);
-  const editingRef = useRef(false);
+  const [submittedElsewhere, setSubmittedElsewhere] = useState(false);
   useCourseSeen('orderSheet', !!order && order.status !== 'DRAFT'); // guided tour, sandbox only: a submitted order sheet
 
   const load = useCallback(async () => {
@@ -56,9 +69,10 @@ export function OrderScreen() {
     void load();
   }, [load]);
 
-  // Another device changed this list: refresh (but never under someone who is typing in a draft).
+  // Another device changed this list: refresh. An open draft takes others' changes in by itself
+  // (merging them with what is being typed), so it is left alone here.
   useLive((e) => {
-    if (e.orderId === id && !editingRef.current) void load();
+    if (e.orderId === id && order && order.status !== 'DRAFT') void load();
   });
 
   if (loadError) return <ErrorBanner error={loadError} onRetry={load} />;
@@ -66,15 +80,27 @@ export function OrderScreen() {
 
   return order.status === 'DRAFT' ? (
     <DraftEditor
+      key={order.id}
       order={order}
-      editingRef={editingRef}
       onSubmitted={(o, email) => {
         setOrder(o);
         setLastEmail(email);
       }}
+      onSubmittedElsewhere={(o) => {
+        setSubmittedElsewhere(true);
+        setOrder(o);
+      }}
+      onGone={setLoadError}
     />
   ) : (
-    <SubmittedOrder order={order} onChanged={setOrder} lastEmail={lastEmail} />
+    <>
+      {submittedElsewhere && (
+        <Notice>
+          {order.submittedByName ?? 'Someone else'} submitted this list while you had it open. Check the lines below; anything still missing can go on a new list.
+        </Notice>
+      )}
+      <SubmittedOrder order={order} onChanged={setOrder} lastEmail={lastEmail} />
+    </>
   );
 }
 
@@ -97,76 +123,310 @@ function PdfButtons({ order }: { order: OrderDetail }) {
   );
 }
 
+/** Who else has this draft open, by a heartbeat about every 20 s (see server draft-presence). */
+function useDraftPresence(orderId: string, onNewer: (version: number, status: OrderDetail['status']) => void) {
+  const { api } = useAuthed();
+  const [editing, setEditing] = useState<DraftPresence['editing']>([]);
+  const clientId = useMemo(() => newDraftRowId().replace(/^r_/, 'c_'), []);
+  const newer = useRef(onNewer);
+  newer.current = onNewer;
+  useEffect(() => {
+    let stopped = false;
+    const beat = async () => {
+      try {
+        const p = await api.orders.presence(orderId, { clientId });
+        if (stopped) return;
+        setEditing(p.editing);
+        newer.current(p.version, p.status);
+      } catch {
+        // Offline or signed out: the note just stays as it was.
+      }
+    };
+    void beat();
+    const t = setInterval(() => void beat(), 20_000);
+    return () => {
+      stopped = true;
+      clearInterval(t);
+      void api.orders.presence(orderId, { clientId, leaving: true }).catch(() => undefined);
+    };
+  }, [api, orderId, clientId]);
+  return editing;
+}
+
+/** The text of a line, for conflict notes and the final check before submitting. */
+const lineText = (r: DraftRow) =>
+  [[r.quantity, r.uom].filter((x) => x.trim()).join(' '), r.description.trim() || '(no description)', r.costCode && `cost code ${r.costCode}`, r.requiredOnSite && `needed ${r.requiredOnSite}`]
+    .filter(Boolean)
+    .join(' · ');
+
+function ConflictNote({ conflict, onKeepMine, onUseTheirs }: { conflict: DraftConflict; onKeepMine: () => void; onUseTheirs: () => void }) {
+  const who = firstName(conflict.by);
+  const text =
+    conflict.kind === 'bothChanged'
+      ? `${who} changed this line too. ${who}'s version: ${conflict.theirs ? lineText(conflict.theirs) : ''}`
+      : conflict.kind === 'theyRemoved'
+        ? `${conflict.by ? who : 'Someone'} removed this line while you were changing it.`
+        : `${who} changed this line after you removed it: ${conflict.theirs ? lineText(conflict.theirs) : ''}`;
+  const [mine, theirs] =
+    conflict.kind === 'bothChanged' ? ['Keep mine', `Use ${who}'s`] : conflict.kind === 'theyRemoved' ? ['Keep my line', 'Remove it'] : ['Keep it', 'Remove it anyway'];
+  return (
+    <div role="group" aria-label="Two people changed this line" className="flex flex-wrap items-center gap-2 rounded-md p-2 text-warn-ink">
+      <span className="font-semibold">{text}</span>
+      <Button variant="secondary" onClick={onKeepMine}>
+        {mine}
+      </Button>
+      <Button variant="secondary" onClick={onUseTheirs}>
+        {theirs}
+      </Button>
+    </div>
+  );
+}
+
 function DraftEditor({
   order,
-  editingRef,
   onSubmitted,
+  onSubmittedElsewhere,
+  onGone,
 }: {
   order: OrderDetail;
-  editingRef: React.MutableRefObject<boolean>;
   onSubmitted: (o: OrderDetail, email: OrderEmailStatus) => void;
+  onSubmittedElsewhere: (o: OrderDetail) => void;
+  onGone: (e: unknown) => void;
 }) {
   const router = useRouter();
   const { api, me } = useAuthed();
   const initials = me.user.initials;
-  const [rows, setRows] = useState<DraftRow[]>(() => withTrailingBlank(order.draftRows, initials));
-  const [notes, setNotes] = useState(order.notes ?? '');
+  const [rows, setRowsState] = useState<DraftRow[]>(() => withTrailingBlank(order.draftRows, initials));
+  const [notes, setNotesState] = useState(order.notes ?? '');
+  const [conflicts, setConflictsState] = useState<Record<string, DraftConflict>>({});
+  const [notesConflict, setNotesConflictState] = useState<DraftNotesConflict | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved');
   const [showErrors, setShowErrors] = useState(false);
   const [serverErrors, setServerErrors] = useState<RowErrors>({});
   const [importNote, setImportNote] = useState('');
+  const [othersNote, setOthersNote] = useState('');
   const [typing, setTyping] = useState('');
   const itemSuggestions = useItemSuggestions(typing, { siteId: order?.siteId });
+
+  // The editor works from refs so saves and merges that finish later always see the latest rows.
+  const rowsRef = useRef(rows);
+  const notesRef = useRef(notes);
+  const conflictsRef = useRef(conflicts);
+  const notesConflictRef = useRef(notesConflict);
+  /** The last copy of the list from the server; edits are sent as changes against it. */
+  const syncRef = useRef<DraftSync>({ base: order.draftRows, version: order.draftVersion, notes: order.notes });
+  /** Saves and refreshes run one at a time, in order. */
+  const queueRef = useRef<Promise<unknown>>(Promise.resolve());
+  /** Someone else's change came in since the person last opened the submit check. */
+  const othersSinceConfirm = useRef(false);
+
+  const setRows = useCallback((r: DraftRow[]) => {
+    rowsRef.current = r;
+    setRowsState(r);
+  }, []);
+  const setNotes = useCallback((n: string) => {
+    notesRef.current = n;
+    setNotesState(n);
+  }, []);
+  const setConflicts = useCallback((c: Record<string, DraftConflict>) => {
+    conflictsRef.current = c;
+    setConflictsState(c);
+  }, []);
+  const setNotesConflict = useCallback((c: DraftNotesConflict | null) => {
+    notesConflictRef.current = c;
+    setNotesConflictState(c);
+  }, []);
+
+  const hold = () => ({ rows: new Set(Object.keys(conflictsRef.current)), notes: !!notesConflictRef.current });
+  const queue = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
+    const p = queueRef.current.then(fn, fn);
+    queueRef.current = p.catch(() => undefined);
+    return p;
+  }, []);
+
+  const applyRebase = useCallback(
+    (rb: DraftRebase) => {
+      syncRef.current = rb.sync;
+      setRows(withTrailingBlank(rb.rows, initials));
+      if ((rb.notes ?? '') !== notesRef.current) setNotes(rb.notes ?? '');
+      setConflicts(rb.conflicts);
+      setNotesConflict(rb.notesConflict);
+      if (rb.fromOthers) {
+        othersSinceConfirm.current = true;
+        setOthersNote('Someone else’s changes were added to the list.');
+      }
+      setDirty(!!draftChangesSince(rb.sync, rb.rows, rb.notes, { rows: new Set(Object.keys(rb.conflicts)), notes: !!rb.notesConflict }));
+    },
+    [initials, setRows, setNotes, setConflicts, setNotesConflict],
+  );
+
+  /** Saves what changed since the last copy from the server, then merges the server's answer in. */
+  const flush = useCallback(
+    () =>
+      queue(async () => {
+        const changes = draftChangesSince(syncRef.current, rowsRef.current, notesRef.current, hold());
+        if (!changes) {
+          setDirty(false);
+          setSaveState('saved');
+          return null;
+        }
+        setSaveState('saving');
+        try {
+          const res = await api.orders.saveDraft(order.id, changes);
+          const rb = rebaseDraft({
+            local: rowsRef.current,
+            localNotes: notesRef.current,
+            sync: syncRef.current,
+            server: res,
+            sent: changes,
+            serverConflicts: res.conflicts,
+            serverNotesConflict: res.notesConflict,
+            conflicts: conflictsRef.current,
+            notesConflict: notesConflictRef.current,
+          });
+          applyRebase(rb);
+          setSaveState('saved');
+          return rb;
+        } catch (e) {
+          setSaveState('error');
+          throw e;
+        }
+      }),
+    [api, order.id, queue, applyRebase],
+  );
+
+  /** Takes in other people's saved changes (live update, window focus, or a newer version seen). */
+  const refresh = useCallback(
+    () =>
+      queue(async () => {
+        let o: OrderDetail;
+        try {
+          o = await api.orders.get(order.id);
+        } catch (e) {
+          if ((e as { status?: number }).status === 404) onGone(e);
+          return;
+        }
+        if (o.status !== 'DRAFT') return onSubmittedElsewhere(o);
+        if (o.draftVersion <= syncRef.current.version) return;
+        applyRebase(
+          rebaseDraft({
+            local: rowsRef.current,
+            localNotes: notesRef.current,
+            sync: syncRef.current,
+            server: { rows: o.draftRows, version: o.draftVersion, notes: o.notes, notesBy: o.notesBy },
+            conflicts: conflictsRef.current,
+            notesConflict: notesConflictRef.current,
+          }),
+        );
+      }),
+    [api, order.id, queue, applyRebase, onGone, onSubmittedElsewhere],
+  );
+
+  useLive((e) => {
+    if (e.orderId === order.id) void refresh();
+  });
+  useEffect(() => {
+    const onFocus = () => void refresh();
+    const onVisible = () => document.visibilityState === 'visible' && void refresh();
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [refresh]);
+  const editing = useDraftPresence(order.id, (version, status) => {
+    if (version > syncRef.current.version || status !== 'DRAFT') void refresh();
+  });
+  useEffect(() => {
+    if (!othersNote) return;
+    const t = setTimeout(() => setOthersNote(''), 8000);
+    return () => clearTimeout(t);
+  }, [othersNote]);
+
   const importing = useAction(async (f: { blob: Blob; name: string }) => {
     setImportNote('');
     const r = await api.importOrderSheet(order.siteId, f.blob, f.name);
-    const kept = rows.filter((x) => x.description.trim() || x.quantity.trim());
+    const kept = rowsRef.current.filter((x) => x.description.trim() || x.quantity.trim());
     setRows(withTrailingBlank([...kept, ...r.rows], initials));
     setDirty(true);
     setImportNote(`Added ${r.rows.length} line${r.rows.length === 1 ? '' : 's'} from ${f.name}.${r.note ? ` ${r.note}` : ''}`);
   });
   const [confirming, setConfirming] = useState(false);
+  /** Set when someone else changed the list since the submit check opened: the final list to look over. */
+  const [finalList, setFinalList] = useState<DraftRow[] | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const codes = order.costCodes.map((c) => c.code);
   const check = useMemo(() => checkDraftRows(rows, codes), [rows, codes.join('|')]); // eslint-disable-line react-hooks/exhaustive-deps
   const lineCount = rows.filter((r) => !isBlankRow(r)).length;
   const errors = showErrors ? { ...serverErrors, ...check.errors } : {};
-
-  const toSave = useCallback(() => ({ rows: rows.slice(0, -1), notes: notes.trim() || null }), [rows, notes]);
-
-  const flush = useCallback(async () => {
-    setSaveState('saving');
-    try {
-      await api.orders.saveDraft(order.id, toSave());
-      setDirty(false);
-      editingRef.current = false;
-      setSaveState('saved');
-    } catch (e) {
-      setSaveState('error');
-      throw e;
-    }
-  }, [api, order.id, toSave, editingRef]);
+  const conflictCount = Object.keys(conflicts).length + (notesConflict ? 1 : 0);
 
   // Autosave about a second after typing stops.
   useEffect(() => {
     if (!dirty) return;
-    editingRef.current = true;
     const t = setTimeout(() => void flush().catch(() => undefined), 1000);
     return () => clearTimeout(t);
-  }, [dirty, rows, notes, flush, editingRef]);
+  }, [dirty, rows, notes, flush]);
+
+  const edited = () => {
+    setDirty(true);
+    setServerErrors({});
+  };
+
+  /** Settles a line two people changed. */
+  const settle = (id: string, keep: 'mine' | 'theirs') => {
+    const c = conflictsRef.current[id];
+    if (!c) return;
+    const rest = { ...conflictsRef.current };
+    delete rest[id];
+    let next = rowsRef.current;
+    if (c.kind === 'bothChanged' && keep === 'theirs' && c.theirs) next = next.map((r) => (r.id === id ? { ...c.theirs! } : r));
+    // Their removal stands, or this person's own removal goes ahead.
+    if ((c.kind === 'theyRemoved' && keep === 'theirs') || (c.kind === 'youRemoved' && keep === 'theirs')) next = next.filter((r) => r.id !== id);
+    // Kept a line someone else removed: it comes back as a new line.
+    if (c.kind === 'theyRemoved' && keep === 'mine') next = next.map((r) => (r.id === id ? { ...r, id: newDraftRowId(), rev: undefined } : r));
+    setConflicts(rest);
+    setRows(withTrailingBlank(next, initials));
+    edited();
+  };
+  const settleNotes = (keep: 'mine' | 'theirs') => {
+    const c = notesConflictRef.current;
+    if (!c) return;
+    if (keep === 'theirs') setNotes(c.theirs ?? '');
+    setNotesConflict(null);
+    edited();
+  };
 
   // A failed save or a refusal without row problems (already submitted, no access, offline) stays in the
   // dialog so it is seen; row problems close it and bring the first red field into view.
   const submit = useAction(async () => {
     try {
       await flush();
-      const result = await api.orders.submit(order.id);
+      if (Object.keys(conflictsRef.current).length || notesConflictRef.current) {
+        setConfirming(false);
+        throw new Error('Two people changed the same line. Pick which version to keep on the marked lines first.');
+      }
+      if (othersSinceConfirm.current) {
+        // Someone else saved since the check opened: show the final list and ask again.
+        othersSinceConfirm.current = false;
+        setFinalList(rowsRef.current.filter((r) => !isBlankRow(r)));
+        return;
+      }
+      const result = await api.orders.submit(order.id, syncRef.current.version);
       onSubmitted(result.order, result.email);
       window.scrollTo({ top: 0 });
     } catch (e) {
-      const rowsErr = (e as { details?: { rows?: RowErrors } }).details?.rows;
+      const err = e as { code?: string; details?: { rows?: RowErrors } };
+      if (err.code === 'draft_changed') {
+        othersSinceConfirm.current = false;
+        await refresh();
+        setFinalList(rowsRef.current.filter((r) => !isBlankRow(r)));
+        return;
+      }
+      const rowsErr = err.details?.rows;
       if (rowsErr) {
         setServerErrors(rowsErr);
         setConfirming(false);
@@ -186,9 +446,17 @@ function DraftEditor({
   const trySubmit = () => {
     setShowErrors(true);
     submit.setError(null);
-    if (check.ok) setConfirming(true);
+    setFinalList(null);
+    othersSinceConfirm.current = false;
+    if (conflictCount) submit.setError(new Error('Two people changed the same line. Pick which version to keep on the marked lines first.'));
+    else if (check.ok) setConfirming(true);
     else focusFirstError();
   };
+
+  const notices = Object.fromEntries(
+    Object.values(conflicts).map((c) => [c.id, <ConflictNote key={c.id} conflict={c} onKeepMine={() => settle(c.id, 'mine')} onUseTheirs={() => settle(c.id, 'theirs')} />]),
+  );
+  const finalCount = finalList?.length ?? 0;
 
   return (
     <div className="flex flex-col gap-4 pb-20 lg:pb-0">
@@ -199,8 +467,16 @@ function DraftEditor({
         actions={<Badge>Draft — not yet numbered</Badge>}
       />
 
+      {editing.length > 0 && (
+        <p role="status" className="text-sm font-semibold text-brand-ink">
+          Also editing: {editing.map((e) => e.name).join(', ')}
+        </p>
+      )}
+
       <p aria-live="polite" className="text-sm text-muted">
         {saveState === 'saving' ? 'Saving…' : saveState === 'error' ? "Couldn't save — check your connection" : dirty ? 'Unsaved changes' : 'All changes saved'}
+        {conflictCount > 0 && ` · ${conflictCount === 1 ? 'One change needs' : `${conflictCount} changes need`} you to pick a version (marked below)`}
+        {othersNote && ` · ${othersNote}`}
         {order.costCodes.length === 0 && ' · No cost code list set up: any code is accepted.'}
       </p>
 
@@ -231,7 +507,7 @@ function DraftEditor({
                 ],
               },
             },
-            current: () => ({ values: { notes }, rows: rows.slice(0, -1).filter((r) => !isBlankRow(r)) }),
+            current: () => ({ values: { notes: notesRef.current }, rows: rowsRef.current.slice(0, -1).filter((r) => !isBlankRow(r)) }),
             apply: (r) => {
               const map = (v: Record<string, string | number | boolean | null>) => ({
                 ...(v.description !== undefined ? { description: str(v.description) } : {}),
@@ -241,15 +517,16 @@ function DraftEditor({
                 ...(v.requiredOnSite !== undefined ? { requiredOnSite: str(v.requiredOnSite) } : {}),
               });
               if (r.set.notes !== undefined) setNotes(str(r.set.notes));
-              const base = rows.slice(0, -1).filter((x) => !isBlankRow(x));
+              const base = rowsRef.current.slice(0, -1).filter((x) => !isBlankRow(x));
+              // New lines get their own ids (emptyDraftRow); changed lines keep theirs.
               setRows(withTrailingBlank(applyRowOps(base, r.rowOps, (row, v) => ({ ...row, ...map(v) }), (v) => ({ ...emptyDraftRow(initials), ...map(v) })), initials));
-              setDirty(true);
+              edited();
             },
-            snapshot: () => ({ rows, notes }),
+            snapshot: () => ({ rows: rowsRef.current, notes: notesRef.current }),
             restore: (s) => {
               setRows(s.rows);
               setNotes(s.notes);
-              setDirty(true);
+              edited();
             },
           }}
         />
@@ -269,14 +546,15 @@ function DraftEditor({
         rows={rows}
         onChange={(r) => {
           setRows(r);
-          setDirty(true);
-          setServerErrors({});
+          edited();
         }}
         errors={errors}
         costCodes={order.costCodes}
         items={itemSuggestions}
         onTyping={setTyping}
         initials={initials}
+        notices={notices}
+        myUserId={me.user.id}
       />
 
       <Card>
@@ -285,9 +563,25 @@ function DraftEditor({
           value={notes}
           onChange={(e) => {
             setNotes(e.target.value);
-            setDirty(true);
+            edited();
           }}
         />
+        {notesConflict && (
+          <div role="group" aria-label="Two people changed the notes" className="mt-2 flex flex-col gap-2 rounded-md bg-warn-bg p-3 text-warn-ink">
+            <p className="font-semibold">
+              {firstName(notesConflict.by)} changed the notes too. {firstName(notesConflict.by)}’s notes:
+            </p>
+            <p className="whitespace-pre-wrap">{notesConflict.theirs ?? '(none)'}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" onClick={() => settleNotes('mine')}>
+                Keep mine
+              </Button>
+              <Button variant="secondary" onClick={() => settleNotes('theirs')}>
+                Use {firstName(notesConflict.by)}’s
+              </Button>
+            </div>
+          </div>
+        )}
       </Card>
 
       {/* The problem is repeated right by the button, with a jump to the first red field. */}
@@ -318,16 +612,32 @@ function DraftEditor({
 
       <ConfirmDialog
         open={confirming}
-        title="Submit this order list?"
-        confirmLabel="Yes, submit"
+        title={finalList ? 'The list changed — submit this final list?' : 'Submit this order list?'}
+        confirmLabel={finalList ? 'Yes, submit this list' : 'Yes, submit'}
         cancelLabel="Keep editing"
         busy={submit.busy}
         error={submitError}
         onConfirm={() => void submit.run()}
-        onCancel={() => setConfirming(false)}
+        onCancel={() => {
+          setConfirming(false);
+          setFinalList(null);
+        }}
       >
-        {lineCount} line{lineCount === 1 ? '' : 's'} will be numbered as the next list for JOB#{order.jobNumber}. Procurement will be emailed the list for processing, the yard will
-        be asked to check stock, and every line will be added to the site inventory.
+        {finalList ? (
+          <>
+            <p>Someone else changed this list just now. This is the list that will be sent ({finalCount} line{finalCount === 1 ? '' : 's'}):</p>
+            <ol className="mt-2 max-h-64 list-decimal overflow-y-auto pl-6 text-sm">
+              {finalList.map((r) => (
+                <li key={r.id}>{lineText(r)}</li>
+              ))}
+            </ol>
+          </>
+        ) : (
+          <>
+            {lineCount} line{lineCount === 1 ? '' : 's'} will be numbered as the next list for JOB#{order.jobNumber}. Procurement will be emailed the list for processing, the yard will
+            be asked to check stock, and every line will be added to the site inventory.
+          </>
+        )}
       </ConfirmDialog>
       <ConfirmDialog
         open={confirmDelete}
