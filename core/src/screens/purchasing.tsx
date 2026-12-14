@@ -1240,7 +1240,7 @@ function PoShippingCard({ po, onChanged }: { po: PoDetail; onChanged: () => void
                 {l.label}
               </Link>{' '}
               <span className="text-sm text-muted">
-                {l.status === 'DRAFT' ? 'on the load board' : l.status === 'RECEIVED' ? 'delivered' : 'shipped'} · pick up {l.pickupDate ?? '—'} · deliver {l.deliveryDate ?? '—'}
+                {l.status === 'DRAFT' ? 'on the load board' : l.status === 'RECEIVED' ? 'delivered' : 'on the way'} · pick up {l.pickupDate ?? '—'} · deliver {l.deliveryDate ?? '—'}
               </span>
             </li>
           ))}
@@ -1248,7 +1248,7 @@ function PoShippingCard({ po, onChanged }: { po: PoDetail; onChanged: () => void
       )}
       {sh.canPost && (
         <>
-          <p className="text-sm text-muted">Vendor not arranging the truck? Post it to the load board: a planned load from {po.vendor.name} to {sh.destination}. When the yard ships it the PO shows as shipped, and receiving it adds it to that inventory.</p>
+          <p className="text-sm text-muted">Vendor not arranging the truck? Post it to the load board: a planned load from {po.vendor.name} to {sh.destination}. When the truck leaves, the PO shows as on the way, and receiving it adds it to that inventory.</p>
           <div className="mt-2 grid gap-3 sm:grid-cols-3">
             <SelectField label="Urgency" value={priority} onChange={(e) => setPriority(e.target.value as typeof priority)} options={LOAD_PRIORITIES.map((x) => ({ value: x.key, label: x.label }))} />
             <TextField label="Pick up" type="date" value={pickup} onChange={(e) => setPickup(e.target.value)} />

@@ -339,7 +339,7 @@ export interface PoShipping {
   /** Where it would go */
   destination: string | null;
 }
-export const PO_SHIPPING_LABELS: Record<PoShipping['state'], string> = { NONE: 'Not shipped', POSTED: 'On the load board', SHIPPED: 'Shipped', DELIVERED: 'Delivered' };
+export const PO_SHIPPING_LABELS: Record<PoShipping['state'], string> = { NONE: 'Not shipped', POSTED: 'On the load board', SHIPPED: 'On the way', DELIVERED: 'Delivered' };
 export const postPoLoadInput = z.object({
   priority: z.enum(['EMERGENCY', 'HIGH', 'NORMAL', 'ANYTIME']).default('NORMAL'),
   pickupDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),

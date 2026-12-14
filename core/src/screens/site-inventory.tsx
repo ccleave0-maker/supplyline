@@ -60,7 +60,7 @@ export function SiteInventoryScreen() {
             { key: 'uom', label: 'Unit', width: 0.6 },
             { key: 'shipped', label: 'Shipped', align: 'right' },
             { key: 'left', label: 'Left to ship', align: 'right' },
-            { key: 'transit', label: 'In transit', align: 'right' },
+            { key: 'transit', label: 'On the way', align: 'right' },
             { key: 'staged', label: 'Staged', align: 'right' },
             { key: 'onsite', label: 'On site', align: 'right' },
             { key: 'returned', label: 'Returned', align: 'right' },
@@ -92,7 +92,7 @@ export function SiteInventoryScreen() {
           <table className="w-full text-left text-base">
             <thead className="bg-surface-2 text-sm text-muted">
               <tr>
-                {['List / L#', 'Description', 'Qty ordered', 'Qty shipped', 'Left to ship', 'In transit', 'Staged', 'On site', 'Returned', 'Deliveries', 'PO #', 'Status'].map((h) => (
+                {['List / L#', 'Description', 'Qty ordered', 'Qty shipped', 'Left to ship', 'On the way', 'Staged', 'On site', 'Returned', 'Deliveries', 'PO #', 'Status'].map((h) => (
                   <th key={h} scope="col" className="px-3 py-2 font-semibold whitespace-nowrap">
                     {h}
                   </th>
@@ -155,7 +155,7 @@ export function SiteInventoryScreen() {
                 </dd>
                 {r.inTransit > 0 && (
                   <>
-                    <dt className="text-muted">In transit</dt>
+                    <dt className="text-muted">On the way</dt>
                     <dd>{formatQty(r.inTransit)}</dd>
                   </>
                 )}

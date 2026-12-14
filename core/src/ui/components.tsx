@@ -29,7 +29,7 @@ const variants = {
   danger: 'bg-danger text-danger-fg hover:brightness-95',
   /** Destructive but not the main action (Delete draft…, Cancel BOL, Remove): red outline, never a plain link. */
   dangerOutline: 'border border-danger bg-surface text-danger hover:bg-surface-2',
-  ghost: 'text-brand-ink hover:bg-surface-2',
+  ghost: 'text-brand-ink hover:bg-surface-2 disabled:text-muted disabled:hover:bg-transparent',
 };
 type Variant = keyof typeof variants;
 

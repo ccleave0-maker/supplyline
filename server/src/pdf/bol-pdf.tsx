@@ -36,7 +36,7 @@ export interface BolPdfData {
     name: string;
     address: string | null;
     phone: string | null;
-    lines: { lineNo: number; orderLabel: string | null; orderLineNo: number | null; poNumber: string | null; description: string; qty: number; uom: string; job?: string | null }[];
+    lines: { lineNo: number; orderLabel: string | null; orderLineNo: number | null; poNumber: string | null; description: string; qty: number; uom: string; job?: string | null; /** Typed-in item (not from inventory) */ manual?: boolean }[];
   }[];
 }
 
@@ -131,7 +131,7 @@ function BolDoc({ d, qr }: { d: BolPdfData; qr: Buffer }) {
                   <View style={s.row}>
                     <Text style={s.cN}>{l.lineNo}</Text>
                     <Text style={s.cOrder}>
-                      {l.orderLabel ? `${l.orderLabel} L${l.orderLineNo}` : 'Added item'}
+                      {l.orderLabel ? `${l.orderLabel} L${l.orderLineNo}` : l.manual ? 'Typed-in item' : 'Added item'}
                     </Text>
                     <Text style={s.cPo}>{l.poNumber ?? ''}</Text>
                     <Text style={s.cDesc}>{l.description}</Text>
