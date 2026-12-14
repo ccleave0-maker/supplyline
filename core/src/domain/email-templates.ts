@@ -103,12 +103,22 @@ export const EMAIL_TEMPLATES: EmailTemplateDef[] = [
   },
   {
     key: 'AP_REJECTION',
-    label: 'Invoice rejected – to the vendor',
-    audience: 'The vendor’s accounts contact (Contacts › “Send invoice rejections to this person”)',
-    mode: 'REVIEW',
+    label: 'Invoice rejected – letter to the vendor',
+    audience: 'The vendor’s accounts contact (Contacts › “Send invoice rejections to this person”), else the PO’s “Ordered with” contact (when the PO is that vendor’s), else the vendor’s contact. It waits in Emails to review when there’s no email address, or when the address needs a check (a contact shared by all companies matched by name, or a vendor taken from the PO number alone).',
+    mode: 'AUTO',
     subject: 'Invoice {{invoiceNumber}} returned – {{companyName}}',
-    body: 'Hello {{vendorContact}},\n\nWe are returning invoice {{invoiceNumber}} ({{total}}){{poRef}} for the following reason:\n\n{{reason}}\n\nPlease send a revised invoice or credit note that refers to invoice {{invoiceNumber}}.\n\nThank you,\n{{senderName}}\n{{companyName}}',
-    vars: ['invoiceNumber', 'total', 'poRef', 'reason', 'vendorContact', 'senderName', 'companyName'],
+    body: 'Hello {{vendorContact}},\n\nWe are returning invoice {{invoiceNumber}} ({{total}}){{poRef}} for the following reason:\n\n{{reason}}\n\nOur letter and a copy of the invoice are attached. Please send a corrected invoice or a credit note that refers to invoice {{invoiceNumber}}.\n\nThank you,\n{{senderName}}\n{{companyName}}',
+    vars: ['invoiceNumber', 'invoiceDate', 'total', 'poRef', 'poNumber', 'job', 'reason', 'vendorContact', 'senderName', 'companyName'],
+  },
+  {
+    key: 'AP_MISSING_INVOICE',
+    label: 'Invoice request – to the vendor (missing invoice)',
+    audience: 'The vendor’s accounts contact, else the PO’s supplier contact, else the vendor contact',
+    mode: 'AUTO',
+    subject: 'Invoice request – PO {{poNumber}} – {{companyName}}',
+    body:
+      'Hello {{vendorContact}},\n\nWe have not yet received your invoice for purchase order {{poNumber}} ({{target}}), for {{amount}}.\n{{note}}\n\nCould you please send the invoice, or let us know when we can expect it? If it has already been sent, a copy to this address would be appreciated.\n\nThank you,\n{{senderName}}\n{{companyName}}',
+    vars: ['poNumber', 'target', 'amount', 'vendorName', 'vendorContact', 'note', 'senderName', 'companyName', 'link'],
   },
   {
     key: 'AR_INVOICE',

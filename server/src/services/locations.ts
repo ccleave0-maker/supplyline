@@ -45,10 +45,13 @@ export async function shipToOptions(auth: AuthContext, siteId: string): Promise<
   return rows.sort((a, b) => rank(a) - rank(b) || a.businessName.localeCompare(b.businessName)).map(toLocation);
 }
 
-export async function listLocations(auth: AuthContext, filter: { q?: string; includeInactive?: boolean }): Promise<LocationItem[]> {
+export async function listLocations(auth: AuthContext, filter: { q?: string; includeInactive?: boolean; companyId?: string; jobs?: boolean }): Promise<LocationItem[]> {
   requirePermission(auth, 'bol:view');
   const where: Prisma.ShippingLocationWhereInput = { organizationId: auth.orgId };
   if (!filter.includeInactive) where.active = true;
+  // One company's locations (e.g. its jobs for a typed-in item), whatever the 500 limit leaves out of the full list.
+  if (filter.companyId) where.companyId = filter.companyId;
+  if (filter.jobs) where.site = { type: 'JOB' };
   if (filter.q)
     where.OR = [
       { businessName: { contains: filter.q, mode: 'insensitive' } },

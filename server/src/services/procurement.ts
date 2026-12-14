@@ -220,13 +220,15 @@ export async function assignPo(auth: AuthContext, orderId: string, input: Assign
   const company = await db.company.findUniqueOrThrow({ where: { id: o.companyId } });
   const hold = (await orgPoNumbering(auth.orgId)).holdUntilEmailed;
   const typed = input.poNumber.trim();
+  // Kept the suggested number: always a new PO, numbered with the next free count when saved (two buyers can't collide).
+  const auto = !!input.poNumberAuto && !hold;
   await db.$transaction(async (tx) => {
     // Vendors are matched by name (case-insensitive) within the company.
     let vendor = await tx.vendor.findFirst({ where: { companyId: o.companyId, name: { equals: input.vendorName, mode: 'insensitive' } } });
     vendor ??= await tx.vendor.create({ data: { companyId: o.companyId, name: input.vendorName } });
 
     // An existing PO's number adds to that PO.
-    let po = typed ? await tx.purchaseOrder.findFirst({ where: { companyId: o.companyId, poNumber: { equals: typed, mode: 'insensitive' } } }) : null;
+    let po = typed && !auto ? await tx.purchaseOrder.findFirst({ where: { companyId: o.companyId, poNumber: { equals: typed, mode: 'insensitive' } } }) : null;
     if (po && po.vendorId !== vendor.id) {
       const other = await tx.vendor.findUniqueOrThrow({ where: { id: po.vendorId } });
       throw conflict(`PO ${po.poNumber} is already used for ${other.name}.`);
@@ -242,7 +244,7 @@ export async function assignPo(auth: AuthContext, orderId: string, input: Assign
         data: {
           organizationId: auth.orgId,
           companyId: o.companyId,
-          poNumber: await poNumberForSave(tx, ctx, typed),
+          poNumber: await poNumberForSave(tx, ctx, typed, undefined, { auto }),
           vendorId: vendor.id,
           deliverToYardId: input.yardId ?? (await yardsFor(auth, o.companyId))[0]?.id ?? null,
           createdById: auth.userId,

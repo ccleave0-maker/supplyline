@@ -1,10 +1,10 @@
 import QRCode from 'qrcode';
 import sharp from 'sharp';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { emptyDraftRow } from '@supplyline/core/models';
 import { db } from '../src/lib/db';
-import { bolQrPayload, parseBolQr } from '../src/pdf/bol-pdf';
-import { availableLots, cancelBol, createBol, createReturn, getBol, issueBol, listBols, lookupBol, lotsAtSite, receiveBol } from '../src/services/bols';
+import { bolQrPayload, parseBolQr, renderBolPdf } from '../src/pdf/bol-pdf';
+import { availableLots, cancelBol, createBol, createReturn, getBol, getBolPdf, getSiteReceipt, issueBol, listBols, lookupBol, lotsAtSite, receiveBol, shipBol } from '../src/services/bols';
 import { createLocation, deleteLocation, listLocations } from '../src/services/locations';
 import { createDraft, saveDraft, siteInventory, submitOrder } from '../src/services/orders';
 import { scanDocument, textHasPo } from '../src/services/scan';
@@ -13,6 +13,11 @@ import { saveStockCheck } from '../src/services/yard';
 import { makeOrg, makeUser } from './helpers';
 
 afterAll(() => db.$disconnect());
+// The real PDF is still made; the test also sees what went into it (stops, lines, job sections).
+vi.mock('../src/pdf/bol-pdf', async (orig) => {
+  const real = await orig<typeof import('../src/pdf/bol-pdf')>();
+  return { ...real, renderBolPdf: vi.fn(real.renderBolPdf) };
+});
 
 const row = (description: string, quantity: string, uom = 'EA') => ({ ...emptyDraftRow('JS'), description, quantity, uom });
 const locOf = async (siteId: string) => (await db.shippingLocation.findFirstOrThrow({ where: { siteId } })).id;
@@ -194,6 +199,99 @@ describe('BOLs', () => {
   });
 });
 
+describe('typed-in items (not from inventory)', () => {
+  it('creates, issues, receives and prints typed-in items, grouped by job, without moving stock', async () => {
+    const s = await setup();
+    const jobBLoc = await locOf(s.jobB.id);
+    const [rebar] = s.lots;
+    const lotsBefore = await db.inventoryLot.count({ where: { organizationId: s.org.id } });
+    const draft = await createBol(s.yard, {
+      companyId: s.a.id,
+      stops: [
+        { key: 'p', kind: 'PICKUP', locationId: s.yardLoc },
+        { key: 'a', kind: 'DROP', locationId: s.jobLoc },
+        { key: 'b', kind: 'DROP', locationId: jobBLoc },
+      ],
+      lines: [
+        { lotId: rebar!.lotId, qty: 4, pickupKey: 'p', dropKey: 'a' },
+        { manual: { description: 'Fuel caddy', uom: 'ea', siteId: s.jobA.id }, qty: 1, pickupKey: 'p', dropKey: 'a' },
+        // For Job B, but dropped at Job A's stop (a milk run): its own section on the BOL.
+        { manual: { description: 'Hand tools', uom: 'BOX', siteId: s.jobB.id }, qty: 2, pickupKey: 'p', dropKey: 'a' },
+        // No job chosen: it is for the job it's dropped at.
+        { manual: { description: 'Generator rental', uom: 'EA' }, qty: 1, pickupKey: 'p', dropKey: 'b' },
+      ],
+    });
+    const typed = draft.lines.filter((l) => l.manual);
+    expect(typed.map((l) => [l.description, l.uom, l.lotId, l.finalSiteLabel])).toEqual([
+      ['Fuel caddy', 'EA', null, 'JOB#2249 Job A'],
+      ['Hand tools', 'BOX', null, 'JOB#26-BC249 Job B'],
+      ['Generator rental', 'EA', null, 'JOB#26-BC249 Job B'],
+    ]);
+    // A typed-in item for a job that isn't in this organization is refused.
+    const other = await makeOrg();
+    await expect(
+      createBol(s.yard, {
+        companyId: s.a.id,
+        stops: [
+          { key: 'p', kind: 'PICKUP', locationId: s.yardLoc },
+          { key: 'a', kind: 'DROP', locationId: s.jobLoc },
+        ],
+        lines: [{ manual: { description: 'Stray', uom: 'EA', siteId: other.jobA.id }, qty: 1, pickupKey: 'p', dropKey: 'a' }],
+      }),
+    ).rejects.toThrow(/typed-in item was not found/);
+    // …and so is another company's job that isn't a drop-off on this load (only this company's jobs, or a milk-run stop).
+    await expect(
+      createBol(s.yard, {
+        companyId: s.a.id,
+        stops: [
+          { key: 'p', kind: 'PICKUP', locationId: s.yardLoc },
+          { key: 'a', kind: 'DROP', locationId: s.jobLoc },
+        ],
+        lines: [{ manual: { description: 'Stray', uom: 'EA', siteId: s.jobB.id }, qty: 1, pickupKey: 'p', dropKey: 'a' }],
+      }),
+    ).rejects.toThrow(/typed-in item was not found/);
+    // The job picker loads one company's jobs on their own (the full list stops at 500).
+    expect((await listLocations(s.yard, { companyId: s.a.id, jobs: true })).map((l) => l.siteId)).toEqual([s.jobA.id]);
+
+    // Issuing takes only the inventory item out of the yard; typed-in items move no stock.
+    const issued = await issueBol(s.yard, draft.id);
+    expect(issued.status).toBe('ISSUED');
+    expect((await availableLots(s.yard, s.yardLoc)).find((l) => l.lotId === rebar!.lotId)?.qtyAvailable).toBe(6);
+    expect(await db.inventoryLot.count({ where: { organizationId: s.org.id } })).toBe(lotsBefore);
+
+    // The printed BOL: Job A's stop has a section per job, typed-in items are labelled as such.
+    vi.mocked(renderBolPdf).mockClear();
+    await getBolPdf(s.yard, draft.id);
+    const data = vi.mocked(renderBolPdf).mock.calls.at(-1)![0];
+    const dropA = data.stops.find((st) => st.seq === 2)!;
+    expect(dropA.lines.map((l) => [l.description, l.job, !!l.manual])).toEqual([
+      ['20M rebar', 'JOB#2249 Job A', false],
+      ['Fuel caddy', 'JOB#2249 Job A', true],
+      ['Hand tools', 'JOB#26-BC249 Job B', true],
+    ]);
+    expect(data.stops.find((st) => st.kind === 'PICKUP')!.lines).toHaveLength(4);
+
+    // Received at Job A (one typed-in item short); typed-in items make no inventory there.
+    await db.companyEmailRecipient.create({ data: { companyId: s.a.id, kind: 'YARD', email: 'yard-desk@example.com' } });
+    await shipBol(s.yard, draft.id);
+    const d = await getBol(s.site, draft.id);
+    const stopA = d.stops.find((st) => st.location.id === s.jobLoc)!;
+    const r = await receiveBol(s.site, draft.id, {
+      stopId: stopA.id,
+      lines: d.lines.filter((l) => l.dropStopId === stopA.id).map((l) => ({ bolLineId: l.id, qtyReceived: l.description === 'Hand tools' ? 1 : l.qty, damaged: false })),
+    });
+    expect([r.status, r.problems]).toEqual(['PARTIALLY_RECEIVED', 1]);
+    const atJob = await db.inventoryLot.findMany({ where: { locationId: s.jobLoc } });
+    expect(atJob.map((l) => l.description)).toEqual(['20M rebar']);
+    const receipt = await getSiteReceipt(s.site, r.receiptId);
+    expect(receipt.lines.find((l) => l.description === 'Hand tools')).toEqual(expect.objectContaining({ orderLabel: 'Typed-in item', received: 1, short: 1 }));
+    const problem = await db.emailOutbox.findFirst({ where: { relatedType: 'bol_problem', relatedId: r.receiptId } });
+    expect(problem?.bodyText).toMatch(/Typed-in item Hand tools: got 1 of 2 BOX/);
+    const after = await getBol(s.yard, draft.id);
+    expect(after.lines.find((l) => l.description === 'Fuel caddy')?.received).toBe(1);
+  });
+});
+
 describe('locations and recycle bin', () => {
   it('deletes an unused location to the recycle bin and restores it', async () => {
     const s = await setup();
@@ -267,7 +365,7 @@ describe('shipped notices and job notification setup', () => {
       });
       return issueBol(s.yard, b.id);
     };
-    const shippedMails = (id: string) => db.emailOutbox.findMany({ where: { relatedId: id, subject: { contains: 'shipped' } } });
+    const shippedMails = (id: string) => db.emailOutbox.findMany({ where: { relatedId: id, subject: { contains: 'is on the way' } } });
 
     // Defaults: issuing alone tells no one; Mark shipped tells the job's people.
     const first = await mk();

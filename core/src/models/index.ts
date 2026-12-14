@@ -28,3 +28,4 @@ export * from './report-builder';
 export * from './assistant';
 export * from './security';
 export * from './course';
+export * from './repository';

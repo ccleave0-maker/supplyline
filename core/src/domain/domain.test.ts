@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  bolLineRef,
+  sameVendor,
+  sameVendorExact,
   brandInkColors,
   brandTextColor,
   PAGE_BACKGROUNDS,
@@ -117,5 +120,24 @@ describe('permissions', () => {
     expect(can(admin, 'platform:manage')).toBe(false);
     expect(can(owner, 'platform:manage')).toBe(true);
     expect(can(null, 'site:view')).toBe(false);
+  });
+});
+
+describe('vendor names for emails', () => {
+  it('matches only the same name (ignoring case, punctuation and Ltd./Inc.)', () => {
+    expect(sameVendorExact('Coastal Steel Ltd.', 'COASTAL STEEL')).toBe(true);
+    expect(sameVendorExact('ABC', 'ABC Rentals')).toBe(false);
+    expect(sameVendorExact('Wurth', 'Wurth Canada Rentals')).toBe(false);
+    expect(sameVendorExact(null, 'ABC')).toBe(false);
+    // The loose match is unchanged for lookups.
+    expect(sameVendor('ABC', 'ABC Rentals')).toBe(true);
+  });
+});
+
+describe('BOL line names', () => {
+  it('uses one name everywhere: order line, typed-in item or added item', () => {
+    expect(bolLineRef({ orderLabel: 'JOB#2249 LIST#1', orderLineNo: 3 })).toBe('JOB#2249 LIST#1 L3');
+    expect(bolLineRef({ orderLabel: null, orderLineNo: null, manual: true })).toBe('Typed-in item');
+    expect(bolLineRef({ orderLabel: null, orderLineNo: null, manual: false })).toBe('Added item');
   });
 });

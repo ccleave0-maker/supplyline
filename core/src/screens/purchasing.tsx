@@ -5,12 +5,12 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { formatCad, formatQty, parseQty } from '../domain/inventory';
 import { displayPoNumber, HELD_PO_LABEL, poFileName, poRef, printedPoNumber, withJobNumber } from '../domain/numbering';
-import { LOAD_PRIORITIES, PO_SHIPPING_LABELS, PO_STATUS_LABELS, type PoDefaults, type PoDetail, type PoInput, type PoNumberStyle, type PoNumberSuggestion, type PoStatus, type PoSummary } from '../models';
+import { LOAD_PRIORITIES, PO_LIST_LIMIT, PO_SHIPPING_LABELS, PO_STATUS_LABELS, type PoDefaults, type PoDetail, type PoInput, type PoNumberStyle, type PoNumberSuggestion, type PoStatus, type PoSummary } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
-import { Badge, Button, ButtonLink, Card, Checkbox, EmailLink, EmptyState, ErrorBanner, Notice, PageHeader, PageLoading, PhoneLink, SelectField, TextArea, TextField, cx } from '../ui/components';
+import { Badge, Button, ButtonLink, Card, Checkbox, EmailLink, EmptyState, ErrorBanner, FilterTabs, focusFirstError, FormErrorSummary, Notice, PageHeader, PageLoading, PhoneLink, SelectField, TextArea, TextField, cx } from '../ui/components';
 import { ExportButtons, PdfButtons } from '../ui/export';
-import { fieldError, useAction, useAsync, useDebounced } from '../ui/hooks';
+import { errorSummary, fieldError, formError, isFormError, useAction, useAsync, useDebounced, useWideScreen } from '../ui/hooks';
 import { useAuthed, useLive } from '../ui/session';
 import { DropZone } from '../ui/drop-zone';
 import { useAiStatus } from '../ui/voice';
@@ -32,6 +32,7 @@ const poColumns = [
   { key: 'ordered', label: 'Ordered' },
   { key: 'expected', label: 'Expected' },
   { key: 'received', label: 'Received' },
+  // Export header kept as before so spreadsheets keyed on it keep working (the screen says “incl. tax”).
   { key: 'total', label: 'Total (CAD)', align: 'right' as const },
 ];
 const poRow = (p: PoSummary) => ({
@@ -62,7 +63,7 @@ export function PoListCard({ siteId, equipmentId }: { siteId?: string; equipment
                   <span className="font-semibold text-ink">{poRef(p.poNumber)}</span> <span className="text-muted">· {p.vendorName}</span>
                   <span className="block text-sm text-muted">
                     Expected {dayLabel(p.expectedDate)} · {RECEIVED[p.received]}
-                    {p.totals && ` · ${formatCad(p.totals.total)}`}
+                    {p.totals && ` · ${formatCad(p.totals.total)} incl. tax`}
                   </span>
                 </span>
                 <Badge tone={poTone(p.status, p.overdue)}>{p.overdue ? 'Overdue' : PO_STATUS_LABELS[p.status]}</Badge>
@@ -71,7 +72,7 @@ export function PoListCard({ siteId, equipmentId }: { siteId?: string; equipment
           ))}
         </ul>
       ) : (
-        !pos.loading && <p className="text-muted">No POs yet.</p>
+        !pos.loading && <p className="text-muted">No POs for this {equipmentId ? 'unit' : 'job'} yet.{can(me.user, 'procurement:work') ? ' Put its order-list lines on a PO from Buying, or start one with “+ New PO”.' : ''}</p>
       )}
     </Card>
   );
@@ -80,25 +81,94 @@ export function PoListCard({ siteId, equipmentId }: { siteId?: string; equipment
 // ---------------------------------------------------------------------------
 // PO list
 // ---------------------------------------------------------------------------
+type PoTab = 'open' | 'drafts' | 'approval' | 'overdue' | 'all';
+type PoSortKey = 'po' | 'vendor' | 'target' | 'ordered' | 'expected' | 'received' | 'total' | 'status' | 'company';
+const RECEIVED_ORDER: Record<PoSummary['received'], number> = { NONE: 0, PART: 1, FULL: 2 };
+
+/** Sort value for one PO list column (nulls last whichever way it's sorted). */
+function poSortValue(p: PoSummary, k: PoSortKey): string | number | null {
+  switch (k) {
+    case 'po':
+      return displayPoNumber(p.poNumber).toLowerCase();
+    case 'vendor':
+      return p.vendorName.toLowerCase();
+    case 'target':
+      return p.target.toLowerCase();
+    case 'ordered':
+      return p.orderedDate;
+    case 'expected':
+      return p.expectedDate;
+    case 'received':
+      return RECEIVED_ORDER[p.received];
+    case 'total':
+      return p.totals?.total ?? null;
+    case 'status':
+      return p.overdue ? 'Overdue' : PO_STATUS_LABELS[p.status];
+    case 'company':
+      return p.companyName.toLowerCase();
+  }
+}
+
+function sortPos(list: PoSummary[], key: PoSortKey | null, dir: 'asc' | 'desc'): PoSummary[] {
+  if (!key) return list;
+  return [...list].sort((a, b) => {
+    const x = poSortValue(a, key);
+    const y = poSortValue(b, key);
+    if (x == null || y == null) return x == null && y == null ? 0 : x == null ? 1 : -1;
+    const c = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'en-CA', { numeric: true });
+    return dir === 'asc' ? c : -c;
+  });
+}
+
+/** What each tab holds and the next step, for its empty state. */
+const PO_TAB_EMPTY: Record<PoTab, { title: string; text: string }> = {
+  open: { title: 'No open POs', text: 'Open POs are pending, waiting for approval, or committed and not all received yet. Put order-list lines on a PO from Buying, or start a new PO.' },
+  overdue: { title: 'Nothing overdue', text: 'A PO shows here when its expected date has passed and not everything has been received. Nothing to chase right now.' },
+  approval: { title: 'Nothing waiting for approval', text: 'POs over a company’s approval limit wait here until a PM or admin approves them.' },
+  drafts: { title: 'No pending POs', text: 'Pending POs are saved but not committed yet — nothing is emailed and there are no chase-ups. Start one with “+ New PO” or from Buying.' },
+  all: { title: 'No POs yet', text: 'Put order-list lines on a PO from Buying, or start a new PO for a job or a unit.' },
+};
+
 export function PurchaseOrdersScreen() {
   const { api, me } = useAuthed();
-  const [show, setShow] = useState<'open' | 'drafts' | 'approval' | 'overdue' | 'all'>('open');
+  const [show, setShow] = useState<PoTab>('open');
   const [q, setQ] = useState('');
   const search = useDebounced(q.trim());
   const pos = useAsync(() => api.purchaseOrders.list({ show, q: search || undefined }), [api, show, search]);
   const dash = useAsync(() => api.purchaseOrders.dashboard(), [api]);
+  // A sortable table on PCs; cards on phones and narrow tablets.
+  const wide = useWideScreen(1024);
+  const [sort, setSort] = useState<{ key: PoSortKey | null; dir: 'asc' | 'desc' }>({ key: null, dir: 'asc' });
   useLive(() => {
     void pos.reload();
     void dash.reload();
   });
   const d = dash.data;
-  const tabs = [
-    ['open', 'Open'],
-    ['overdue', `Overdue${d?.overdue ? ` (${d.overdue})` : ''}`],
-    ['approval', `Waiting approval${d?.waitingApproval ? ` (${d.waitingApproval})` : ''}`],
-    ['drafts', `Drafts${d?.drafts ? ` (${d.drafts})` : ''}`],
-    ['all', 'All'],
-  ] as const;
+  const canWork = can(me.user, 'procurement:work');
+  const manyCompanies = me.companies.length > 1;
+  const tabs: readonly { key: PoTab; label: string; count?: number }[] = [
+    { key: 'open', label: 'Open' },
+    { key: 'overdue', label: 'Overdue', count: d?.overdue },
+    { key: 'approval', label: 'Waiting approval', count: d?.waitingApproval },
+    { key: 'drafts', label: 'Pending', count: d?.drafts },
+    { key: 'all', label: 'All' },
+  ];
+  const rows = useMemo(() => sortPos(pos.data ?? [], sort.key, sort.dir), [pos.data, sort]);
+  const tabLabel = tabs.find((t) => t.key === show)?.label ?? null;
+  const columns: { key: PoSortKey; label: string; right?: boolean }[] = [
+    { key: 'po', label: 'PO #' },
+    { key: 'vendor', label: 'Vendor' },
+    { key: 'target', label: 'For' },
+    ...(manyCompanies ? [{ key: 'company' as const, label: 'Company' }] : []),
+    { key: 'ordered', label: 'Ordered' },
+    { key: 'expected', label: 'Expected' },
+    { key: 'received', label: 'Received' },
+    { key: 'total', label: 'Total incl. tax', right: true },
+    { key: 'status', label: 'Status' },
+  ];
+  const toggleSort = (key: PoSortKey) => setSort((s) => (s.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }));
+  const empty = PO_TAB_EMPTY[show];
+
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
@@ -114,7 +184,7 @@ export function PurchaseOrdersScreen() {
             <ButtonLink href={paths.shipVia()} variant="secondary">
               Carriers
             </ButtonLink>
-            {can(me.user, 'procurement:work') && <ButtonLink href={paths.poNew()}>+ New PO</ButtonLink>}
+            {canWork && <ButtonLink href={paths.poNew()}>+ New PO</ButtonLink>}
           </>
         }
       />
@@ -124,21 +194,65 @@ export function PurchaseOrdersScreen() {
           {d.overdue > 0 && `${d.overdue} PO${d.overdue === 1 ? ' is' : 's are'} overdue.`}
         </Notice>
       )}
-      <div className="flex flex-wrap gap-2" role="tablist">
-        {tabs.map(([k, label]) => (
-          <Button key={k} role="tab" aria-selected={show === k} variant={show === k ? 'primary' : 'secondary'} onClick={() => setShow(k)}>
-            {label}
-          </Button>
-        ))}
+      <FilterTabs tabs={tabs} value={show} onChange={setShow} label="Show POs" />
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+        <div className="flex-1">
+          <TextField label="Search" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="PO #, vendor or item" />
+        </div>
+        {!!rows.length && <ExportButtons title="Purchase orders" subtitle={tabLabel} columns={poColumns} rows={rows.map(poRow)} />}
       </div>
-      <TextField label="Search" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="PO #, vendor or item" />
       <ErrorBanner error={pos.error} onRetry={pos.reload} />
+      {(pos.data?.length ?? 0) >= PO_LIST_LIMIT && (
+        <Notice>Showing the newest {PO_LIST_LIMIT} POs only{sort.key ? ', so sorting covers just these' : ''}. Search or pick a tab to narrow the list.</Notice>
+      )}
       {pos.loading && !pos.data ? (
         <PageLoading />
-      ) : pos.data?.length ? (
-        <>
+      ) : rows.length ? (
+        wide ? (
+          <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+            <table className="w-full text-left text-base">
+              <caption className="sr-only">Purchase orders — {tabLabel}. Column headers sort the list.</caption>
+              <thead className="bg-surface-2 text-sm text-muted">
+                <tr>
+                  {columns.map((c) => (
+                    <th key={c.key} scope="col" aria-sort={sort.key === c.key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'} className={cx('px-2 py-1', c.right && 'text-right')}>
+                      <button type="button" className={cx('inline-flex min-h-11 items-center gap-1 font-semibold whitespace-nowrap hover:text-ink', sort.key === c.key && 'text-ink')} onClick={() => toggleSort(c.key)}>
+                        {c.label}
+                        <span aria-hidden="true">{sort.key === c.key ? (sort.dir === 'asc' ? '▲' : '▼') : '↕'}</span>
+                      </button>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((p) => (
+                  <tr key={p.id} className="border-t border-line align-top hover:bg-surface-2">
+                    <td className="px-2 py-2 whitespace-nowrap">
+                      <Link href={paths.po(p.id)} className="font-semibold text-brand-ink underline">
+                        {displayPoNumber(p.poNumber)}
+                      </Link>
+                    </td>
+                    <td className="px-2 py-2">{p.vendorName}</td>
+                    <td className="px-2 py-2">{p.target}</td>
+                    {manyCompanies && <td className="px-2 py-2">{p.companyName}</td>}
+                    <td className="px-2 py-2 whitespace-nowrap">{dayLabel(p.orderedDate)}</td>
+                    <td className={cx('px-2 py-2 whitespace-nowrap', p.overdue && 'font-semibold text-danger')}>{dayLabel(p.expectedDate)}</td>
+                    <td className="px-2 py-2 whitespace-nowrap">{RECEIVED[p.received]}</td>
+                    <td className="px-2 py-2 text-right whitespace-nowrap">{p.totals ? formatCad(p.totals.total) : '—'}</td>
+                    <td className="px-2 py-2">
+                      <span className="flex flex-wrap gap-1">
+                        {p.awaitingMyApproval && <Badge tone="danger">Needs your OK</Badge>}
+                        <Badge tone={poTone(p.status, p.overdue)}>{p.overdue ? 'Overdue' : PO_STATUS_LABELS[p.status]}</Badge>
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
           <ul className="flex flex-col divide-y divide-line rounded-xl border border-line bg-surface">
-            {pos.data.map((p) => (
+            {rows.map((p) => (
               <li key={p.id}>
                 <Link href={paths.po(p.id)} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 hover:bg-surface-2">
                   <span className="min-w-0">
@@ -147,11 +261,16 @@ export function PurchaseOrdersScreen() {
                     </span>
                     <span className="block text-sm text-muted">
                       {p.target} · expected {dayLabel(p.expectedDate)} · {RECEIVED[p.received]}
-                      {me.companies.length > 1 && ` · ${p.companyName}`}
+                      {manyCompanies && ` · ${p.companyName}`}
                     </span>
                   </span>
                   <span className="flex items-center gap-2">
-                    {p.totals && <span className="font-semibold text-ink">{formatCad(p.totals.total)}</span>}
+                    {p.totals && (
+                      <span className="text-right font-semibold text-ink">
+                        {formatCad(p.totals.total)}
+                        <span className="block text-xs font-normal text-muted">incl. tax</span>
+                      </span>
+                    )}
                     {p.awaitingMyApproval && <Badge tone="danger">Needs your OK</Badge>}
                     <Badge tone={poTone(p.status, p.overdue)}>{p.overdue ? 'Overdue' : PO_STATUS_LABELS[p.status]}</Badge>
                   </span>
@@ -159,10 +278,40 @@ export function PurchaseOrdersScreen() {
               </li>
             ))}
           </ul>
-          <ExportButtons title="Purchase orders" subtitle={tabs.find((t) => t[0] === show)?.[1] ?? null} columns={poColumns} rows={pos.data.map(poRow)} />
-        </>
+        )
+      ) : search ? (
+        <EmptyState title={`No POs match “${search}”`}>
+          <p>Search looks at PO numbers, vendors and line descriptions{show !== 'all' ? ` in “${tabLabel}”` : ''}.</p>
+          <div className="mt-3 flex flex-wrap justify-center gap-2">
+            <Button variant="secondary" onClick={() => setQ('')}>
+              Clear search
+            </Button>
+            {show !== 'all' && (
+              <Button variant="secondary" onClick={() => setShow('all')}>
+                Search all POs
+              </Button>
+            )}
+          </div>
+        </EmptyState>
       ) : (
-        <EmptyState title="No POs here" />
+        <EmptyState title={empty.title}>
+          <p>{empty.text}</p>
+          {canWork && (show === 'open' || show === 'drafts' || show === 'all') && (
+            <div className="mt-3 flex flex-wrap justify-center gap-2">
+              <ButtonLink href={paths.procurement()} variant="secondary">
+                Go to Buying
+              </ButtonLink>
+              <ButtonLink href={paths.poNew()}>+ New PO</ButtonLink>
+            </div>
+          )}
+          {show !== 'all' && show !== 'open' && (
+            <div className="mt-3">
+              <Button variant="ghost" onClick={() => setShow('open')}>
+                See open POs
+              </Button>
+            </div>
+          )}
+        </EmptyState>
       )}
     </div>
   );
@@ -171,6 +320,9 @@ export function PurchaseOrdersScreen() {
 // ---------------------------------------------------------------------------
 // New / edit PO
 // ---------------------------------------------------------------------------
+/** Names for the PO form's fields in the "what to fix" line beside the buttons (lines count as "a line"). */
+const PO_FORM_LABELS: Record<string, string> = { poNumber: 'PO #', vendorName: 'Vendor', siteId: 'Job / project', equipmentId: 'Unit', companyId: 'Company' };
+
 type LineForm = { id?: string; orderLineId: string | null; orderLabel: string | null; description: string; qty: string; uom: string; cost: string; why?: string };
 const blankLine = (): LineForm => ({ orderLineId: null, orderLabel: null, description: '', qty: '', uom: 'EA', cost: '', why: '' });
 
@@ -336,16 +488,30 @@ export function PurchaseOrderEditScreen() {
     emailVendor,
     documentIds: target === 'JOB' && siteId ? documentIds : [],
     lines: lines
-      .filter((l) => l.description.trim() || l.qty.trim())
-      .map((l, i) => {
-        const qty = parseQty(l.qty);
-        if (qty == null || qty <= 0) throw new Error(`Line ${i + 1}: enter a quantity.`);
-        const cost = l.cost.trim() ? Number(l.cost.replace(/[$,]/g, '')) : null;
-        if (cost != null && !Number.isFinite(cost)) throw new Error(`Line ${i + 1}: enter the unit price in dollars.`);
-        return { id: l.id, orderLineId: l.orderLineId, description: l.description.trim(), qty, uom: l.uom.trim() || 'EA', unitCost: cost, offListReason: l.orderLineId ? null : l.why?.trim() || null };
-      }),
+      .map((l, i) => ({ l, i }))
+      .filter(({ l }) => l.description.trim() || l.qty.trim())
+      .map(({ l, i }) => ({ id: l.id, orderLineId: l.orderLineId, description: l.description.trim(), qty: parseQty(l.qty) ?? 0, uom: l.uom.trim() || 'EA', unitCost: lineCost(l), offListReason: l.orderLineId ? null : l.why?.trim() || null })),
   });
+  // Checked here first so every problem is marked on its field at once (the server checks again).
+  const lineCost = (l: LineForm) => (l.cost.trim() ? Number(l.cost.replace(/[$,]/g, '')) : null);
+  const checkForm = () => {
+    const bad: Record<string, string> = {};
+    if (!held && !loadedHeld && !poNumber.trim()) bad.poNumber = 'Enter the PO number';
+    if (!vendorName.trim()) bad.vendorName = 'Enter the vendor';
+    if (target === 'JOB' && !siteId) bad.siteId = 'Choose the job / project';
+    if (target === 'EQUIPMENT' && !equipmentId) bad.equipmentId = 'Choose the unit';
+    lines.forEach((l, i) => {
+      if (!l.description.trim() && !l.qty.trim()) return;
+      if (!l.description.trim()) bad[`line-${i}-description`] = `Line ${i + 1}: enter a description`;
+      const qty = parseQty(l.qty);
+      if (qty == null || qty <= 0) bad[`line-${i}-qty`] = `Line ${i + 1}: enter a quantity`;
+      const cost = lineCost(l);
+      if (cost != null && !(Number.isFinite(cost) && cost >= 0)) bad[`line-${i}-cost`] = `Line ${i + 1}: enter the unit price in dollars`;
+    });
+    if (Object.keys(bad).length) throw formError(bad);
+  };
   const save = useAction(async (issue: boolean) => {
+    checkForm();
     const input = buildInput();
     let po = id ? await api.purchaseOrders.update(id, input) : await api.purchaseOrders.create(input);
     if (committed) {
@@ -381,6 +547,10 @@ export function PurchaseOrderEditScreen() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, companyId, id, suggestFor, save.error]);
+  // A failed save jumps to the first field to fix.
+  useEffect(() => {
+    if (save.error) focusFirstError();
+  }, [save.error]);
 
   // Read a quote (PDF / photo / handwritten / tender form) into lines: quantity, unit, description + part # only.
   const platform = usePlatform();
@@ -408,6 +578,7 @@ export function PurchaseOrderEditScreen() {
   if (loadError) return <ErrorBanner error={loadError} />;
   if (!loaded) return <PageLoading />;
   const err = (k: string) => fieldError(save.error, k);
+  const summary = errorSummary(save.error, PO_FORM_LABELS);
 
   return (
     <div className="flex flex-col gap-4 pb-28">
@@ -482,7 +653,7 @@ export function PurchaseOrderEditScreen() {
       />
       <ErrorBanner error={quote.error} />
       {quoteNote && <Notice>{quoteNote}</Notice>}
-      <ErrorBanner error={save.error} />
+      {!isFormError(save.error) && <ErrorBanner error={save.error} />}
       <Card title="PO">
         <div className="grid gap-3 sm:grid-cols-2">
           {!id && me.companies.length > 1 && (
@@ -493,8 +664,8 @@ export function PurchaseOrderEditScreen() {
           ) : (
             <div>
               <TextField
-                label="PO #"
-                required={!loadedHeld}
+                label={loadedHeld ? 'PO # (optional)' : 'PO # (required)'}
+                aria-required={!loadedHeld}
                 value={poNumber}
                 onChange={(e) => {
                   setPoNumber(e.target.value);
@@ -526,7 +697,7 @@ export function PurchaseOrderEditScreen() {
             </div>
           )}
           <div>
-            <TextField label="Vendor" required list="po-vendors" value={vendorName} onChange={(e) => setVendorName(e.target.value)} error={err('vendorName')} />
+            <TextField label="Vendor (required)" aria-required list="po-vendors" value={vendorName} onChange={(e) => setVendorName(e.target.value)} error={err('vendorName')} />
             <datalist id="po-vendors">
               {(vendors.data ?? []).map((v) => (
                 <option key={v.id} value={v.name} />
@@ -577,7 +748,7 @@ export function PurchaseOrderEditScreen() {
         </div>
         {target === 'JOB' ? (
           <SelectField
-            label="Job / project"
+            label="Job / project (required)"
             placeholder="Choose a job"
             value={siteId}
             onChange={(e) => setSiteId(e.target.value)}
@@ -586,7 +757,7 @@ export function PurchaseOrderEditScreen() {
           />
         ) : (
           <SelectField
-            label="Unit"
+            label="Unit (required)"
             placeholder="Choose a unit"
             value={equipmentId}
             onChange={(e) => setEquipmentId(e.target.value)}
@@ -704,6 +875,7 @@ export function PurchaseOrderEditScreen() {
                 <TextField
                   label="Description"
                   list="po-item-suggestions"
+                  error={err(`line-${i}-description`)}
                   value={l.description}
                   onChange={(e) => {
                     const v = e.target.value;
@@ -713,9 +885,9 @@ export function PurchaseOrderEditScreen() {
                     if (hit) feedback({ kind: 'ITEM', value: hit.description, accepted: true, companyId });
                   }}
                 />
-                <TextField label="Qty" inputMode="decimal" value={l.qty} onChange={(e) => setLine(i, { qty: e.target.value })} />
+                <TextField label="Qty" inputMode="decimal" value={l.qty} error={err(`line-${i}-qty`)} onChange={(e) => setLine(i, { qty: e.target.value })} />
                 <TextField label="Unit" value={l.uom} onChange={(e) => setLine(i, { uom: e.target.value })} />
-                <TextField label="Unit price ($)" inputMode="decimal" value={l.cost} onChange={(e) => setLine(i, { cost: e.target.value })} />
+                <TextField label="Unit price ($, pre-tax)" inputMode="decimal" value={l.cost} error={err(`line-${i}-cost`)} onChange={(e) => setLine(i, { cost: e.target.value })} />
               </div>
               {target === 'JOB' && !l.orderLineId && (
                 <TextField className="mt-2" label="Off-list: why? (shown on the job's order list)" placeholder="e.g. Super called — ran short" value={l.why ?? ''} onChange={(e) => setLine(i, { why: e.target.value })} />
@@ -750,7 +922,7 @@ export function PurchaseOrderEditScreen() {
       </Card>
 
       <div className="sl-action-bar fixed inset-x-0 z-10 border-t border-line bg-surface p-3 lg:static lg:border-0 lg:bg-transparent lg:p-0">
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {committed ? (
             <>
               <Checkbox label="Send the revised PO to the vendor" checked={sendRevised} onChange={setSendRevised} />
@@ -768,6 +940,7 @@ export function PurchaseOrderEditScreen() {
               </Button>
             </>
           )}
+          <FormErrorSummary message={summary} />
         </div>
       </div>
     </div>
@@ -790,7 +963,8 @@ export function PurchaseOrderScreen() {
     await fn();
     await po.reload();
   });
-  const [sent, setSent] = useState('');
+  // What happened the last time "Send to vendor" was pressed on this page (the PO's vendorEmail keeps it after a reload).
+  const [justSent, setJustSent] = useState(false);
 
   if (po.error) return <ErrorBanner error={po.error} onRetry={po.reload} />;
   const p = po.data;
@@ -798,6 +972,8 @@ export function PurchaseOrderScreen() {
   const file = (packing: boolean) => poFileName(p.poNumber, packing);
   // Numbers held until emailed and this PO is still waiting for its number: committing (or approving) emails it.
   const byEmail = p.holdUntilEmailed && p.numberHeld;
+  const vendorSent = p.vendorEmail?.state === 'SENT' || !!p.vendorSentAt;
+  const vendorStatus = vendorEmailBadge(p);
   const lineCols = [
     { key: 'n', label: '#', width: 0.4 },
     { key: 'ref', label: 'Ref', width: 1.4 },
@@ -822,18 +998,27 @@ export function PurchaseOrderScreen() {
         actions={
           <>
             {p.revision > 0 && <Badge>Rev {p.revision}</Badge>} <Badge tone={poTone(p.status, p.overdue)}>{p.overdue ? 'Overdue' : PO_STATUS_LABELS[p.status]}</Badge>
+            {vendorStatus && <> <Badge tone={vendorStatus.tone}>{vendorStatus.label}</Badge></>}
+            {!p.numberHeld && (
+              <>
+                {' '}
+                <Link href={paths.repository({ q: displayPoNumber(p.poNumber) })} className="text-sm text-brand-ink underline">
+                  Invoices &amp; paperwork
+                </Link>
+              </>
+            )}
           </>
         }
       />
       <ErrorBanner error={act.error} />
-      {sent && <Notice>{sent}</Notice>}
+      {justSent && <VendorEmailNotice po={p} />}
       {p.approval.note && p.status === 'DRAFT' && <Notice>Sent back: {p.approval.note}</Notice>}
       {p.numberBypass && (
         <Notice>
           Numbered without emailing the supplier — {p.numberBypass.reason} — {p.numberBypass.byName ?? 'an admin'}, {new Date(p.numberBypass.at).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' })}
         </Notice>
       )}
-      {p.vendorEmailFailed && (
+      {p.vendorEmailFailed && !justSent && (
         <Notice>
           The email to the supplier failed — resend it{p.can.sendToVendor ? ' with “Send to vendor again” below' : ''}.{!p.supplierEmail && ' Add the supplier’s email address first.'}
         </Notice>
@@ -876,26 +1061,28 @@ export function PurchaseOrderScreen() {
       )}
 
       <div className="flex flex-wrap gap-2">
+        {p.can.sendToVendor && (
+          <Button
+            // The main next step on a committed PO that hasn't reached the supplier yet; a plain button once it has.
+            variant={vendorSent ? 'secondary' : 'primary'}
+            busy={act.busy}
+            onClick={() =>
+              void act.run(async () => {
+                setJustSent(false);
+                await api.purchaseOrders.sendToVendor(p.id);
+                setJustSent(true);
+              })
+            }
+          >
+            {vendorSent || p.vendorSentAt ? 'Send to vendor again' : 'Send to vendor'}
+          </Button>
+        )}
         {p.showPrices && <PdfButtons title={`PO ${printedPoNumber(p.poNumber)}`} fileName={file(false)} load={() => api.purchaseOrders.pdf(p.id)} label="PO PDF" />}
         <PdfButtons title={`Packing list ${printedPoNumber(p.poNumber)}`} fileName={file(true)} load={() => api.purchaseOrders.pdf(p.id, true)} label="Packing list" />
         {p.can.edit && (
           <ButtonLink href={paths.poEdit(p.id)} variant="secondary">
             Edit
           </ButtonLink>
-        )}
-        {p.can.sendToVendor && (
-          <Button
-            variant="secondary"
-            busy={act.busy}
-            onClick={() =>
-              void act.run(async () => {
-                const r = await api.purchaseOrders.sendToVendor(p.id);
-                setSent(r.state === 'HELD' ? 'The email to the vendor is waiting in “Emails to review”.' : r.state === 'SENT' ? 'Sent to the vendor.' : 'The email could not be sent — see Emails to review.');
-              })
-            }
-          >
-            {p.vendorSentAt ? 'Send to vendor again' : 'Send to vendor'}
-          </Button>
         )}
         {p.can.close && (
           <Button variant="ghost" busy={act.busy} onClick={() => void act.run(() => api.purchaseOrders.close(p.id))}>
@@ -1042,7 +1229,30 @@ export function PurchaseOrderScreen() {
           </div>
           <div>
             <dt className="text-sm text-muted">Vendor email</dt>
-            <dd className="text-ink">{p.vendorSentAt ? `Sent ${new Date(p.vendorSentAt).toLocaleDateString('en-CA')}` : p.emailVendor ? 'Will be emailed / waiting review' : 'Not emailed'}</dd>
+            <dd className="text-ink">
+              {/* The latest email first: a held or failed revision beats an older send. */}
+              {p.vendorEmail?.state === 'HELD' ? (
+                <>
+                  <Link href={paths.emails()} className="text-brand-ink underline">
+                    Waiting in Emails to review
+                  </Link>
+                  {p.vendorSentAt && <span className="block text-sm text-muted">An earlier copy was sent {new Date(p.vendorSentAt).toLocaleDateString('en-CA')}</span>}
+                </>
+              ) : p.vendorEmail?.state === 'FAILED' ? (
+                <>
+                  Failed — send it again
+                  {p.vendorSentAt && <span className="block text-sm text-muted">An earlier copy was sent {new Date(p.vendorSentAt).toLocaleDateString('en-CA')}</span>}
+                </>
+              ) : p.vendorEmail?.state === 'SENT' ? (
+                `Sent${p.vendorEmail.to ? ` to ${p.vendorEmail.to}` : ''}${p.vendorEmail.at ? ` on ${new Date(p.vendorEmail.at).toLocaleDateString('en-CA')}` : ''}`
+              ) : p.vendorSentAt ? (
+                `Sent ${new Date(p.vendorSentAt).toLocaleDateString('en-CA')}`
+              ) : p.emailVendor ? (
+                'Will be emailed when committed'
+              ) : (
+                'Not emailed'
+              )}
+            </dd>
           </div>
         </dl>
         {p.madeListId && (
@@ -1099,7 +1309,7 @@ export function PurchaseOrderScreen() {
         </div>
         {p.totals && (
           <dl className="mt-3 ml-auto grid max-w-xs grid-cols-2 gap-y-1 text-ink">
-            <dt>Subtotal</dt>
+            <dt>Subtotal (pre-tax)</dt>
             <dd className="text-right">{formatCad(p.totals.subtotal)}</dd>
             {p.tax.hstRate > 0 ? (
               <>
@@ -1114,7 +1324,7 @@ export function PurchaseOrderScreen() {
                 <dd className="text-right">{p.tax.pstRate > 0 ? formatCad(p.totals.pst) : p.tax.pstExempt ? 'Exempt' : '—'}</dd>
               </>
             )}
-            <dt className="font-bold">Total</dt>
+            <dt className="font-bold">Total incl. tax (CAD)</dt>
             <dd className="text-right font-bold">{formatCad(p.totals.total)}</dd>
           </dl>
         )}
@@ -1219,6 +1429,49 @@ function EtaCard({ po, onChanged }: { po: PoDetail; onChanged: (p: PoDetail) => 
   );
 }
 
+/** The supplier-email half of the PO's status, shown beside the PO status badge (only once the PO is committed). */
+function vendorEmailBadge(p: PoDetail): { label: string; tone: 'ok' | 'brand' | 'danger' | 'neutral' } | null {
+  if (p.status === 'DRAFT' || p.status === 'PENDING_APPROVAL' || p.status === 'CANCELLED') return null;
+  // The latest email decides: a held or failed revision beats an older send (vendorSentAt is never reset).
+  const st = p.vendorEmail?.state ?? 'NONE';
+  if (st === 'HELD') return { label: 'Waiting in Emails to review', tone: 'brand' };
+  if (st === 'FAILED') return { label: 'Vendor email failed', tone: 'danger' };
+  if (st === 'SENT' || p.vendorSentAt) return { label: 'Sent to vendor', tone: 'ok' };
+  return p.status === 'ISSUED' ? { label: 'Not sent to vendor yet', tone: 'neutral' } : null;
+}
+
+/** Says plainly what "Send to vendor" just did: sent to whom, held in Emails to review, or failed. */
+function VendorEmailNotice({ po }: { po: PoDetail }) {
+  const v = po.vendorEmail;
+  if (!v || v.state === 'NONE') return null;
+  if (v.state === 'SENT')
+    return (
+      <Notice tone="ok">
+        Sent to {v.to ?? 'the vendor'}
+        {v.at ? ` on ${new Date(v.at).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' })}` : ''}.
+      </Notice>
+    );
+  if (v.state === 'HELD')
+    return (
+      <Notice tone="warn">
+        {v.to ? `The email to ${v.to} is waiting in ` : 'No email address on file for the vendor — the email is waiting in '}
+        <Link href={paths.emails()} className="text-brand-ink underline">
+          Emails to review
+        </Link>
+        {v.to ? '. Someone who reviews emails sends it from there.' : '. Add the address there (or on the vendor’s contact) and send it.'}
+      </Notice>
+    );
+  return (
+    <Notice tone="warn">
+      The email to {v.to ?? 'the vendor'} could not be sent. Check the address and press “Send to vendor again”, or see{' '}
+      <Link href={paths.emails()} className="text-brand-ink underline">
+        Emails to review
+      </Link>
+      .
+    </Notice>
+  );
+}
+
 /** When the vendor isn't arranging shipping: post the PO to Bowron's load board, and see where it is. */
 function PoShippingCard({ po, onChanged }: { po: PoDetail; onChanged: () => void }) {
   const { api } = useAuthed();
@@ -1240,7 +1493,7 @@ function PoShippingCard({ po, onChanged }: { po: PoDetail; onChanged: () => void
                 {l.label}
               </Link>{' '}
               <span className="text-sm text-muted">
-                {l.status === 'DRAFT' ? 'on the load board' : l.status === 'RECEIVED' ? 'delivered' : 'shipped'} · pick up {l.pickupDate ?? '—'} · deliver {l.deliveryDate ?? '—'}
+                {l.status === 'DRAFT' ? 'on the load board' : l.status === 'RECEIVED' ? 'delivered' : 'on the way'} · pick up {l.pickupDate ?? '—'} · deliver {l.deliveryDate ?? '—'}
               </span>
             </li>
           ))}
@@ -1248,14 +1501,14 @@ function PoShippingCard({ po, onChanged }: { po: PoDetail; onChanged: () => void
       )}
       {sh.canPost && (
         <>
-          <p className="text-sm text-muted">Vendor not arranging the truck? Post it to the load board: a planned load from {po.vendor.name} to {sh.destination}. When the yard ships it the PO shows as shipped, and receiving it adds it to that inventory.</p>
+          <p className="text-sm text-muted">Vendor not arranging the truck? Post it to the load board: a planned load from {po.vendor.name} to {sh.destination}. When the truck leaves, the PO shows as on the way, and receiving it adds it to that inventory.</p>
           <div className="mt-2 grid gap-3 sm:grid-cols-3">
             <SelectField label="Urgency" value={priority} onChange={(e) => setPriority(e.target.value as typeof priority)} options={LOAD_PRIORITIES.map((x) => ({ value: x.key, label: x.label }))} />
             <TextField label="Pick up" type="date" value={pickup} onChange={(e) => setPickup(e.target.value)} />
             <TextField label="Deliver by" type="date" value={delivery} onChange={(e) => setDelivery(e.target.value)} />
           </div>
           <ErrorBanner error={post.error} />
-          <Button className="mt-2" busy={post.busy} onClick={() => void post.run()}>
+          <Button className="mt-2" variant="secondary" busy={post.busy} onClick={() => void post.run()}>
             Post to load board
           </Button>
         </>

@@ -7,10 +7,11 @@ import { DEFAULT_ACCOUNTING, type AccountingSettings, type InvoiceScanResult } f
 import { db } from '../src/lib/db';
 import { setClaudeForTests } from '../src/integrations/claude';
 import { saveAiSettings } from '../src/services/ai';
-import { apAction, decide, getApInvoice, payRuns, receiveInvoice, saveAccountingSettings } from '../src/services/ap';
+import { apAction, decide, getApInvoice, payRuns, receiveInvoice, saveAccountingSettings, sendRejection } from '../src/services/ap';
 import { scanApFolders } from '../src/services/ap-folders';
 import { accountingExport, getBudget, getSubHoldback, recordArPayment, saveArInvoice, saveBudget, saveCustomer, saveSubHoldback, sendArInvoice } from '../src/services/accounting';
 import { createContact } from '../src/services/contacts';
+import { listOutbox, saveTemplate, sendOutbox } from '../src/services/mail';
 import { createPo, issuePo } from '../src/services/purchasing';
 import { todayLocal } from '../src/services/project';
 import { updateSite } from '../src/services/sites';
@@ -75,6 +76,197 @@ describe('invoice matching rules', () => {
   });
 });
 
+describe('rejection letters to the supplier', () => {
+  /** A clean invoice on the setup PO, sent to procurement; then rejected by the buyer. */
+  async function rejectOne(s: Awaited<ReturnType<typeof setup>>, note = 'Freight was not on the PO') {
+    invoiceSays({ poNumber: s.po.poNumber, lines: s.goodLines });
+    const inv = await receiveInvoice(s.ap, s.a.id, pdf());
+    return decide(s.buyer, inv.id, { approvalId: inv.approvals[0]!.id, decision: 'REJECTED', note });
+  }
+  const letterOf = (invoiceId: string) => db.emailOutbox.findFirstOrThrow({ where: { relatedType: 'ap_invoice', relatedId: invoiceId, templateKey: 'AP_REJECTION' }, orderBy: { createdAt: 'desc' } });
+
+  it('sends the letter (PDF) and the invoice copy straight away to the vendor’s accounts contact', async () => {
+    const s = await setup();
+    await createContact(s.admin, { type: 'VENDOR', name: 'Accounts', businessName: 'Coastal Steel', email: 'ar@coastal.example.com', isApContact: true, companyId: s.a.id } as never);
+    const inv = await rejectOne(s);
+    const out = await letterOf(inv.id);
+    expect([out.status, out.to]).toEqual(['SENT', ['ar@coastal.example.com']]);
+    const files = await db.fileAsset.findMany({ where: { id: { in: out.attachmentFileIds } } });
+    expect(out.attachmentFileIds).toHaveLength(2);
+    const letter = files.find((f) => f.id === out.attachmentFileIds[0])!;
+    expect([letter.mimeType, letter.fileName]).toEqual(['application/pdf', expect.stringMatching(/returned/)]);
+    expect(out.attachmentFileIds[1]).toBe((await db.apInvoice.findUniqueOrThrow({ where: { id: inv.id } })).fileId);
+    expect(inv.rejectionSentTo).toBe('ar@coastal.example.com');
+    expect(inv.rejectionSentAt).not.toBeNull();
+    expect(inv.rejectionLetter).toEqual(expect.objectContaining({ state: 'SENT', to: 'ar@coastal.example.com' }));
+    expect(inv.rejectionRecipient?.source).toBe('AP_CONTACT');
+  });
+
+  it('falls back to the PO’s “Ordered with” contact, then the vendor’s contact — never another company’s contact', async () => {
+    const s = await setup();
+    // An accounts contact with the same name, but tagged to the other company: not used.
+    await createContact(s.admin, { type: 'VENDOR', name: 'B accounts', businessName: 'Coastal Steel', email: 'ar@other-co.example.com', isApContact: true, companyId: s.b.id } as never);
+    const supplier = await createContact(s.admin, { type: 'VENDOR', name: 'Pat Sales', businessName: 'Coastal Steel', email: 'pat@coastal.example.com' } as never);
+    const office = await createContact(s.admin, { type: 'VENDOR', name: 'Coastal office', businessName: 'Coastal Steel', email: 'office@coastal.example.com' } as never);
+    const po = await db.purchaseOrder.findUniqueOrThrow({ where: { id: s.po.id } });
+    await db.vendor.update({ where: { id: po.vendorId }, data: { contactId: office.id } });
+    await db.purchaseOrder.update({ where: { id: s.po.id }, data: { supplierContactId: supplier.id } });
+    const first = await rejectOne(s);
+    expect((await letterOf(first.id)).to).toEqual(['pat@coastal.example.com']);
+    expect(first.rejectionRecipient).toEqual({ name: 'Pat Sales', email: 'pat@coastal.example.com', source: 'PO_SUPPLIER', review: null });
+    // No supplier contact on the PO: the vendor's own contact.
+    await db.purchaseOrder.update({ where: { id: s.po.id }, data: { supplierContactId: null } });
+    const second = await rejectOne(s);
+    expect((await letterOf(second.id)).to).toEqual(['office@coastal.example.com']);
+    expect(second.rejectionRecipient?.source).toBe('VENDOR_CONTACT');
+  });
+
+  it('with no email address it waits in Emails to review; sending it from there marks it sent', async () => {
+    const s = await setup();
+    const inv = await rejectOne(s, 'Wrong unit price');
+    const out = await letterOf(inv.id);
+    expect([out.status, out.to]).toEqual(['REVIEW', []]);
+    expect(out.attachmentFileIds).toHaveLength(2);
+    expect(inv.rejectionLetter).toEqual({ state: 'NO_EMAIL', to: null, at: null, sentBefore: null });
+    // The invoice's notes aren't used for this (the letter card shows it, and it would go stale).
+    expect(inv.notes ?? '').not.toMatch(/Emails to review/);
+    expect(inv.rejectionSentAt).toBeNull();
+    expect(await db.notification.count({ where: { title: { startsWith: 'No email address for' }, link: { contains: inv.id } } })).toBeGreaterThan(0);
+    // The held email links back to the invoice.
+    const held = (await listOutbox(s.admin, 'review')).find((x) => x.id === out.id)!;
+    expect(held.relatedLink).toBe(`/ap/view/?id=${inv.id}`);
+    await sendOutbox(s.admin, out.id, { to: ['accounts@coastal.example.com'], cc: [], subject: out.subject, body: out.bodyText ?? '' });
+    const after = await getApInvoice(s.ap, inv.id);
+    expect(after.rejectionSentTo).toBe('accounts@coastal.example.com');
+    expect(after.rejectionSentAt).not.toBeNull();
+    expect(after.rejectionLetter?.state).toBe('SENT');
+  });
+
+  it('a company that set the letter to “review first” keeps that; sending it later sets the sent date', async () => {
+    const s = await setup();
+    await createContact(s.admin, { type: 'VENDOR', name: 'Accounts', businessName: 'Coastal Steel', email: 'ar@coastal.example.com', isApContact: true } as never);
+    await saveTemplate(s.admin, s.a.id, 'AP_REJECTION', { subject: 'Invoice {{invoiceNumber}} returned', body: 'Hello {{vendorContact}}, {{reason}}', mode: 'REVIEW' });
+    const inv = await rejectOne(s);
+    const out = await letterOf(inv.id);
+    expect([out.status, out.to]).toEqual(['REVIEW', ['ar@coastal.example.com']]);
+    expect(inv.rejectionLetter).toEqual({ state: 'HELD', to: 'ar@coastal.example.com', at: null, sentBefore: null });
+    await sendOutbox(s.admin, out.id);
+    const after = await getApInvoice(s.ap, inv.id);
+    expect([after.rejectionLetter?.state, after.rejectionSentTo]).toEqual(['SENT', 'ar@coastal.example.com']);
+    // The manual send from the invoice still works too (to a typed address, or handled by hand).
+    const resent = await sendRejection(s.ap, inv.id, { to: 'other@coastal.example.com' });
+    expect((await letterOf(inv.id)).to).toEqual(['other@coastal.example.com']);
+    // Still “review first”: the resend waits, and the invoice keeps the record of the first send.
+    expect(resent.rejectionSentTo).toBe('ar@coastal.example.com');
+    expect(resent.rejectionLetter).toEqual(expect.objectContaining({ state: 'HELD', to: 'other@coastal.example.com' }));
+    const byHand = await sendRejection(s.ap, inv.id, { handledManually: true });
+    expect(byHand.rejectionLetter?.state).toBe('HANDLED');
+  });
+
+  it('an invoice against a complete PO is rejected and the supplier gets the letter', async () => {
+    const s = await setup();
+    await createContact(s.admin, { type: 'VENDOR', name: 'Accounts', businessName: 'Coastal Steel', email: 'ar@coastal.example.com', isApContact: true, companyId: s.a.id } as never);
+    await db.purchaseOrder.update({ where: { id: s.po.id }, data: { status: 'CLOSED', completedAt: new Date() } });
+    invoiceSays({ poNumber: s.po.poNumber, lines: s.goodLines });
+    const inv = await receiveInvoice(s.ap, s.a.id, pdf());
+    expect(inv.status).toBe('REJECTED');
+    const out = await letterOf(inv.id);
+    expect([out.status, out.to]).toEqual(['SENT', ['ar@coastal.example.com']]);
+    expect(out.bodyText).toMatch(/already complete/);
+    expect(out.attachmentFileIds).toHaveLength(2);
+    expect(inv.rejectionLetter?.state).toBe('SENT');
+    // A resend from the invoice says the same plain words, never our internal note.
+    await sendRejection(s.ap, inv.id, { to: 'accounts@coastal.example.com' });
+    const again = await letterOf(inv.id);
+    expect(again.bodyText).toMatch(/already complete/);
+    expect(again.bodyText).not.toMatch(/investigating|reopen/);
+  });
+
+  it('never sends to another vendor’s contacts when the PO number belongs to someone else', async () => {
+    const s = await setup();
+    // The PO is Coastal Steel's, with its own “Ordered with” contact and vendor contact.
+    const supplier = await createContact(s.admin, { type: 'VENDOR', name: 'Pat Sales', businessName: 'Coastal Steel', email: 'pat@coastal.example.com' } as never);
+    const po = await db.purchaseOrder.findUniqueOrThrow({ where: { id: s.po.id } });
+    await db.vendor.update({ where: { id: po.vendorId }, data: { contactId: supplier.id } });
+    await db.purchaseOrder.update({ where: { id: s.po.id }, data: { supplierContactId: supplier.id } });
+    // An invoice from a vendor we don't know, quoting Coastal's PO.
+    invoiceSays({ vendorName: 'Harbour Rentals', poNumber: s.po.poNumber, lines: s.goodLines });
+    let inv = await receiveInvoice(s.ap, s.a.id, pdf());
+    inv = await apAction(s.ap, inv.id, { action: 'REJECT', note: 'That PO isn’t yours' });
+    const out = await letterOf(inv.id);
+    expect(out.to).not.toContain('pat@coastal.example.com');
+    expect(out.status).toBe('REVIEW');
+    expect(inv.rejectionRecipient?.email ?? null).not.toBe('pat@coastal.example.com');
+  });
+
+  it('a loose name match never gets the letter; a shared contact matched by name waits for a check', async () => {
+    const s = await setup();
+    // “Coastal Steel Rentals” contains “Coastal Steel” but is a different supplier.
+    await createContact(s.admin, { type: 'VENDOR', name: 'Rentals AR', businessName: 'Coastal Steel Rentals', email: 'ar@rentals.example.com', isApContact: true } as never);
+    const first = await rejectOne(s);
+    expect((await letterOf(first.id)).to).toEqual([]);
+    // Exactly the vendor's name, but not tagged to a company: found, held in Emails to review.
+    await createContact(s.admin, { type: 'VENDOR', name: 'Accounts', businessName: 'Coastal Steel Ltd', email: 'ar@coastal.example.com', isApContact: true } as never);
+    const second = await rejectOne(s);
+    const out = await letterOf(second.id);
+    expect([out.status, out.to]).toEqual(['REVIEW', ['ar@coastal.example.com']]);
+    expect(second.rejectionRecipient?.review).toMatch(/shared by all companies/);
+    expect(second.rejectionLetter?.state).toBe('HELD');
+  });
+
+  it('can’t reject twice or reject a paid invoice: one letter only', async () => {
+    const s = await setup();
+    await createContact(s.admin, { type: 'VENDOR', name: 'Accounts', businessName: 'Coastal Steel', email: 'ar@coastal.example.com', isApContact: true, companyId: s.a.id } as never);
+    const inv = await rejectOne(s);
+    await expect(apAction(s.ap, inv.id, { action: 'REJECT', note: 'Again' })).rejects.toThrow(/can’t be rejected/);
+    await db.apInvoice.update({ where: { id: inv.id }, data: { status: 'PAID' } });
+    await expect(apAction(s.ap, inv.id, { action: 'REJECT', note: 'Paid already' })).rejects.toThrow(/can’t be rejected/);
+    expect(await db.emailOutbox.count({ where: { relatedType: 'ap_invoice', relatedId: inv.id, templateKey: 'AP_REJECTION' } })).toBe(1);
+    expect((await db.apInvoice.findUniqueOrThrow({ where: { id: inv.id } })).status).toBe('PAID');
+  });
+
+  it('sending from the invoice discards the held copy, and a failed resend keeps the earlier send', async () => {
+    const s = await setup();
+    const inv = await rejectOne(s);
+    const held = await letterOf(inv.id);
+    expect(held.status).toBe('REVIEW');
+    const sent = await sendRejection(s.ap, inv.id, { to: 'accounts@coastal.example.com' });
+    expect((await db.emailOutbox.findUniqueOrThrow({ where: { id: held.id } })).status).toBe('DISCARDED');
+    expect(sent.rejectionLetter?.state).toBe('SENT');
+    const firstAt = sent.rejectionSentAt;
+    // A later resend that is held for review doesn't wipe the record of the first send.
+    await saveTemplate(s.admin, s.a.id, 'AP_REJECTION', { subject: 'Invoice {{invoiceNumber}} returned', body: 'Hello {{vendorContact}}, {{reason}}', mode: 'REVIEW' });
+    const again = await sendRejection(s.ap, inv.id, { to: 'other@coastal.example.com' });
+    expect([again.rejectionSentAt, again.rejectionSentTo]).toEqual([firstAt, 'accounts@coastal.example.com']);
+    expect(again.rejectionLetter).toEqual(expect.objectContaining({ state: 'HELD', to: 'other@coastal.example.com', sentBefore: { to: 'accounts@coastal.example.com', at: firstAt } }));
+  });
+
+  it('an automatic rejection from the AP inbox folder is signed by the company’s AP person, not “Network folder”', async () => {
+    const s = await setup();
+    await createContact(s.admin, { type: 'VENDOR', name: 'Accounts', businessName: 'Coastal Steel', email: 'ar@coastal.example.com', isApContact: true, companyId: s.a.id } as never);
+    await db.purchaseOrder.update({ where: { id: s.po.id }, data: { status: 'CLOSED', completedAt: new Date() } });
+    const apUser = await db.user.findUniqueOrThrow({ where: { id: s.ap.userId } });
+    const { systemAuth } = await import('../src/services/ap-folders');
+    const robot = (await systemAuth(s.org.id))!;
+    invoiceSays({ poNumber: s.po.poNumber, lines: s.goodLines });
+    const inv = await receiveInvoice(robot, s.a.id, pdf());
+    const out = await letterOf(inv.id);
+    expect(out.status).toBe('SENT');
+    expect(out.fromName).toMatch(new RegExp(`^${apUser.name}`));
+    expect(out.fromName).not.toMatch(/Network folder/);
+    expect(out.replyTo).toBe(apUser.email);
+    expect(out.bodyText).not.toMatch(/Network folder/);
+    // With nobody in the AP role it is signed by the company and waits for a check.
+    await db.user.update({ where: { id: s.ap.userId }, data: { active: false } });
+    invoiceSays({ poNumber: s.po.poNumber, lines: s.goodLines });
+    const second = await receiveInvoice(robot, s.a.id, pdf());
+    const held = await letterOf(second.id);
+    expect(held.status).toBe('REVIEW');
+    expect(held.replyTo).toBeNull();
+    expect(held.fromName).toMatch(/^Accounts payable, /);
+  });
+});
+
 describe('accounts payable', () => {
   it('a clean invoice goes to procurement, then is approved and paid', async () => {
     const s = await setup();
@@ -135,6 +327,7 @@ describe('accounts payable', () => {
     inv = await decide(s.buyer, inv.id, { approvalId: inv.approvals[0]!.id, decision: 'REJECTED', note: 'Wrong delivery address on invoice' });
     expect(inv.status).toBe('REJECTED');
     const out = await db.emailOutbox.findFirstOrThrow({ where: { relatedId: inv.id, templateKey: 'AP_REJECTION' } });
+    // A contact shared by all companies, matched by name: the letter waits in Emails to review for a check.
     expect([out.status, out.to]).toEqual(['REVIEW', ['ar@coastal.example.com']]);
     expect(out.bodyText).toMatch(/Wrong delivery address/);
     invoiceSays({ documentType: 'REVISED', refInvoiceNumber: said.invoiceNumber, invoiceNumber: `${said.invoiceNumber}-R1`, poNumber: s.po.poNumber, lines: s.goodLines });

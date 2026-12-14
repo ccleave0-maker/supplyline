@@ -97,6 +97,8 @@ export const rfqInput = z.object({ lineIds: z.array(idSchema).min(1, 'Pick at le
 export const assignPoInput = z.object({
   /** An existing PO's number adds to it; a new number starts a new PO. Empty only when PO numbers are given on emailing (a new PO with no number yet) */
   poNumber: z.string().trim().max(40),
+  /** The buyer kept the suggested job-style number: start a new PO with the next free count (never adds to an existing PO) */
+  poNumberAuto: z.boolean().optional(),
   vendorName: z.string().trim().min(1, 'Enter the vendor').max(120),
   vendorEta: z
     .string()

@@ -71,13 +71,22 @@ export interface AvailableLot {
 // Bills of lading (multi-stop)
 // ---------------------------------------------------------------------------
 export type BolStatus = 'DRAFT' | 'ISSUED' | 'PARTIALLY_RECEIVED' | 'RECEIVED' | 'CANCELLED';
+/** One word for "the truck has left with it" everywhere: On the way. */
 export const BOL_STATUS_LABELS: Record<BolStatus, string> = {
   DRAFT: 'Draft',
-  ISSUED: 'In transit',
+  ISSUED: 'On the way',
   PARTIALLY_RECEIVED: 'Partly received',
   RECEIVED: 'Received',
   CANCELLED: 'Cancelled',
 };
+/** Issued but the truck hasn't left yet (nobody marked it on the way). */
+export const BOL_WAITING_FOR_TRUCK = 'Issued – waiting for truck';
+
+/** The status to show for a BOL: an issued BOL is only "On the way" once the truck has left. */
+export function bolStatusLabel(b: { status: BolStatus; shippedAt?: string | null }): string {
+  if (b.status === 'ISSUED' && b.shippedAt === null) return BOL_WAITING_FOR_TRUCK;
+  return BOL_STATUS_LABELS[b.status];
+}
 
 const dateOnly = z
   .string()
@@ -156,6 +165,8 @@ export interface BolSummary {
   /** Last delivery date */
   deliveryDate: string | null;
   issuedAt: string | null;
+  /** When the truck left (marked on the way); null while it's still waiting */
+  shippedAt?: string | null;
   createdAt: string;
 }
 

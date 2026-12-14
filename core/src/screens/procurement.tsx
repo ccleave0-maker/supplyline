@@ -8,8 +8,8 @@ import { formatLineNo, poRef } from '../domain/numbering';
 import { LINE_STATUS_LABELS, ORDER_STATUS_LABELS } from '../domain/status';
 import { CUSTOM_COLUMN_TYPES, type CustomColumn, type CustomValue, type ProcurementLine, type ProcurementOrder } from '../models';
 import { paths } from '../routes';
-import { Badge, Button, ButtonLink, Card, Checkbox, cx, EmptyState, ErrorBanner, List, ListRow, PageHeader, PageLoading, SelectField, TextField } from '../ui/components';
-import { fieldError, useAction, useAsync } from '../ui/hooks';
+import { Badge, Button, ButtonLink, Card, Checkbox, cx, EmptyState, ErrorBanner, focusFirstError, FormErrorSummary, List, ListRow, Notice, PageHeader, PageLoading, SelectField, TextField } from '../ui/components';
+import { errorSummary, fieldError, formError, isFormError, useAction, useAsync } from '../ui/hooks';
 import { VendorComplianceWarning } from './projects';
 import { useAuthed, useLive } from '../ui/session';
 import { applyRowOps, str, VoiceButton } from '../ui/voice';
@@ -180,41 +180,83 @@ function PoChip({ po, onChanged }: { po: ProcurementLine['pos'][number]; onChang
   );
 }
 
-function AssignPoPanel({ order, lines, onDone, onCancel }: { order: ProcurementOrder; lines: ProcurementLine[]; onDone: (o: ProcurementOrder) => void; onCancel: () => void }) {
+/** The PO the lines were just put on, for the "saved — open it" message. */
+interface SavedPo {
+  id: string;
+  poNumber: string;
+  lines: number;
+}
+
+/** Find the PO that the picked lines landed on by comparing their PO links before and after saving. */
+function savedPoFor(before: ProcurementLine[], after: ProcurementOrder): SavedPo | null {
+  const had = new Set(before.flatMap((l) => l.pos.map((p) => p.poLineId)));
+  const added = after.lines.filter((l) => before.some((b) => b.id === l.id)).flatMap((l) => l.pos.filter((p) => !had.has(p.poLineId)));
+  const first = added[0];
+  return first ? { id: first.purchaseOrderId, poNumber: first.poNumber, lines: added.filter((p) => p.purchaseOrderId === first.purchaseOrderId).length } : null;
+}
+
+const ASSIGN_PO_LABELS = { poNumber: 'PO #', vendorName: 'Vendor', lines: 'the lines' };
+
+function AssignPoPanel({ order, lines, onDone, onCancel }: { order: ProcurementOrder; lines: ProcurementLine[]; onDone: (o: ProcurementOrder, saved: SavedPo | null) => void; onCancel: () => void }) {
   const { api } = useAuthed();
   const listId = useId();
   const [poNumber, setPoNumber] = useState('');
+  // Until the buyer types their own number, the field shows the next number for this job.
+  const [numberTyped, setNumberTyped] = useState(false);
   const [vendor, setVendor] = useState('');
   const [eta, setEta] = useState('');
   const [yardId, setYardId] = useState(order.yards[0]?.id ?? '');
   // The next PO number for this job (or: numbers are given when the PO is emailed to the supplier).
   const next = useAsync(() => api.purchaseOrders.nextNumber(order.companyId, { siteId: order.siteId }), [api, order.companyId, order.siteId]);
   const held = !!next.data?.held;
+  const suggested = !held ? (next.data?.poNumber ?? '') : '';
+  useEffect(() => {
+    if (!numberTyped && suggested) setPoNumber(suggested);
+  }, [numberTyped, suggested]);
   const [rows, setRows] = useState(() =>
     Object.fromEntries(lines.map((l) => [l.id, { qty: String(l.qtyToBuy > 0 ? l.qtyToBuy : l.quantity), cost: l.unitCost == null ? '' : String(l.unitCost) }])),
   );
   const save = useAction(async () => {
+    const bad: Record<string, string> = {};
+    if (!held && !poNumber.trim()) bad.poNumber = 'Enter the PO number';
+    if (!vendor.trim()) bad.vendorName = 'Enter the vendor';
     const payload = lines.map((l) => {
       const r = rows[l.id]!;
       const qty = parseQty(r.qty);
-      if (qty == null) throw new Error(`Enter a quantity for ${formatLineNo(l.lineNo)}.`);
+      if (qty == null || qty <= 0) bad[`qty-${l.id}`] = `Enter a quantity for ${formatLineNo(l.lineNo)}`;
       const unitCost = r.cost.trim() === '' ? null : Number(r.cost.replace(/[$,]/g, ''));
-      if (unitCost != null && !Number.isFinite(unitCost)) throw new Error(`Enter a cost in dollars for ${formatLineNo(l.lineNo)}.`);
-      return { lineId: l.id, qty, unitCost };
+      if (unitCost != null && !(Number.isFinite(unitCost) && unitCost >= 0)) bad[`cost-${l.id}`] = `Enter a cost in dollars for ${formatLineNo(l.lineNo)}`;
+      return { lineId: l.id, qty: qty ?? 0, unitCost };
     });
-    onDone(await api.procurement.assignPo(order.orderId, { poNumber, vendorName: vendor, vendorEta: eta || null, yardId: yardId || null, lines: payload }));
+    if (Object.keys(bad).length) throw formError(bad);
+    // Kept the suggested job-style number: the server takes the next free count, so two buyers never get the same one.
+    const poNumberAuto = !held && !numberTyped && next.data?.style === 'JOB' && !!suggested && poNumber.trim() === suggested;
+    try {
+      const after = await api.procurement.assignPo(order.orderId, { poNumber, poNumberAuto, vendorName: vendor, vendorEta: eta || null, yardId: yardId || null, lines: payload });
+      onDone(after, savedPoFor(lines, after));
+    } catch (e) {
+      // The suggested number may have just been used by someone else: fetch a fresh one.
+      if (!numberTyped) void next.reload();
+      throw e;
+    }
   });
+  useEffect(() => {
+    if (save.error) focusFirstError();
+  }, [save.error]);
+  const lineError = (l: ProcurementLine) => fieldError(save.error, `qty-${l.id}`) ?? fieldError(save.error, `cost-${l.id}`);
+  const summary = errorSummary(save.error, ASSIGN_PO_LABELS);
 
   return (
     <Card title={`Add ${lines.length} line${lines.length === 1 ? '' : 's'} to a PO`}>
       <form
         className="flex flex-col gap-4"
+        noValidate
         onSubmit={(e) => {
           e.preventDefault();
           void save.run();
         }}
       >
-        <ErrorBanner error={save.error} />
+        {!isFormError(save.error) && <ErrorBanner error={save.error} />}
         <div className="flex justify-end">
           <VoiceButton
             target={{
@@ -232,7 +274,10 @@ function AssignPoPanel({ order, lines, onDone, onCancel }: { order: ProcurementO
               },
               current: () => ({ values: { poNumber, vendor, eta }, rows: lines.map((l) => ({ line: `L${l.lineNo}`, description: l.description, qty: rows[l.id]?.qty ?? '', cost: rows[l.id]?.cost ?? '' })) }),
               apply: (r) => {
-                if (r.set.poNumber !== undefined) setPoNumber(str(r.set.poNumber));
+                if (r.set.poNumber !== undefined) {
+                  setNumberTyped(true);
+                  setPoNumber(str(r.set.poNumber));
+                }
                 if (r.set.vendor !== undefined) setVendor(str(r.set.vendor));
                 if (r.set.eta !== undefined) setEta(str(r.set.eta));
                 setRows((prev) => {
@@ -247,6 +292,7 @@ function AssignPoPanel({ order, lines, onDone, onCancel }: { order: ProcurementO
               },
               snapshot: () => ({ poNumber, vendor, eta, rows }),
               restore: (s) => {
+                setNumberTyped(true);
                 setPoNumber(s.poNumber);
                 setVendor(s.vendor);
                 setEta(s.eta);
@@ -258,21 +304,36 @@ function AssignPoPanel({ order, lines, onDone, onCancel }: { order: ProcurementO
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <TextField
-              label="PO #"
-              required={!held}
+              label={held ? 'PO # (leave empty for a new PO)' : 'PO # (required)'}
               value={poNumber}
-              onChange={(e) => setPoNumber(e.target.value)}
+              onChange={(e) => {
+                setNumberTyped(true);
+                setPoNumber(e.target.value);
+              }}
               error={fieldError(save.error, 'poNumber')}
-              hint={held ? 'Leave empty for a new PO — its number is given when it’s emailed to the supplier. An existing PO # adds to that PO.' : 'Existing PO numbers add to that PO'}
+              hint={
+                held
+                  ? 'Its number is given when it’s emailed to the supplier. An existing PO # adds to that PO.'
+                  : !numberTyped && suggested && poNumber.trim() === suggested
+                    ? 'The next number for this job — a new PO. Type an existing PO # to add to that PO instead.'
+                    : 'An existing PO # adds to that PO; a new number starts a new PO.'
+              }
             />
-            {!held && next.data?.poNumber && poNumber.trim() !== next.data.poNumber && (
-              <button type="button" className="min-h-10 text-sm font-semibold text-brand-ink underline" onClick={() => setPoNumber(next.data!.poNumber)}>
-                Use the next number: {next.data.poNumber}
+            {!held && suggested && poNumber.trim() !== suggested && (
+              <button
+                type="button"
+                className="min-h-10 text-sm font-semibold text-brand-ink underline"
+                onClick={() => {
+                  setNumberTyped(false);
+                  setPoNumber(suggested);
+                }}
+              >
+                Use the next number: {suggested}
               </button>
             )}
           </div>
           <div>
-            <TextField label="Vendor" required list={listId} value={vendor} onChange={(e) => setVendor(e.target.value)} error={fieldError(save.error, 'vendorName')} />
+            <TextField label="Vendor (required)" list={listId} value={vendor} onChange={(e) => setVendor(e.target.value)} error={fieldError(save.error, 'vendorName')} />
             <datalist id={listId}>
               {order.vendors.map((v) => (
                 <option key={v} value={v} />
@@ -294,7 +355,7 @@ function AssignPoPanel({ order, lines, onDone, onCancel }: { order: ProcurementO
                 <th className="px-2 py-1">L#</th>
                 <th className="px-2 py-1">Description</th>
                 <th className="w-32 px-2 py-1">Qty on this PO</th>
-                <th className="w-36 px-2 py-1">Unit cost (CAD)</th>
+                <th className="w-36 px-2 py-1">Unit cost (CAD, pre-tax)</th>
               </tr>
             </thead>
             <tbody>
@@ -303,12 +364,14 @@ function AssignPoPanel({ order, lines, onDone, onCancel }: { order: ProcurementO
                   <td className="px-2 py-1 font-mono text-sm">{formatLineNo(l.lineNo)}</td>
                   <td className="px-2 py-1">
                     {l.description} <span className="text-sm text-muted">({formatQty(l.quantity)} {l.uom} ordered)</span>
+                    {lineError(l) && <span className="block text-sm font-medium text-danger">{lineError(l)}</span>}
                   </td>
                   <td className="px-2 py-1">
                     <input
                       aria-label={`Quantity for ${formatLineNo(l.lineNo)}`}
+                      aria-invalid={!!fieldError(save.error, `qty-${l.id}`)}
                       inputMode="decimal"
-                      className="min-h-11 w-full rounded-md border border-line bg-surface px-2 text-ink"
+                      className="min-h-11 w-full rounded-md border border-line bg-surface px-2 text-ink aria-[invalid=true]:border-danger"
                       value={rows[l.id]!.qty}
                       onChange={(e) => setRows({ ...rows, [l.id]: { ...rows[l.id]!, qty: e.target.value } })}
                     />
@@ -316,9 +379,10 @@ function AssignPoPanel({ order, lines, onDone, onCancel }: { order: ProcurementO
                   <td className="px-2 py-1">
                     <input
                       aria-label={`Unit cost for ${formatLineNo(l.lineNo)}`}
+                      aria-invalid={!!fieldError(save.error, `cost-${l.id}`)}
                       inputMode="decimal"
                       placeholder="$"
-                      className="min-h-11 w-full rounded-md border border-line bg-surface px-2 text-ink"
+                      className="min-h-11 w-full rounded-md border border-line bg-surface px-2 text-ink aria-[invalid=true]:border-danger"
                       value={rows[l.id]!.cost}
                       onChange={(e) => setRows({ ...rows, [l.id]: { ...rows[l.id]!, cost: e.target.value } })}
                     />
@@ -328,13 +392,14 @@ function AssignPoPanel({ order, lines, onDone, onCancel }: { order: ProcurementO
             </tbody>
           </table>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button type="submit" busy={save.busy}>
             Save PO
           </Button>
           <Button type="button" variant="secondary" onClick={onCancel}>
             Cancel
           </Button>
+          <FormErrorSummary message={summary} />
         </div>
       </form>
     </Card>
@@ -410,6 +475,7 @@ export function ProcurementOrderScreen() {
   const [loadError, setLoadError] = useState<unknown>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [panel, setPanel] = useState<'none' | 'po' | 'columns'>('none');
+  const [savedPo, setSavedPo] = useState<SavedPo | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -443,7 +509,9 @@ export function ProcurementOrderScreen() {
       return next;
     });
   const selectedLines = order.lines.filter((l) => selected.has(l.id));
+  // Ordered value = what the site asked for at the buyer's unit cost, before tax. POs show their totals with tax.
   const total = order.lines.reduce((a, l) => a + (l.status === 'CANCELLED' ? 0 : (l.extendedCost ?? 0)), 0);
+  const onPos = order.lines.reduce((a, l) => a + l.pos.reduce((b, p) => b + (p.unitCost == null ? 0 : p.qty * p.unitCost), 0), 0);
 
   return (
     <div className="flex flex-col gap-4">
@@ -470,19 +538,35 @@ export function ProcurementOrderScreen() {
         <AssignPoPanel
           order={order}
           lines={selectedLines}
-          onDone={(o) => {
+          onDone={(o, saved) => {
             setOrder(o);
             setSelected(new Set());
             setPanel('none');
+            setSavedPo(saved);
           }}
           onCancel={() => setPanel('none')}
         />
+      )}
+      {savedPo && panel === 'none' && (
+        <Notice tone="ok">
+          {poRef(savedPo.poNumber)} saved with {savedPo.lines} line{savedPo.lines === 1 ? '' : 's'}.{' '}
+          <Link href={paths.po(savedPo.id)} className="font-semibold text-brand-ink underline">
+            Open the PO
+          </Link>{' '}
+          — it shows whether it has gone to the vendor, and “Send to vendor” is there.
+        </Notice>
       )}
       {panel === 'columns' && <ColumnsPanel order={order} onChanged={() => void load()} onClose={() => setPanel('none')} />}
 
       <div className="sticky top-14 z-10 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface p-2">
         <span className="px-2 font-semibold text-ink">{selected.size} selected</span>
-        <Button disabled={!selected.size} onClick={() => setPanel('po')}>
+        <Button
+          disabled={!selected.size}
+          onClick={() => {
+            setSavedPo(null);
+            setPanel('po');
+          }}
+        >
           Add to PO…
         </Button>
         <Button variant="secondary" disabled={!selected.size} busy={rfq.busy} onClick={() => void rfq.run(true)}>
@@ -511,7 +595,7 @@ export function ProcurementOrderScreen() {
                   onChange={(e) => setSelected(e.target.checked ? new Set(live.map((l) => l.id)) : new Set())}
                 />
               </th>
-              {['L#', 'Description', 'Ordered', 'Yard', 'To buy', 'Status', 'PO / vendor / ETA', 'Unit cost', 'Extended'].map((h) => (
+              {['L#', 'Description', 'Ordered', 'Yard', 'To buy', 'Status', 'PO / vendor / ETA', 'Unit cost (pre-tax)', 'Ordered value (pre-tax)'].map((h) => (
                 <th key={h} className="px-2 py-2 font-semibold whitespace-nowrap">
                   {h}
                 </th>
@@ -580,7 +664,12 @@ export function ProcurementOrderScreen() {
           </tbody>
         </table>
       </div>
-      {total > 0 && <p className="text-right text-lg font-bold text-ink">Total (CAD): {formatCad(total)}</p>}
+      {(total > 0 || onPos > 0) && (
+        <div className="text-right text-ink">
+          {total > 0 && <p className="text-lg font-bold">Ordered value, pre-tax (CAD): {formatCad(total)}</p>}
+          {onPos > 0 && <p className="text-sm text-muted">On POs so far, pre-tax: {formatCad(onPos)} — the POs show their totals with tax.</p>}
+        </div>
+      )}
     </div>
   );
 }

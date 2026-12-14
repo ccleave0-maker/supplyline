@@ -5,9 +5,9 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
 import { formatQty, parseQty } from '../domain/inventory';
-import { formatLineNo } from '../domain/numbering';
+import { bolLineRef, formatLineNo } from '../domain/numbering';
 import {
-  BOL_STATUS_LABELS,
+  bolStatusLabel,
   DELETED_TYPE_LABELS,
   INVENTORY_STATUS_LABELS,
   type AvailableLot,
@@ -29,6 +29,7 @@ import {
   EmailLink,
   EmptyState,
   ErrorBanner,
+  FilterTabs,
   List,
   ListRow,
   Notice,
@@ -109,24 +110,22 @@ export function BolsScreen() {
         }
       />
       <ScanButton />
-      <div className="mb-4 flex gap-2" role="tablist">
-        {(
-          [
-            ['open', 'On the way'],
-            ['draft', 'Drafts'],
-            ['done', 'Done'],
-          ] as const
-        ).map(([k, label]) => (
-          <Button key={k} role="tab" aria-selected={status === k} variant={status === k ? 'primary' : 'secondary'} onClick={() => setStatus(k)}>
-            {label}
-          </Button>
-        ))}
+      <div className="mb-4">
+        <FilterTabs
+          tabs={[
+            { key: 'open', label: 'Issued & on the way' },
+            { key: 'draft', label: 'Drafts' },
+            { key: 'done', label: 'Done' },
+          ]}
+          value={status}
+          onChange={setStatus}
+        />
       </div>
       <ErrorBanner error={bols.error} onRetry={bols.reload} />
       {(bols.data?.length ?? 0) > 0 && (
         <ExportButtons
           title="Bills of lading"
-          subtitle={status === 'open' ? 'On the way' : status === 'draft' ? 'Drafts' : 'Done'}
+          subtitle={status === 'open' ? 'Issued & on the way' : status === 'draft' ? 'Drafts' : 'Done'}
           columns={[
             { key: 'bol', label: 'BOL' },
             { key: 'status', label: 'Status' },
@@ -136,7 +135,7 @@ export function BolsScreen() {
             { key: 'items', label: 'Items', align: 'right', width: 0.6 },
             { key: 'company', label: 'Company', width: 1.4 },
           ]}
-          rows={(bols.data ?? []).map((b) => ({ bol: b.label, status: BOL_STATUS_LABELS[b.status], route: b.route, pickup: b.scheduledDate, delivery: b.deliveryDate, items: b.lineCount, company: b.companyName }))}
+          rows={(bols.data ?? []).map((b) => ({ bol: b.label, status: bolStatusLabel(b), route: b.route, pickup: b.scheduledDate, delivery: b.deliveryDate, items: b.lineCount, company: b.companyName }))}
         />
       )}
       {bols.loading && !bols.data ? (
@@ -154,12 +153,12 @@ export function BolsScreen() {
                 </>
               }
               subtitle={[b.route, datesLabel(b), `${b.lineCount} item${b.lineCount === 1 ? '' : 's'}`, b.companyName].filter(Boolean).join(' · ')}
-              right={<Badge tone={statusTone(b.status)}>{BOL_STATUS_LABELS[b.status]}</Badge>}
+              right={<Badge tone={statusTone(b.status)}>{bolStatusLabel(b)}</Badge>}
             />
           ))}
         </List>
       ) : (
-        <EmptyState title={status === 'draft' ? 'No draft BOLs' : status === 'done' ? 'Nothing finished yet' : 'Nothing on the way'} />
+        <EmptyState title={status === 'draft' ? 'No draft BOLs' : status === 'done' ? 'Nothing finished yet' : 'Nothing issued or on the way'} />
       )}
     </div>
   );
@@ -238,6 +237,16 @@ type Pick = { on: boolean; qty: string; dropKey: string };
 let keySeq = 0;
 const newKey = () => `s${Date.now().toString(36)}${keySeq++}`;
 const newStop = (kind: StopDraft['kind'], date = '', time = ''): StopDraft => ({ key: newKey(), kind, locationId: '', plannedDate: date, plannedTime: time });
+/**
+ * The stops with a drop-off at this location: unchanged if it's already a drop, else it fills an
+ * empty drop stop, else a new drop is added at the end. Used by the milk-run card, typed-in items
+ * and "Add from a purchase order".
+ */
+function withDropAt<T extends StopDraft>(all: T[], locationId: string, date = '', time = ''): T[] {
+  if (!locationId || all.some((x) => x.kind === 'DROP' && x.locationId === locationId)) return all;
+  const empty = all.find((x) => x.kind === 'DROP' && !x.locationId);
+  return empty ? all.map((x) => (x.key === empty.key ? { ...x, locationId } : x)) : [...all, { ...newStop('DROP', date, time), locationId } as T];
+}
 
 export function BolEditScreen() {
   const params = useSearchParams();
@@ -251,8 +260,8 @@ export function BolEditScreen() {
   const [tripDate, setTripDate] = useState(params.get('date') ?? '');
   const [tripTime, setTripTime] = useState('');
   const [picks, setPicks] = useState<Record<string, Pick>>({});
-  /** Items typed in by hand (milk runs, extras not in inventory), each for a job and a drop stop */
-  const [extras, setExtras] = useState<{ key: string; description: string; qty: string; uom: string; siteId: string; dropKey: string }[]>([]);
+  /** Typed-in items (not from inventory: milk runs, extras), each for a job, picked up and dropped at a stop */
+  const [extras, setExtras] = useState<{ key: string; description: string; qty: string; uom: string; siteId: string; pickupKey: string; dropKey: string }[]>([]);
   const [addJob, setAddJob] = useState('');
   const [carrierId, setCarrierId] = useState('');
   const [driverName, setDriverName] = useState('');
@@ -265,9 +274,15 @@ export function BolEditScreen() {
   const [loadError, setLoadError] = useState<unknown>(null);
 
   const locs = useAsync(() => api.locations.list(), [api]);
+  // This company's jobs for typed-in items, loaded on their own so the full list's limit can't leave any out.
+  const companyJobs = useAsync(() => (companyId ? api.locations.list({ companyId, jobs: true }) : Promise.resolve([] as LocationItem[])), [api, companyId]);
   const carriers = useAsync(() => api.contacts.list({ type: 'TRUCKING' }), [api]);
   const trailers = useAsync(() => api.trailers.list(), [api]);
-  const locations = useMemo(() => [...(locs.data ?? []), ...extraLocations.filter((x) => !locs.data?.some((l) => l.id === x.id))], [locs.data, extraLocations]);
+  const locations = useMemo(() => {
+    const all = [...(locs.data ?? [])];
+    for (const x of [...(companyJobs.data ?? []), ...extraLocations]) if (!all.some((l) => l.id === x.id)) all.push(x);
+    return all;
+  }, [locs.data, companyJobs.data, extraLocations]);
   const drops = stops.filter((s) => s.kind === 'DROP');
 
   // Editing a draft: load it into the form.
@@ -284,7 +299,7 @@ export function BolEditScreen() {
         setTripDate(same ? (b.stops[0]?.plannedDate ?? '') : '');
         setTripTime(same ? (b.stops[0]?.plannedTime ?? '') : '');
         setPicks(Object.fromEntries(b.lines.filter((l) => l.lotId).map((l) => [l.lotId!, { on: true, qty: String(l.qty), dropKey: l.dropStopId }])));
-        setExtras(b.lines.filter((l) => l.manual).map((l) => ({ key: l.id, description: l.description, qty: String(l.qty), uom: l.uom, siteId: l.finalSiteId ?? '', dropKey: l.dropStopId })));
+        setExtras(b.lines.filter((l) => l.manual).map((l) => ({ key: l.id, description: l.description, qty: String(l.qty), uom: l.uom, siteId: l.finalSiteId ?? '', pickupKey: l.pickupStopId, dropKey: l.dropStopId })));
         setCarrierId(b.carrier?.id ?? '');
         setDriverName(b.driverName ?? '');
         setTruckUnit(b.truckUnit ?? '');
@@ -349,7 +364,10 @@ export function BolEditScreen() {
       const qty = parseQty(x.qty);
       if (qty == null || qty <= 0) throw new Error(`Enter a quantity for ${x.description}.`);
       const jobDrop = drops.find((d) => locations.find((l) => l.id === d.locationId)?.siteId === x.siteId)?.key;
-      lines.push({ manual: { description: x.description.trim(), uom: x.uom.trim() || 'EA', siteId: x.siteId || null }, qty, pickupKey: firstPickup, dropKey: x.dropKey || jobDrop || drops[drops.length - 1]?.key || '' });
+      // A stop that was removed since falls back to the first pickup / the job's drop.
+      const pickupKey = stops.some((st) => st.kind === 'PICKUP' && st.key === x.pickupKey) ? x.pickupKey : firstPickup;
+      const dropKey = drops.some((d) => d.key === x.dropKey) ? x.dropKey : jobDrop || drops[drops.length - 1]?.key || '';
+      lines.push({ manual: { description: x.description.trim(), uom: x.uom.trim() || 'EA', siteId: x.siteId || null }, qty, pickupKey, dropKey });
     }
     if (stops.some((s) => !s.locationId)) throw new Error('Choose a location for every stop.');
     return {
@@ -374,7 +392,7 @@ export function BolEditScreen() {
     const input = buildInput();
     const b = id ? await api.bols.update(id, input) : await api.bols.create(input);
     if (issue) await api.bols.issue(b.id);
-    router.replace(paths.bol(b.id));
+    router.replace(issue ? `${paths.bol(b.id)}&issued=1` : paths.bol(b.id));
   });
 
   if (loadError) return <ErrorBanner error={loadError} />;
@@ -412,6 +430,10 @@ export function BolEditScreen() {
     setSameDate(v);
   };
   const picked = Object.values(picks).filter((p) => p.on).length + extras.filter((x) => x.description.trim()).length;
+  /** Jobs a typed-in item can be for: this company's jobs (and any job already a drop-off on this load). */
+  const jobChoices = locations.filter((l) => l.siteType === 'JOB' && !!l.siteId && (l.companyId === companyId || drops.some((d) => d.locationId === l.id)));
+  // Not blocking: issuing without a date or a driver / trucking company is allowed, but say so.
+  const missing = [!(sameDate ? tripDate : stops.every((st) => st.plannedDate)) && 'a date', !driverName.trim() && !carrierId && 'a driver or trucking company'].filter(Boolean);
 
   return (
     <div className="flex flex-col gap-4 pb-28">
@@ -491,7 +513,7 @@ export function BolEditScreen() {
             onChange={toggleSameDate}
           />
           {sameDate && (
-            <div className="mt-2 grid grid-cols-2 gap-2 pl-9">
+            <div className="mt-2 grid gap-2 sm:grid-cols-2 sm:pl-9">
               <TextField label="Date" type="date" value={tripDate} onChange={(e) => setTripDate(e.target.value)} />
               <TextField label="Time (optional)" type="time" value={tripTime} onChange={(e) => setTripTime(e.target.value)} />
             </div>
@@ -504,21 +526,22 @@ export function BolEditScreen() {
                 <span className="font-bold text-ink">
                   Stop {i + 1}: {s.kind === 'PICKUP' ? 'Pick up' : 'Drop off'}
                 </span>
-                <span className="flex gap-1">
-                  <Button type="button" variant="ghost" aria-label="Move up" disabled={i === 0} onClick={() => moveStop(i, -1)}>
-                    ↑
+                <span className="flex flex-wrap gap-1">
+                  <Button type="button" variant="ghost" className="px-2" aria-label={`Up: move stop ${i + 1} up`} disabled={i === 0} onClick={() => moveStop(i, -1)}>
+                    <span aria-hidden="true">↑</span> Up
                   </Button>
-                  <Button type="button" variant="ghost" aria-label="Move down" disabled={i === stops.length - 1} onClick={() => moveStop(i, 1)}>
-                    ↓
+                  <Button type="button" variant="ghost" className="px-2" aria-label={`Down: move stop ${i + 1} down`} disabled={i === stops.length - 1} onClick={() => moveStop(i, 1)}>
+                    <span aria-hidden="true">↓</span> Down
                   </Button>
                   <Button
                     type="button"
                     variant="ghost"
-                    aria-label="Remove stop"
+                    className="px-2"
+                    aria-label={`Remove stop ${i + 1}`}
                     disabled={stops.filter((x) => x.kind === s.kind).length < 2}
                     onClick={() => setStops((all) => all.filter((x) => x.key !== s.key))}
                   >
-                    ✕
+                    <span aria-hidden="true">✕</span> Remove
                   </Button>
                 </span>
               </div>
@@ -530,7 +553,7 @@ export function BolEditScreen() {
                 onAdded={(l) => setExtraLocations((x) => [...x, l])}
               />
               {!sameDate && (
-                <div className="mt-2 grid grid-cols-2 gap-2">
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
                   <TextField
                     label={s.kind === 'PICKUP' ? 'Pickup date' : 'Delivery date'}
                     type="date"
@@ -571,12 +594,7 @@ export function BolEditScreen() {
               if (empty) next = next.map((x) => (x.key === empty.key ? { ...x, locationId: locId } : x));
               else next = [newStop('PICKUP', tripDate, tripTime) as StopDraft, ...next].map((x, i) => (i === 0 ? { ...x, locationId: locId } : x));
             }
-            if (jobLoc && !next.some((x) => x.kind === 'DROP' && x.locationId === jobLoc)) {
-              const emptyDrop = next.find((x) => x.kind === 'DROP' && !x.locationId);
-              if (emptyDrop) next = next.map((x) => (x.key === emptyDrop.key ? { ...x, locationId: jobLoc } : x));
-              else next = [...next, { ...newStop('DROP', tripDate, tripTime), locationId: jobLoc }];
-            }
-            return next;
+            return jobLoc ? withDropAt(next, jobLoc, tripDate, tripTime) : next;
           });
           setPicks((p) => ({ ...p, ...Object.fromEntries(add.lots.map((l) => [l.lotId, { on: true, qty: String(l.qty), dropKey: '' }])) }));
         }}
@@ -675,7 +693,9 @@ export function BolEditScreen() {
         })}
 
       <Card title="Milk run: jobs on this load">
-        <p className="text-sm text-muted">Add each job the truck drops at. Its material shows under the pickups above (and “Add from a purchase order”); anything not in inventory can be typed in below. The BOL prints a section for each job.</p>
+        <p className="text-sm text-muted">
+          Add each job the truck drops at. Its material shows under the pickups above (and “Add from a purchase order”). Items that aren’t in inventory go under “Typed-in items” below. The BOL prints a section for each job.
+        </p>
         <div className="mt-2 grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
           <SelectField
             label="Add a job"
@@ -689,36 +709,77 @@ export function BolEditScreen() {
             variant="secondary"
             disabled={!addJob}
             onClick={() => {
-              setStops((all) => {
-                const empty = all.find((x) => x.kind === 'DROP' && !x.locationId);
-                return empty ? all.map((x) => (x.key === empty.key ? { ...x, locationId: addJob } : x)) : [...all, { ...newStop('DROP', tripDate, tripTime), locationId: addJob }];
-              });
+              setStops((all) => withDropAt(all, addJob, tripDate, tripTime));
               setAddJob('');
             }}
           >
             Add drop-off
           </Button>
         </div>
-        <p className="mt-4 font-semibold text-ink">Typed-in items (not from inventory)</p>
-        {extras.map((x, i) => (
-          <div key={x.key} className="mt-2 grid gap-2 rounded-lg border border-line p-2 sm:grid-cols-[2fr_6rem_5rem_1fr_auto] sm:items-end">
-            <TextField label="Item" value={x.description} onChange={(e) => setExtras((all) => all.map((y, j) => (j === i ? { ...y, description: e.target.value } : y)))} />
-            <TextField label="Qty" inputMode="decimal" value={x.qty} onChange={(e) => setExtras((all) => all.map((y, j) => (j === i ? { ...y, qty: e.target.value } : y)))} />
-            <TextField label="Unit" value={x.uom} onChange={(e) => setExtras((all) => all.map((y, j) => (j === i ? { ...y, uom: e.target.value } : y)))} />
-            <SelectField
-              label="For job"
-              placeholder="Choose"
-              value={x.siteId}
-              onChange={(e) => setExtras((all) => all.map((y, j) => (j === i ? { ...y, siteId: e.target.value, dropKey: '' } : y)))}
-              options={drops.map((d) => locations.find((l) => l.id === d.locationId)).filter((l): l is LocationItem => !!l?.siteId).map((l) => ({ value: l.siteId!, label: l.businessName }))}
-            />
-            <Button type="button" variant="ghost" aria-label="Remove item" onClick={() => setExtras((all) => all.filter((_, j) => j !== i))}>
-              ✕
-            </Button>
-          </div>
-        ))}
-        <Button type="button" variant="secondary" className="mt-2" onClick={() => setExtras((all) => [...all, { key: newKey(), description: '', qty: '', uom: 'EA', siteId: '', dropKey: '' }])}>
-          + Type in an item
+      </Card>
+
+      <Card title="Typed-in items (not from inventory)">
+        <p className="text-sm text-muted">
+          Extras that aren’t in inventory (a rental, a part bought on the way, another job’s drop on a milk run). Type each one in and pick the job it’s for: the job is added as a drop-off if it isn’t one yet. Typed-in items print on the BOL and are received like the rest, but no stock is moved.
+        </p>
+        {extras.map((x, i) => {
+          const setX = (patch: Partial<(typeof extras)[number]>) => setExtras((all) => all.map((y, j) => (j === i ? { ...y, ...patch } : y)));
+          const pickups = stops.filter((st) => st.kind === 'PICKUP');
+          return (
+            <div key={x.key} className="mt-2 rounded-lg border border-line p-2">
+              <div className="grid gap-2 sm:grid-cols-[2fr_6rem_5rem_1fr_auto] sm:items-end">
+                <TextField label="Item" value={x.description} onChange={(e) => setX({ description: e.target.value })} />
+                <TextField label="Qty" inputMode="decimal" value={x.qty} onChange={(e) => setX({ qty: e.target.value })} />
+                <TextField label="Unit" value={x.uom} onChange={(e) => setX({ uom: e.target.value })} />
+                <SelectField
+                  label="For job"
+                  placeholder="Choose a job"
+                  value={x.siteId}
+                  onChange={(e) => {
+                    const siteId = e.target.value;
+                    const loc = jobChoices.find((l) => l.siteId === siteId);
+                    // Picking a job that isn't a drop-off yet adds that drop-off, and drops the item there.
+                    const next = loc ? withDropAt(stops, loc.id, tripDate, tripTime) : stops;
+                    if (next !== stops) setStops(next);
+                    setX({ siteId, dropKey: next.find((st) => st.kind === 'DROP' && st.locationId === loc?.id)?.key ?? '' });
+                  }}
+                  options={jobChoices.map((l) => ({ value: l.siteId!, label: l.businessName }))}
+                />
+                <Button type="button" variant="ghost" aria-label={`Remove typed-in item ${i + 1}`} onClick={() => setExtras((all) => all.filter((_, j) => j !== i))}>
+                  <span aria-hidden="true">✕</span>
+                </Button>
+              </div>
+              {(pickups.length > 1 || drops.length > 1) && (
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  {pickups.length > 1 && (
+                    <SelectField
+                      label="Pick up at"
+                      value={pickups.some((st) => st.key === x.pickupKey) ? x.pickupKey : (pickups[0]?.key ?? '')}
+                      onChange={(e) => setX({ pickupKey: e.target.value })}
+                      options={pickups.map((st) => ({ value: st.key, label: `Stop ${stops.indexOf(st) + 1}: ${stopName(st)}` }))}
+                    />
+                  )}
+                  {drops.length > 1 && (
+                    <SelectField
+                      label="Drop at"
+                      placeholder="The job’s drop-off"
+                      value={drops.some((d) => d.key === x.dropKey) ? x.dropKey : ''}
+                      onChange={(e) => setX({ dropKey: e.target.value })}
+                      options={drops.map((d) => ({ value: d.key, label: `Stop ${stops.indexOf(d) + 1}: ${stopName(d)}` }))}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        <Button
+          type="button"
+          variant="secondary"
+          className="mt-2"
+          onClick={() => setExtras((all) => [...all, { key: newKey(), description: '', qty: '', uom: 'EA', siteId: '', pickupKey: stops.find((st) => st.kind === 'PICKUP')?.key ?? '', dropKey: '' }])}
+        >
+          + Add a typed-in item
         </Button>
       </Card>
 
@@ -747,18 +808,20 @@ export function BolEditScreen() {
         </div>
       </Card>
 
-      <div className="sl-action-bar fixed inset-x-0 z-10 border-t border-line bg-surface p-3 lg:static lg:border-0 lg:bg-transparent lg:p-0">
+      <p className="text-sm text-muted" role="status">
+        {picked ? `${picked} item${picked === 1 ? '' : 's'} loaded.` : 'No items yet: save it as a planned load to book the truck, and add items later.'}
+        {picked > 0 && missing.length > 0 && ` No ${missing.join(' or ')} yet — you can still issue it and add them later.`}
+      </p>
+
+      <div className="sl-action-bar fixed inset-x-0 z-10 border-t border-line bg-surface px-3 py-2 lg:static lg:border-0 lg:bg-transparent lg:p-0">
         <ErrorBanner error={save.error} />
-        <div className="flex flex-wrap items-center gap-2">
-          <Button busy={save.busy} disabled={!picked} onClick={() => void save.run(true)}>
-            Issue BOL
+        <div className="flex items-center gap-2">
+          <Button className="flex-1 lg:flex-none" busy={save.busy} disabled={!picked} onClick={() => void save.run(true)}>
+            Issue BOL{picked ? ` (${picked})` : ''}
           </Button>
-          <Button variant="secondary" busy={save.busy} onClick={() => void save.run(false)}>
+          <Button className="flex-1 lg:flex-none" variant="secondary" busy={save.busy} onClick={() => void save.run(false)}>
             {picked ? 'Save draft' : 'Save as planned load'}
           </Button>
-          <span className="text-sm text-muted">
-            {picked ? `${picked} item${picked === 1 ? '' : 's'} loaded` : 'No items yet: save it as a planned load to book the truck, add items later.'}
-          </span>
         </div>
       </div>
     </div>
@@ -769,13 +832,16 @@ export function BolEditScreen() {
 // One BOL
 // ---------------------------------------------------------------------------
 export function BolScreen() {
-  const id = useSearchParams().get('id') ?? '';
+  const params = useSearchParams();
+  const id = params.get('id') ?? '';
   const router = useRouter();
   const platform = usePlatform();
   const { api } = useAuthed();
   const bol = useAsync(() => api.bols.get(id), [api, id]);
   useLive(() => void bol.reload());
   const [confirmCancel, setConfirmCancel] = useState(false);
+  /** What just happened (issued / on the way), so the page says so. */
+  const [done, setDone] = useState(params.get('issued') === '1' ? 'issued' : '');
 
   const fileName = (b: BolDetail) => `${b.label.replace(/[#\s]+/g, '-')}.pdf`;
   const savePdf = useAction(async (b: BolDetail) => platform.files.saveFile(fileName(b), await api.bols.pdf(b.id)));
@@ -783,10 +849,12 @@ export function BolScreen() {
   const issue = useAction(async (ship: boolean) => {
     await api.bols.issue(id, ship);
     await bol.reload();
+    setDone(ship ? 'shipped' : 'issued');
   });
   const ship = useAction(async () => {
     await api.bols.ship(id);
     await bol.reload();
+    setDone('shipped');
   });
   const cancel = useAction(async () => {
     await api.bols.cancel(id);
@@ -815,12 +883,19 @@ export function BolScreen() {
         subtitle={[b.companyName, b.route, datesLabel(b)].filter(Boolean).join(' · ')}
         actions={
           <>
-            {b.shippedAt && <Badge tone="ok">Shipped {new Date(b.shippedAt).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' })}</Badge>}
-            <Badge tone={statusTone(b.status)}>{BOL_STATUS_LABELS[b.status]}</Badge>
+            {b.shippedAt && <Badge tone="ok">Truck left {new Date(b.shippedAt).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' })}</Badge>}
+            <Badge tone={statusTone(b.status)}>{bolStatusLabel(b)}</Badge>
           </>
         }
       />
       <ErrorBanner error={actionError} />
+      {done === 'issued' && b.status === 'ISSUED' && !b.shippedAt && (
+        <Notice tone="ok">
+          {b.label} issued. Print it for the driver, then tap “Truck has left – mark on the way” when the truck leaves.
+          {(!b.driverName && !b.carrier) || !b.scheduledDate ? ` No ${[!b.scheduledDate && 'date', !b.driverName && !b.carrier && 'driver or trucking company'].filter(Boolean).join(' or ')} set yet.` : ''}
+        </Notice>
+      )}
+      {done === 'shipped' && b.shippedAt && <Notice tone="ok">{b.label} is on the way. The jobs it drops at have been told.</Notice>}
 
       <div className="flex flex-wrap gap-2">
         {b.status !== 'DRAFT' && (
@@ -841,16 +916,16 @@ export function BolScreen() {
         {b.canIssue && (
           <>
             <Button busy={issue.busy} onClick={() => void issue.run(true)}>
-              Issue & mark shipped
+              Issue – truck has left (on the way)
             </Button>
             <Button variant="secondary" busy={issue.busy} onClick={() => void issue.run(false)}>
-              Issue only (not left yet)
+              Issue – truck not left yet
             </Button>
           </>
         )}
         {b.canShip && (
           <Button busy={ship.busy} onClick={() => void ship.run()}>
-            🚚 Mark shipped – truck has left
+            🚚 Truck has left – mark on the way
           </Button>
         )}
         {b.canEdit && b.status === 'DRAFT' && (
@@ -949,7 +1024,7 @@ export function BolScreen() {
                   <span className="min-w-0">
                     <span className="block font-semibold text-ink">{l.description}</span>
                     <span className="block text-sm text-muted">
-                      {l.orderLabel ? `${l.orderLabel} ${formatLineNo(l.orderLineNo ?? 0)}` : 'Added item'}{l.finalSiteLabel && ` · for ${l.finalSiteLabel}`}
+                      {bolLineRef(l)}{l.finalSiteLabel && ` · for ${l.finalSiteLabel}`}
                       {l.poNumber && ` · PO ${l.poNumber}`}
                     </span>
                   </span>
@@ -1162,7 +1237,7 @@ export function ReceiveBolScreen() {
 
       {bol && (
         <>
-          <Card title={bol.label} actions={<Badge tone={statusTone(bol.status)}>{BOL_STATUS_LABELS[bol.status]}</Badge>}>
+          <Card title={bol.label} actions={<Badge tone={statusTone(bol.status)}>{bolStatusLabel(bol)}</Badge>}>
             <p className="text-muted">
               {bol.companyName} · {bol.route}
             </p>
@@ -1201,7 +1276,7 @@ export function ReceiveBolScreen() {
               return (
                 <Card key={l.id} className={cx((s.damaged || short) && 'border-danger')}>
                   <p className="text-sm font-semibold text-muted">
-                    {l.orderLabel ? `${l.orderLabel} ${formatLineNo(l.orderLineNo ?? 0)}` : 'Added item'}{l.finalSiteLabel && ` · for ${l.finalSiteLabel}`}
+                    {bolLineRef(l)}{l.finalSiteLabel && ` · for ${l.finalSiteLabel}`}
                   </p>
                   <p className="text-lg font-semibold text-ink">{l.description}</p>
                   <p className="mb-2 text-ink">

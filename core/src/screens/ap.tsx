@@ -5,7 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
 import { formatCad } from '../domain/inventory';
-import { AP_STATUS_LABELS, type ApInvoiceDetail, type ApStatus, type ApInvoiceSummary } from '../models';
+import { AP_STATUS_LABELS, REJECTION_RECIPIENT_LABELS, type ApInvoiceDetail, type ApStatus, type ApInvoiceSummary } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
 import { Badge, Button, ButtonLink, Card, cx, EmptyState, ErrorBanner, FilterTabs, Notice, PageHeader, PageLoading, SelectField, TextArea, TextField } from '../ui/components';
@@ -321,7 +321,19 @@ export function ApInvoiceScreen() {
         back={paths.ap()}
         title={`${inv.kind === 'CREDIT' ? 'Credit' : 'Invoice'} ${inv.invoiceNumber ?? '(no number)'}`}
         subtitle={[inv.vendorName, inv.poNumber && `PO ${inv.poNumber}`, inv.target].filter(Boolean).join(' · ')}
-        actions={<Badge tone={tone(inv.status)}>{AP_STATUS_LABELS[inv.status]}</Badge>}
+        actions={
+          <>
+            <Badge tone={tone(inv.status)}>{AP_STATUS_LABELS[inv.status]}</Badge>
+            {inv.poNumber && (
+              <>
+                {' '}
+                <Link href={paths.repository({ q: inv.poNumber })} className="text-sm text-brand-ink underline">
+                  PO {inv.poNumber} in the repository
+                </Link>
+              </>
+            )}
+          </>
+        }
       />
       {inv && inv.receivingReports.length > 0 && (
         <Card title={`Receiving reports (${inv.receivingReports.length})`}>
@@ -501,17 +513,18 @@ export function ApInvoiceScreen() {
         )}
       </Card>
 
+      {inv.rejectionLetter && <RejectionLetterCard inv={inv} />}
+
       {inv.can.sendRejection && (
-        <Card title="Send the rejection to the vendor" className="border-danger">
-          {inv.rejectionSentTo ? (
-            <p className="text-ink">
-              {inv.rejectionSentAt ? 'Sent' : 'Waiting in Emails to review'} — {inv.rejectionSentTo}
-            </p>
-          ) : (
-            <p className="text-ink">{inv.vendorApContact ? `Goes to ${inv.vendorApContact.name}${inv.vendorApContact.email ? ` (${inv.vendorApContact.email})` : ' — no email on file'}.` : 'No accounts contact for this vendor yet. Add one in Contacts (tick “Send invoice rejections to this person”), or type an email.'}</p>
-          )}
+        <Card title={inv.rejectionLetter?.state === 'SENT' || inv.rejectionLetter?.state === 'HANDLED' ? 'Send the rejection letter again' : 'Send the rejection letter'}>
+          <p className="text-ink">
+            {inv.rejectionRecipient
+              ? `Goes to ${inv.rejectionRecipient.name} (${inv.rejectionRecipient.email}), ${REJECTION_RECIPIENT_LABELS[inv.rejectionRecipient.source]}, with the letter and a copy of the invoice attached.`
+              : 'No email address for this vendor yet. Type one in “Send to”, or add it in Contacts (tick “Send invoice rejections to this person” for the accounts contact).'}
+          </p>
+          {inv.rejectionRecipient?.review && <p className="mt-1 text-sm text-muted">Check the address first: {inv.rejectionRecipient.review}</p>}
           <div className="mt-2 flex flex-wrap items-end gap-2">
-            <TextField label="Send to (optional)" type="email" value={rejectTo} onChange={(e) => setRejectTo(e.target.value)} placeholder={inv.vendorApContact?.email ?? 'accounts@vendor.com'} />
+            <TextField label="Send to (optional)" type="email" value={rejectTo} onChange={(e) => setRejectTo(e.target.value)} placeholder={inv.rejectionRecipient?.email ?? 'accounts@vendor.com'} />
             <Button busy={act.busy} onClick={() => void act.run(() => api.ap.sendRejection(inv.id, { to: rejectTo.trim() || null }))}>
               Send rejection
             </Button>
@@ -568,6 +581,81 @@ export function ApInvoiceScreen() {
 
       {inv.can.edit && <EditDetails key={`${inv.id}-${inv.issues.length}-${inv.status}`} inv={inv} onSaved={setInv} />}
     </div>
+  );
+}
+
+/**
+ * Where the rejection letter is: sent (to whom, when), waiting in Emails to review, or no supplier email
+ * yet. Links to Emails to review and Contacts only for people allowed there; everyone else is pointed at
+ * the “Send to” box below (AP can always send it from the invoice).
+ */
+function RejectionLetterCard({ inv }: { inv: ApInvoiceDetail }) {
+  const { me } = useAuthed();
+  const r = inv.rejectionLetter!;
+  const when = (at: string) => new Date(at).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' });
+  const canReview = can(me.user, 'email:review');
+  const canFixContact = can(me.user, 'contact:edit');
+  const fixHref = inv.vendorContactId ? paths.contactEdit(inv.vendorContactId) : paths.contactNew();
+  const review = (
+    <Link href={paths.emails()} className="font-semibold text-brand-ink underline">
+      Emails to review
+    </Link>
+  );
+  const sendBelow = inv.can.sendRejection ? 'type the address in “Send to” below and press “Send rejection”' : 'ask AP to send it from this invoice';
+  const earlier = r.sentBefore && (
+    <span className="mt-1 block text-sm text-muted">
+      An earlier copy was sent to {r.sentBefore.to ?? 'the vendor'} on {when(r.sentBefore.at)}.
+    </span>
+  );
+  return (
+    <Card title="Rejection letter to the vendor" className={r.state === 'NO_EMAIL' || r.state === 'FAILED' ? 'border-danger' : undefined}>
+      {r.state === 'SENT' && (
+        <p role="status" className="text-ink">
+          <span aria-hidden="true" className="font-bold text-ok">
+            ✓{' '}
+          </span>
+          Rejection letter sent to {r.to ?? 'the vendor'}
+          {r.at && ` on ${when(r.at)}`}.
+        </p>
+      )}
+      {r.state === 'HANDLED' && (
+        <p className="text-ink">
+          {r.to ?? 'Handled outside Bowron'}
+          {r.at && ` — ${when(r.at)}`}.
+        </p>
+      )}
+      {r.state === 'HELD' && (
+        <p className="text-ink">
+          Waiting in {canReview ? review : 'Emails to review'}
+          {r.to && ` — to ${r.to}`}. It goes out when someone who reviews emails sends it{canReview ? ' from there' : ''}
+          {inv.rejectionRecipient?.review && ` (${inv.rejectionRecipient.review.replace(/\.$/, '')})`}. {inv.can.sendRejection && 'Or send it now with “Send rejection” below.'}
+          {earlier}
+        </p>
+      )}
+      {r.state === 'NO_EMAIL' && (
+        <p className="text-ink">
+          No supplier email address on file, so the letter hasn’t gone. To send it, {sendBelow}
+          {canFixContact && (
+            <>
+              {' '}
+              (or{' '}
+              <Link href={fixHref} className="font-semibold text-brand-ink underline">
+                {inv.vendorContactId ? 'add the supplier’s email to their contact' : 'add the supplier in Contacts'}
+              </Link>
+              {canReview ? <>, then send it from {review}</> : ' first'})
+            </>
+          )}
+          .{earlier}
+        </p>
+      )}
+      {r.state === 'FAILED' && (
+        <p className="text-danger">
+          The rejection letter could not be sent{r.to && ` to ${r.to}`}. Check the address and send it again below
+          {canReview && <>, or from {review}</>}.{earlier}
+        </p>
+      )}
+      {r.state === 'NONE' && <p className="text-ink">The rejection letter hasn’t been sent yet. {inv.can.sendRejection ? 'Send it below.' : 'AP can send it from this invoice.'}</p>}
+    </Card>
   );
 }
 

@@ -3,7 +3,7 @@
 // people get the delivery notices.
 
 export const NOTIFY_EVENTS = [
-  { key: 'BOL_SHIPPED', label: 'BOL shipped — the truck has left', defaultOn: true },
+  { key: 'BOL_SHIPPED', label: 'BOL on the way — the truck has left', defaultOn: true },
   { key: 'BOL_DELIVERED', label: 'Delivered / received on site', defaultOn: true },
   { key: 'DELIVERY_PROBLEM', label: 'Short or damaged delivery', defaultOn: true },
   { key: 'DELIVERY_TOMORROW', label: 'Delivery tomorrow (reminder)', defaultOn: true },

@@ -116,6 +116,14 @@ import type {
   PoApprovalInput,
   PoDashboard,
   PoDetail,
+  CostCodeUpdateInput,
+  JobCostsView,
+  MissingInvoiceInput,
+  MissingInvoiceResult,
+  MyJob,
+  RepositoryQuery,
+  RepositoryResult,
+  UnmatchedInvoice,
   PoNumbering,
   PoNumberingView,
   PoNumberSuggestion,
@@ -590,7 +598,7 @@ export function createApi(opts: ApiClientOptions) {
       reopen: (id: string) => post<PoDetail>(`/purchase-orders/${enc(id)}/reopen`),
       postLoad: (id: string, input: PostPoLoadInput) => post<{ bolId: string }>(`/purchase-orders/${enc(id)}/post-load`, input),
       setEta: (id: string, expectedDate: string | null) => put<PoDetail>(`/purchase-orders/${enc(id)}/eta`, { expectedDate }),
-      sendToVendor: (id: string) => post<{ state: string; po: PoDetail }>(`/purchase-orders/${enc(id)}/send-vendor`),
+      sendToVendor: (id: string) => post<{ state: string; to?: string | null; po: PoDetail }>(`/purchase-orders/${enc(id)}/send-vendor`),
       pdf: (id: string, packing = false) => requestBlob(`/purchase-orders/${enc(id)}/pdf${packing ? '?packing=1' : ''}`),
     },
     vendors: (companyId: string) => get<{ id: string; name: string; contactId: string | null }[]>(`/companies/${enc(companyId)}/vendors`),
@@ -628,7 +636,8 @@ export function createApi(opts: ApiClientOptions) {
       import: (input: EquipmentImportInput) => post<EquipmentImportResult>('/equipment/import', input),
     },
     locations: {
-      list: (f: { q?: string; includeInactive?: boolean } = {}) => get<LocationItem[]>('/locations', f),
+      /** companyId + jobs: one company's job locations */
+      list: (f: { q?: string; includeInactive?: boolean; companyId?: string; jobs?: boolean } = {}) => get<LocationItem[]>('/locations', f),
       get: (id: string) => get<LocationItem>(`/locations/${enc(id)}`),
       /** auto = typed in while building a BOL */
       create: (input: LocationInput, auto = false) => post<LocationItem>(auto ? '/locations?source=auto' : '/locations', input),
@@ -825,7 +834,24 @@ export function createApi(opts: ApiClientOptions) {
       list: (companyId: string, siteId?: string) => get<CostCodeItem[]>(`/companies/${enc(companyId)}/cost-codes`, { siteId }),
       create: (companyId: string, input: CostCodeInput) => post<CostCodeItem>(`/companies/${enc(companyId)}/cost-codes`, input),
       remove: (companyId: string, id: string) => del<{ ok: true }>(`/companies/${enc(companyId)}/cost-codes/${enc(id)}`),
+      /** Change a code's description or category */
+      update: (companyId: string, id: string, input: CostCodeUpdateInput) => patch<CostCodeItem>(`/companies/${enc(companyId)}/cost-codes/${enc(id)}`, input),
     },
+    /** Order & invoice repository (company-wide, or one job with siteId) */
+    repository: {
+      list: (f: RepositoryQuery = {}) => get<RepositoryResult>('/repository', { ...f, status: f.status?.join(',') || undefined } as Query),
+      unmatched: (f: { companyId?: string | null; q?: string } = {}) => get<UnmatchedInvoice[]>('/repository/unmatched', f),
+      /** "Missing invoice": email the vendor asking for it */
+      requestInvoice: (poId: string, input: MissingInvoiceInput = {}) => post<MissingInvoiceResult>(`/purchase-orders/${enc(poId)}/request-invoice`, input),
+      /** A copy of a PO in the repository (packing: the copy without prices) — works for AP too */
+      poPdf: (poId: string, packing = false) => requestBlob(`/repository/purchase-orders/${enc(poId)}/pdf${packing ? '?packing=1' : ''}`),
+      /** A copy of a BOL that moved a PO in the repository */
+      bolPdf: (poId: string, bolId: string) => requestBlob(`/repository/purchase-orders/${enc(poId)}/bols/${enc(bolId)}/pdf`),
+    },
+    /** PM view of a job: "Job costs & materials" */
+    jobCosts: (siteId: string) => get<JobCostsView>(`/sites/${enc(siteId)}/job-costs`),
+    /** Jobs I'm the project manager of */
+    myJobs: () => get<MyJob[]>('/me/jobs'),
     yard: {
       stockChecks: () => get<StockCheckOrder[]>('/yard/stock-check'),
       stockCheck: (orderId: string) => get<StockCheckOrder>(`/yard/stock-check/${enc(orderId)}`),

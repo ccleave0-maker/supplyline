@@ -45,6 +45,10 @@ function useNavCatalog(): NavItem[] {
   if (me && can(me.user, 'ap:work')) side.push({ href: paths.ap(), label: 'Vendor invoices (AP)', icon: '🧾', match: (p) => p.startsWith('/ap') || p.startsWith('/accounting') });
   if (me && can(me.user, 'ar:work')) side.push({ href: paths.ar(), label: 'Billing (AR)', icon: '💲', match: (p) => p.startsWith('/ar') || p.startsWith('/customers') });
   if (me && can(me.user, 'po:view')) side.push({ href: paths.pos(), label: 'Purchase orders', icon: '📑', match: (p) => p.startsWith('/purchase-orders') });
+  // The order & invoice repository: procurement, AP, reports, and project managers (their jobs' POs).
+  if (me && (can(me.user, 'po:view') || can(me.user, 'ap:work') || can(me.user, 'reports:view') || me.managesJobs))
+    side.push({ href: paths.repository(), label: 'Order & invoice repository', icon: '🗃', match: (p) => p.startsWith('/repository') });
+  if (me?.managesJobs) side.push({ href: paths.myJobs(), label: 'My jobs', icon: '👷', match: (p) => p.startsWith('/my-jobs') });
   if (me && can(me.user, 'yard:view')) side.push(yard);
   side.push(jobs, { href: paths.bols(), label: 'Shipping (BOLs)', icon: '⇄', match: (p) => p.startsWith('/bols') || p.startsWith('/returns') });
   if (me && can(me.user, 'reports:view')) side.push({ href: paths.reports(), label: 'Reports', icon: '📊', match: (p) => p.startsWith('/reports') });

@@ -39,6 +39,7 @@ import { PoListCard } from './purchasing';
 import { BudgetCard, SubHoldbackCard } from './accounting';
 import { UpcomingLoadsCard } from './schedule';
 import { siteTitle } from './sites';
+import { JobCostsLinks } from './job-costs';
 
 export function SiteProfileScreen() {
   const id = useSearchParams().get('id') ?? '';
@@ -97,6 +98,7 @@ export function SiteProfileScreen() {
           </ButtonLink>
         </div>
       )}
+      {s.type === 'JOB' && <JobCostsLinks site={s} />}
       {s.type === 'JOB' && <ProjectCard site={s} onChanged={site.reload} />}
       {s.type === 'JOB' && (can(me.user, 'po:view') || s.projectManager?.id === me.user.id) && <PoListCard siteId={s.id} />}
       {s.type === 'JOB' && (can(me.user, 'po:view') || can(me.user, 'ap:work') || s.projectManager?.id === me.user.id) && (

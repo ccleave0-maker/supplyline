@@ -85,6 +85,9 @@ export interface PoTotals {
   total: number;
 }
 
+/** The PO list shows at most this many POs (the newest first); search or a tab narrows it. */
+export const PO_LIST_LIMIT = 300;
+
 export interface PoSummary {
   id: string;
   poNumber: string;
@@ -167,6 +170,8 @@ export interface PoDetail extends PoSummary {
   numberBypass: { reason: string; byName: string | null; at: string } | null;
   /** The email to the supplier didn't go out — resend it */
   vendorEmailFailed: boolean;
+  /** The latest email of the PO to the supplier: SENT (to / at), HELD in Emails to review, FAILED, or NONE */
+  vendorEmail?: VendorEmailState;
   can: { edit: boolean; issue: boolean; approve: boolean; cancel: boolean; close: boolean; sendToVendor: boolean; reopen: boolean; changeEta: boolean; issueWithoutEmail: boolean };
   /** Getting it moved when the vendor isn't arranging shipping (Bowron's own load board) */
   shipping: PoShipping;
@@ -263,6 +268,14 @@ export interface EmailTemplateView {
   customized: boolean;
 }
 
+/** Where the PO's email to the supplier is (for the PO page). */
+export interface VendorEmailState {
+  state: 'SENT' | 'HELD' | 'FAILED' | 'NONE';
+  /** Who it went (or goes) to; null when no address is on file yet */
+  to: string | null;
+  at: string | null;
+}
+
 export const emailTemplateInput = z.object({
   subject: z.string().trim().min(1, 'Subject is required').max(300),
   body: z.string().trim().min(1, 'Write the message').max(10000),
@@ -339,7 +352,7 @@ export interface PoShipping {
   /** Where it would go */
   destination: string | null;
 }
-export const PO_SHIPPING_LABELS: Record<PoShipping['state'], string> = { NONE: 'Not shipped', POSTED: 'On the load board', SHIPPED: 'Shipped', DELIVERED: 'Delivered' };
+export const PO_SHIPPING_LABELS: Record<PoShipping['state'], string> = { NONE: 'Not shipped', POSTED: 'On the load board', SHIPPED: 'On the way', DELIVERED: 'Delivered' };
 export const postPoLoadInput = z.object({
   priority: z.enum(['EMERGENCY', 'HIGH', 'NORMAL', 'ANYTIME']).default('NORMAL'),
   pickupDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),

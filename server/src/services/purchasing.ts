@@ -4,7 +4,7 @@
 // closing, and supplier follow-ups / yard "has it arrived?" prompts.
 
 import QRCode from 'qrcode';
-import { counterKeys, displayPoNumber, isHeldPoNumber, poFileName, poRef, poTotals, printedPoNumber, qrPayload, taxProfile } from '@supplyline/core/domain';
+import { counterKeys, displayPoNumber, isHeldPoNumber, poFileName, poRef, poTotals, printedPoNumber, qrPayload, sameVendorExact, taxProfile } from '@supplyline/core/domain';
 import { formatListLabel } from '@supplyline/core/domain';
 import {
   DEFAULT_PURCHASING,
@@ -15,8 +15,10 @@ import {
   type PoInput,
   type PoNumberSuggestion,
   type PoStatus,
+  PO_LIST_LIMIT,
   type PoSummary,
   type PurchasingSettings,
+  type VendorEmailState,
 } from '@supplyline/core/models';
 import { can } from '@supplyline/core/permissions';
 import type { Prisma } from '../generated/prisma/client';
@@ -35,7 +37,7 @@ import { fileUrl, logoForPdf, saveUpload } from './files';
 import { fileDocument, jobLabel } from './filing';
 import { recomputeLines } from './line-status';
 import { appendPoDocuments, poDocuments, setPoDocuments } from './project-docs';
-import { countReview, sendTemplated } from './mail';
+import { countReview, lastTemplatedEmail, sendTemplated } from './mail';
 import { recipientsFor } from './orders';
 import { notifyJob } from './notify';
 import { poFrontFor, orgPoNumbering, poNumberForSave, suggestPoNumberFor, takeNextPoNumber, type PoNumberContext } from './po-numbers';
@@ -95,10 +97,19 @@ export interface SupplierRef {
   vendor: { name: string; contactId?: string | null; contact?: { name: string; email: string | null } | null };
 }
 
+/** Who at the supplier a PO goes to: the PO's supplier contact, else the vendor's contact — the first with an email address. */
+export async function supplierContactFor(po: SupplierRef, tx: Tx | typeof db = db): Promise<InvoiceContact | null> {
+  const person = async (id: string | null | undefined) => (id ? tx.contact.findUnique({ where: { id }, select: { name: true, email: true } }) : null);
+  const supplier = await person(po.supplierContactId);
+  if (supplier?.email) return { email: supplier.email, name: supplier.name, via: 'SUPPLIER_CONTACT' };
+  const own = po.vendor.contact !== undefined ? po.vendor.contact : await person(po.vendor.contactId);
+  if (own?.email) return { email: own.email, name: own.name, via: 'VENDOR_CONTACT' };
+  return null;
+}
+
 /** Where the PO goes by email: the PO's supplier contact, else the vendor's contact. */
 export async function supplierEmailFor(po: SupplierRef, tx: Tx | typeof db = db): Promise<string | null> {
-  const email = async (id: string | null | undefined) => (id ? ((await tx.contact.findUnique({ where: { id }, select: { email: true } }))?.email ?? null) : null);
-  return (await email(po.supplierContactId)) || (po.vendor.contact !== undefined ? po.vendor.contact?.email : await email(po.vendor.contactId)) || null;
+  return (await supplierContactFor(po, tx))?.email ?? null;
 }
 
 /** Numbers held until emailed: a PO can only get its number with a supplier email address to send it to. */
@@ -108,6 +119,59 @@ export async function requireSupplierEmail(po: SupplierRef, tx: Tx | typeof db =
   throw badRequest(
     `Enter the supplier’s email address first: PO numbers are given when the PO is emailed to the supplier. Add an email to ${who} (or pick a supplier contact with an email on the PO), then try again.`,
   );
+}
+
+/** A contact that may get invoice emails: an org-wide Contact with “Send invoice rejections to this person” ticked. */
+export interface ApContactRef {
+  id: string;
+  name: string;
+  businessName: string | null;
+  email: string | null;
+  /** null = shared by all companies. */
+  companyId: string | null;
+}
+
+/**
+ * The vendor's accounts contact: one of `apContacts` that is the vendor's own contact, or carries
+ * exactly the vendor's name (sameVendorExact — this picks who gets an email, so "ABC" never matches
+ * "ABC Rentals") and is shared or belongs to `companyId`. One with an email first; the company's own
+ * before a shared one. Same rules as the rejection letter's accounts contact (ap.ts apContactFor).
+ */
+export function vendorApContact(apContacts: ApContactRef[], vendor: { name: string | null | undefined; contactId?: string | null }, companyId?: string | null): ApContactRef | null {
+  const own = vendor.contactId ? apContacts.find((c) => c.id === vendor.contactId) : undefined;
+  if (own?.email) return own;
+  const byName = apContacts
+    .filter((c) => c.id !== own?.id && (companyId === undefined || c.companyId === null || c.companyId === companyId) && sameVendorExact(c.businessName ?? c.name, vendor.name ?? null))
+    .sort((a, b) => Number(!a.email) - Number(!b.email) || Number(!a.companyId) - Number(!b.companyId));
+  return byName.find((c) => c.email) ?? own ?? byName[0] ?? null;
+}
+
+/** Accounts contacts in the organization (load once, then pick per vendor with vendorApContact). */
+export const apContactsOf = (organizationId: string, tx: Tx | typeof db = db): Promise<ApContactRef[]> =>
+  tx.contact.findMany({ where: { organizationId, active: true, isApContact: true }, select: { id: true, name: true, businessName: true, email: true, companyId: true }, orderBy: { createdAt: 'asc' } });
+
+export type InvoiceContactVia = 'AP_CONTACT' | 'SUPPLIER_CONTACT' | 'VENDOR_CONTACT';
+export interface InvoiceContact {
+  email: string;
+  name: string | null;
+  via: InvoiceContactVia;
+}
+
+/**
+ * Who at the vendor gets invoice questions (a missing-invoice request, a rejection letter): the
+ * vendor's accounts contact, else the PO's supplier contact, else the vendor's contact — the first
+ * of them with an email address. null when none has one (hold the email for review).
+ */
+export async function supplierInvoiceContactFor(
+  p: { organizationId: string; companyId: string; supplierContactId?: string | null; vendor: { name: string | null; contactId?: string | null } | null; vendorName?: string | null },
+  tx: Tx | typeof db = db,
+  apContacts?: ApContactRef[],
+): Promise<InvoiceContact | null> {
+  const vendor = p.vendor ?? { name: p.vendorName ?? null, contactId: null };
+  const ap = vendorApContact(apContacts ?? (await apContactsOf(p.organizationId, tx)), vendor, p.companyId);
+  if (ap?.email) return { email: ap.email, name: ap.name, via: 'AP_CONTACT' };
+  // Then the same people a PO is emailed to (supplierEmailFor's rule).
+  return supplierContactFor({ supplierContactId: p.supplierContactId, vendor: { name: vendor.name ?? '', contactId: vendor.contactId } }, tx);
 }
 
 // ---------------------------------------------------------------------------
@@ -139,23 +203,40 @@ export async function poWhere(auth: AuthContext): Promise<Prisma.PurchaseOrderWh
   return { organizationId: auth.orgId, OR: or };
 }
 
-async function loadPo(auth: AuthContext, id: string): Promise<PoFull> {
-  const po = await db.purchaseOrder.findFirst({ where: { AND: [{ id }, await poWhere(auth)] }, include: poInclude });
+/** A PO this person may see (poWhere, or a wider `scope` the caller has already checked, e.g. the repository's). */
+async function loadPo(auth: AuthContext, id: string, scope?: Prisma.PurchaseOrderWhereInput): Promise<PoFull> {
+  const po = await db.purchaseOrder.findFirst({ where: { AND: [{ id }, scope ?? (await poWhere(auth))] }, include: poInclude });
   if (!po) throw notFound('PO');
   return po;
 }
 
-const targetLabel = (po: Pick<PoFull, 'site' | 'equipment'>) =>
+/** "JOB#2249 Job A" or "Unit EX-101 · 320 excavator". */
+export const targetLabel = (po: { site: { jobNumber: string; name: string } | null; equipment: { unitNumber: string; description: string } | null }) =>
   po.site ? `JOB#${po.site.jobNumber} ${po.site.name}` : po.equipment ? `Unit ${po.equipment.unitNumber} · ${po.equipment.description}` : '—';
 
+type Dec = { toString(): string } | null;
+/** What working out a PO's tax and totals needs (a full PO, or a narrow select of one). */
+export interface TaxedPo {
+  status: string;
+  taxProvince: string | null;
+  pstExempt: boolean;
+  gstRate: Dec;
+  pstRate: Dec;
+  hstRate: Dec;
+  site: { province: string | null; pstExempt: boolean } | null;
+  equipment: { pstExempt: boolean } | null;
+  deliverTo: { province: string | null } | null;
+  lines: { qty: { toString(): string }; unitCost: Dec }[];
+}
+
 /** Tax: the job's province and exemption; equipment uses its own exemption and the delivery province. */
-function liveTax(po: Pick<PoFull, 'site' | 'equipment' | 'deliverTo'>) {
+function liveTax(po: Pick<TaxedPo, 'site' | 'equipment' | 'deliverTo'>) {
   if (po.site) return { ...taxProfile(po.site.province, po.site.pstExempt), pstExempt: po.site.pstExempt };
   const exempt = po.equipment?.pstExempt ?? false;
   return { ...taxProfile(po.deliverTo?.province ?? 'BC', exempt), pstExempt: exempt };
 }
 
-function rates(po: PoFull) {
+function rates(po: Omit<TaxedPo, 'lines'>) {
   if (po.status === 'DRAFT' || po.status === 'PENDING_APPROVAL' || po.gstRate == null) {
     const t = liveTax(po);
     return { province: t.province, gstRate: t.gstRate, pstRate: t.pstRate, hstRate: t.hstRate, pstExempt: t.pstExempt, label: t.label };
@@ -172,14 +253,16 @@ function receivedState(po: PoFull): PoSummary['received'] {
   return got.some(([r]) => r > 0) ? 'PART' : 'NONE';
 }
 
-function canSeePrices(auth: AuthContext, po: Pick<PoFull, 'company' | 'site'>) {
+/** Who may see a PO's prices: procurement, the company's price roles, and the job's PM. */
+export function canSeePrices(auth: AuthContext, po: { company: { settings: unknown }; site: { projectManagerId: string | null } | null }) {
   return can(auth, 'procurement:work') || auth.roles.some((r) => priceRolesOf(po.company.settings).includes(r)) || po.site?.projectManagerId === auth.userId;
 }
 function canApprove(auth: AuthContext, po: Pick<PoFull, 'site'>) {
   return isAdmin(auth) || (!!po.site && po.site.projectManagerId === auth.userId);
 }
 
-function totalsOf(po: PoFull) {
+/** The PO's subtotal, taxes and total (rates fixed when it was issued; live from the job before that). */
+export function totalsOf(po: TaxedPo) {
   const r = rates(po);
   return poTotals(po.lines.map((l) => ({ qty: n(l.qty), unitCost: l.unitCost == null ? null : n(l.unitCost) })), r);
 }
@@ -219,11 +302,10 @@ async function toDetail(auth: AuthContext, po: PoFull): Promise<PoDetail> {
   const work = can(auth, 'procurement:work');
   const nothingReceived = po.lines.every((l) => l.yardReceiptLines.length === 0);
   const numbering = await orgPoNumbering(po.organizationId);
-  // The supplier email didn't go out (it failed, or never got that far while numbers are held for emailing).
-  const lastVendorEmail =
-    po.status === 'ISSUED' && po.emailVendor && !po.vendorSentAt
-      ? await db.emailOutbox.findFirst({ where: { relatedType: 'purchase_order', relatedId: po.id, templateKey: 'PO_TO_VENDOR' }, orderBy: { createdAt: 'desc' }, select: { status: true } })
-      : undefined;
+  const last = await lastTemplatedEmail('purchase_order', po.id, 'PO_TO_VENDOR');
+  const vendorEmail: VendorEmailState = { state: last.state, to: last.to, at: last.at };
+  // The supplier email didn't go out: the latest one failed (a revision too), or none was ever made while numbers are held for emailing.
+  const vendorEmailFailed = po.status === 'ISSUED' && po.emailVendor && (last.state === 'FAILED' || (!po.vendorSentAt && last.createdAt === null && numbering.holdUntilEmailed));
   return {
     ...toSummary(auth, po),
     vendor: {
@@ -278,7 +360,8 @@ async function toDetail(auth: AuthContext, po: PoFull): Promise<PoDetail> {
     numberStyle: numbering.style,
     supplierEmail: await supplierEmailFor(po),
     numberBypass: po.numberBypassedAt ? { reason: po.numberBypassReason ?? '', byName: name(po.numberBypassedById), at: po.numberBypassedAt.toISOString() } : null,
-    vendorEmailFailed: lastVendorEmail !== undefined && (lastVendorEmail?.status === 'FAILED' || (lastVendorEmail === null && numbering.holdUntilEmailed)),
+    vendorEmail,
+    vendorEmailFailed,
     revision: po.revision,
     documents: (await poDocuments(po.id)).map((d) => ({ id: d.id, linkName: d.linkName, url: d.url })),
     shipping: await (await import('./po-bol')).poShipping(auth, po.id),
@@ -321,7 +404,7 @@ export async function listPos(
     },
     include: poInclude,
     orderBy: [{ createdAt: 'desc' }],
-    take: 300,
+    take: PO_LIST_LIMIT,
   });
   let list = rows.map((po) => toSummary(auth, po));
   if (f.show === 'overdue') list = list.filter((p) => p.overdue);
@@ -854,8 +937,8 @@ async function pdfData(po: PoFull): Promise<PoPdfData> {
   };
 }
 
-export async function getPoPdf(auth: AuthContext, id: string, packing: boolean) {
-  const po = await loadPo(auth, id);
+export async function getPoPdf(auth: AuthContext, id: string, packing: boolean, scope?: Prisma.PurchaseOrderWhereInput) {
+  const po = await loadPo(auth, id, scope);
   if (!packing && !canSeePrices(auth, po)) throw forbidden('You can see the packing list for this PO, but not the prices.');
   const bytes = await withDocuments(await renderPoPdf(await pdfData(po), packing), po.id, packing);
   return { bytes, fileName: poFileName(po.poNumber, packing) };
@@ -981,7 +1064,9 @@ export async function sendPoToVendor(auth: AuthContext, id: string) {
   await db.purchaseOrder.update({ where: { id }, data: { emailVendor: true } });
   const r = await queueVendorEmail(auth, po, priced, (await orgPoNumbering(po.organizationId)).holdUntilEmailed);
   await audit(db, auth, 'po.send_vendor', 'PurchaseOrder', id, null, { state: r.state });
-  return { state: r.state, po: await getPo(auth, id) };
+  // Say exactly what happened: sent to whom, held in Emails to review (with or without an address), or failed.
+  const detail = await getPo(auth, id);
+  return { state: r.state, to: detail.vendorEmail?.to ?? null, po: detail };
 }
 
 // ---------------------------------------------------------------------------

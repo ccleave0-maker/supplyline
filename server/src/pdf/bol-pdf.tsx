@@ -1,6 +1,6 @@
 import { Document, Image, Page, StyleSheet, Text, View, renderToBuffer } from '@react-pdf/renderer';
 import QRCode from 'qrcode';
-import { formatQty } from '@supplyline/core/domain';
+import { bolLineRef, formatQty } from '@supplyline/core/domain';
 
 /** What the QR code on every BOL says. The app reads this to open the BOL for receiving. */
 export const bolQrPayload = (bolId: string, bolNumber: number | null) => `SUPPLYLINE-BOL:${bolId}:${bolNumber ?? ''}`;
@@ -36,7 +36,7 @@ export interface BolPdfData {
     name: string;
     address: string | null;
     phone: string | null;
-    lines: { lineNo: number; orderLabel: string | null; orderLineNo: number | null; poNumber: string | null; description: string; qty: number; uom: string; job?: string | null }[];
+    lines: { lineNo: number; orderLabel: string | null; orderLineNo: number | null; poNumber: string | null; description: string; qty: number; uom: string; job?: string | null; /** Typed-in item (not from inventory) */ manual?: boolean }[];
   }[];
 }
 
@@ -131,7 +131,7 @@ function BolDoc({ d, qr }: { d: BolPdfData; qr: Buffer }) {
                   <View style={s.row}>
                     <Text style={s.cN}>{l.lineNo}</Text>
                     <Text style={s.cOrder}>
-                      {l.orderLabel ? `${l.orderLabel} L${l.orderLineNo}` : 'Added item'}
+                      {bolLineRef(l)}
                     </Text>
                     <Text style={s.cPo}>{l.poNumber ?? ''}</Text>
                     <Text style={s.cDesc}>{l.description}</Text>

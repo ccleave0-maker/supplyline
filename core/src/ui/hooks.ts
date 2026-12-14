@@ -82,3 +82,30 @@ export function fieldError(error: unknown, field: string): string | undefined {
   const fields = (error as { fields?: Record<string, string> } | null)?.fields;
   return fields?.[field];
 }
+
+/** A form error raised in the browser that marks fields the same way a server 400 does (read with fieldError). */
+export function formError(fields: Record<string, string>, message = 'Check the fields marked in red.'): Error & { fields: Record<string, string>; formCheck: true } {
+  return Object.assign(new Error(message), { fields, formCheck: true as const });
+}
+
+/**
+ * True for an error raised by formError (the form's own checks, whose fields are all marked on the
+ * form). A form hides its ErrorBanner only for these: a server error can name fields the form doesn't
+ * show (e.g. "lines" or "lines.0.description"), so its message must stay on screen.
+ */
+export function isFormError(error: unknown): boolean {
+  return !!(error as { formCheck?: boolean } | null)?.formCheck;
+}
+
+/**
+ * The short "what to fix" line for FormErrorSummary beside a form's buttons: names the fields with
+ * problems (labels by field key; line keys count as "a line"). Null when the error marks no fields.
+ */
+export function errorSummary(error: unknown, labels: Record<string, string>): string | null {
+  const fields = (error as { fields?: Record<string, string> } | null)?.fields;
+  const keys = fields ? Object.keys(fields) : [];
+  if (!keys.length) return null;
+  const named = [...new Set(keys.map((k) => labels[k] ?? (/^lines?[-.]/.test(k) || k.startsWith('qty-') || k.startsWith('cost-') ? 'a line' : 'the fields marked in red')))];
+  const list = named.length === 1 ? named[0] : `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}`;
+  return `Fix ${list} to save.`;
+}

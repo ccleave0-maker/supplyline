@@ -47,13 +47,24 @@ export function similarity(a: string, b: string): number {
   return shared / Math.min(A.size, B.size);
 }
 
-/** "Coastal Steel Ltd." ≈ "COASTAL STEEL" */
+/** A vendor name without case, punctuation or "Ltd."/"Inc."-style endings: "Coastal Steel Ltd." → "coastalsteel". */
+function vendorKey(s: string): string {
+  return s.toLowerCase().replace(/\b(ltd|limited|inc|incorporated|corp|corporation|co|company|llc|ulc)\b\.?/g, '').replace(/[^a-z0-9]/g, '');
+}
+
+/** "Coastal Steel Ltd." ≈ "COASTAL STEEL" (also when one name contains the other: a loose match for lookups). */
 export function sameVendor(a: string | null, b: string | null): boolean {
   if (!a || !b) return false;
-  const norm = (s: string) => s.toLowerCase().replace(/\b(ltd|limited|inc|incorporated|corp|corporation|co|company|llc|ulc)\b\.?/g, '').replace(/[^a-z0-9]/g, '');
-  const x = norm(a);
-  const y = norm(b);
+  const x = vendorKey(a);
+  const y = vendorKey(b);
   return !!x && !!y && (x === y || x.includes(y) || y.includes(x));
+}
+
+/** "Coastal Steel Ltd." = "COASTAL STEEL", but "ABC" ≠ "ABC Rentals": for anything sent to a vendor. */
+export function sameVendorExact(a: string | null, b: string | null): boolean {
+  if (!a || !b) return false;
+  const x = vendorKey(a);
+  return !!x && x === vendorKey(b);
 }
 
 const money = (n: number) => n.toLocaleString('en-CA', { style: 'currency', currency: 'CAD' });

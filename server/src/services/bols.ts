@@ -2,7 +2,7 @@
 // PDF with QR code), receive it at each drop stop (job, staging area, or the
 // yard for returns), returns from site, and cancelling.
 
-import { counterKeys, formatListLabel } from '@supplyline/core/domain';
+import { bolLineRef, counterKeys, formatListLabel } from '@supplyline/core/domain';
 import type {
   AvailableLot,
   BolDetail,
@@ -112,7 +112,7 @@ async function canReceiveAt(auth: AuthContext, b: BolFull, stop: BolFull['stops'
   return visible > 0;
 }
 
-function toSummary(b: Pick<BolFull, 'id' | 'bolNumber' | 'direction' | 'status' | 'companyId' | 'scheduledDate' | 'issuedAt' | 'createdAt'> & { company: { name: string }; stops: { kind: string; plannedDate: Date | null; location: { businessName: string } }[]; lines: unknown[] }): BolSummary {
+function toSummary(b: Pick<BolFull, 'id' | 'bolNumber' | 'direction' | 'status' | 'companyId' | 'scheduledDate' | 'issuedAt' | 'shippedAt' | 'createdAt'> & { company: { name: string }; stops: { kind: string; plannedDate: Date | null; location: { businessName: string } }[]; lines: unknown[] }): BolSummary {
   const pick = [...new Set(b.stops.filter((s) => s.kind === 'PICKUP').map((s) => s.location.businessName))];
   const drop = [...new Set(b.stops.filter((s) => s.kind === 'DROP').map((s) => s.location.businessName))];
   return {
@@ -128,6 +128,7 @@ function toSummary(b: Pick<BolFull, 'id' | 'bolNumber' | 'direction' | 'status' 
     scheduledDate: dateOnly(b.scheduledDate),
     deliveryDate: dateOnly(b.stops.filter((s) => s.kind === 'DROP' && s.plannedDate).at(-1)?.plannedDate ?? null),
     issuedAt: b.issuedAt?.toISOString() ?? null,
+    shippedAt: b.shippedAt?.toISOString() ?? null,
     createdAt: b.createdAt.toISOString(),
   };
 }
@@ -286,10 +287,14 @@ async function writeDraft(tx: Tx, auth: AuthContext, input: BolInput, direction:
   // Lines: from lots at their pickup stop, dropped later on the route, within what's there.
   const lots = await tx.inventoryLot.findMany({ where: { id: { in: input.lines.map((l) => l.lotId).filter((x): x is string => !!x) }, organizationId: auth.orgId }, include: { orderLine: true } });
   const used = new Map<string, number>();
-  // Typed-in items (milk runs, extras): just need a pickup before their drop, and a job you can see.
+  // Typed-in items (milk runs, extras): just need a pickup before their drop, and a job of this BOL's
+  // company — or, on a milk run, a job you can see that is a drop-off on this load.
   const manualSites = [...new Set(input.lines.map((l) => l.manual?.siteId).filter((x): x is string => !!x))];
   if (manualSites.length) {
-    const ok = await tx.site.count({ where: { id: { in: manualSites }, organizationId: auth.orgId, type: 'JOB' } });
+    const dropSites = locations.filter((l) => l.siteId && input.stops.some((s) => s.kind === 'DROP' && s.locationId === l.id)).map((l) => l.siteId!);
+    const ok = await tx.site.count({
+      where: { id: { in: manualSites }, organizationId: auth.orgId, type: 'JOB', OR: [{ companyId: input.companyId }, { AND: [{ id: { in: dropSites } }, await siteWhereFor(auth)] }] },
+    });
     if (ok !== manualSites.length) throw badRequest('One of the jobs for a typed-in item was not found.');
   }
   for (const l of input.lines) {
@@ -465,7 +470,7 @@ export async function buildBolPdf(b: BolFull): Promise<Buffer> {
         .filter((l) => (s.kind === 'PICKUP' ? l.pickupStopId : l.dropStopId) === s.id)
         .map((l) => {
           const v = toLineView(l);
-          return { lineNo: v.lineNo, orderLabel: v.orderLabel, orderLineNo: v.orderLineNo, poNumber: v.poNumber, description: v.description, qty: v.qty, uom: v.uom, job: v.finalSiteLabel };
+          return { lineNo: v.lineNo, orderLabel: v.orderLabel, orderLineNo: v.orderLineNo, poNumber: v.poNumber, description: v.description, qty: v.qty, uom: v.uom, job: v.finalSiteLabel, manual: v.manual };
         })
         // Grouped by job (milk runs), then in line order.
         .sort((a, b) => (a.job ?? '').localeCompare(b.job ?? '') || a.lineNo - b.lineNo),
@@ -536,7 +541,7 @@ export async function shipBol(auth: AuthContext, id: string): Promise<BolDetail>
   requirePermission(auth, b.direction === 'RETURN' ? 'return:create' : 'bol:create');
   if (b.status === 'DRAFT') throw conflict('Issue the BOL first.');
   if (b.status === 'CANCELLED') throw conflict('This BOL was cancelled.');
-  if (b.shippedAt) throw conflict('This BOL is already marked as shipped.');
+  if (b.shippedAt) throw conflict('This BOL is already marked on the way.');
   await shipInternal(auth, id);
   return toDetail(auth, await loadBol(auth, id));
 }
@@ -553,7 +558,7 @@ async function shipInternal(auth: AuthContext, id: string) {
     const items = issued.lines.filter((l) => l.dropStopId === stop.id);
     const when = whenLabel(stop);
     const text =
-      `${label} has shipped and is on its way to ${stop.location.businessName}${when ? ` – expected ${when}` : ''}.` +
+      `${label} is on the way to ${stop.location.businessName} (the truck has left)${when ? ` – expected ${when}` : ''}.` +
       (truck ? `\nTruck: ${truck}` : '') +
       `\n\n${items.map((l) => `  - ${l.description}: ${n(l.qty)} ${l.uom}`).join('\n')}\n\nOpen in Bowron: ${appLink(link)}`;
     if (stop.location.siteId && stop.location.site?.type === 'JOB') {
@@ -561,8 +566,8 @@ async function shipInternal(auth: AuthContext, id: string) {
         organizationId: auth.orgId,
         siteId: stop.location.siteId,
         event: 'BOL_SHIPPED',
-        title: `${label} shipped`,
-        subject: `${label} shipped – on its way to ${stop.location.businessName}`,
+        title: `${label} is on the way`,
+        subject: `${label} is on the way to ${stop.location.businessName}`,
         text,
         link,
         fromName: viaName(auth.name),
@@ -627,9 +632,17 @@ export async function getBol(auth: AuthContext, id: string): Promise<BolDetail> 
   return toDetail(auth, await loadBol(auth, id));
 }
 
+const bolPdfFile = async (b: BolFull) => ({ bytes: await buildBolPdf(b), fileName: `${bolLabel(b).replace(/[#\s]+/g, '-')}.pdf` });
+
 export async function getBolPdf(auth: AuthContext, id: string) {
-  const b = await loadBol(auth, id);
-  return { bytes: await buildBolPdf(b), fileName: `${bolLabel(b).replace(/[#\s]+/g, '-')}.pdf` };
+  return bolPdfFile(await loadBol(auth, id));
+}
+
+/** A BOL's PDF when the caller has already checked access some other way (the repository: a BOL that moved a PO the person may see). */
+export async function bolPdfFor(id: string) {
+  const b = await db.billOfLading.findUnique({ where: { id }, include: bolInclude });
+  if (!b) throw notFound('BOL');
+  return bolPdfFile(b);
 }
 
 export async function listBols(auth: AuthContext, filter: { status?: string; siteId?: string; companyId?: string }): Promise<BolSummary[]> {
@@ -761,7 +774,7 @@ export async function receiveBol(auth: AuthContext, id: string, input: ReceiveBo
         const short = Math.max(0, round3(remaining - e.qtyReceived));
         if (!short && !e.damaged) return null;
         const v = toLineView(l);
-        return `${v.orderLabel} L${v.orderLineNo} ${l.description}: got ${e.qtyReceived} of ${remaining} ${l.uom}${e.damaged ? ' – DAMAGED' : ''}${e.note ? ` – ${e.note}` : ''}`;
+        return `${bolLineRef(v)} ${l.description}: got ${e.qtyReceived} of ${remaining} ${l.uom}${e.damaged ? ' – DAMAGED' : ''}${e.note ? ` – ${e.note}` : ''}`;
       })
       .filter(Boolean);
     const siteForRouting = stop.location.siteId ?? b.siteId;
@@ -839,7 +852,7 @@ export async function getSiteReceipt(auth: AuthContext, receiptId: string): Prom
     lines: r.lines.map((l) => ({
       description: l.bolLine.description,
       uom: l.bolLine.uom,
-      orderLabel: l.bolLine.orderLine ? formatListLabel(l.bolLine.orderLine.orderForm.site.jobNumber, l.bolLine.orderLine.orderForm.listNo) : 'Typed-in item',
+      orderLabel: l.bolLine.orderLine ? formatListLabel(l.bolLine.orderLine.orderForm.site.jobNumber, l.bolLine.orderLine.orderForm.listNo) : bolLineRef({ orderLabel: null, orderLineNo: null, manual: l.bolLine.manual }),
       lineNo: l.bolLine.orderLine?.lineNo ?? 0,
       expected: n(l.qtyReceived) + n(l.qtyShort),
       received: n(l.qtyReceived),

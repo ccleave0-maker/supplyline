@@ -10,6 +10,16 @@ export function formatLineNo(lineNo: number): string {
   return `L${lineNo}`;
 }
 
+/**
+ * What a BOL line is called in its "List / L#" column, the same on screens, PDFs and emails: its order
+ * line ("JOB#2249 LIST#1 L3"), else "Typed-in item" (typed on the BOL), else "Added item" (stock with no
+ * order line).
+ */
+export function bolLineRef(l: { orderLabel: string | null; orderLineNo: number | null; manual?: boolean }): string {
+  if (l.orderLabel) return l.orderLineNo && l.orderLineNo >= 1 ? `${l.orderLabel} ${formatLineNo(l.orderLineNo)}` : l.orderLabel;
+  return l.manual ? 'Typed-in item' : 'Added item';
+}
+
 export function parseLineNo(label: string): number | null {
   const m = /^\s*L?\s*(\d+)\s*$/i.exec(label);
   if (!m) return null;
