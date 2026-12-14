@@ -259,6 +259,7 @@ describe('typed-in items (not from inventory)', () => {
     expect(data.stops.find((st) => st.kind === 'PICKUP')!.lines).toHaveLength(4);
 
     // Received at Job A (one typed-in item short); typed-in items make no inventory there.
+    await db.companyEmailRecipient.create({ data: { companyId: s.a.id, kind: 'YARD', email: 'yard-desk@example.com' } });
     await shipBol(s.yard, draft.id);
     const d = await getBol(s.site, draft.id);
     const stopA = d.stops.find((st) => st.location.id === s.jobLoc)!;
@@ -272,7 +273,7 @@ describe('typed-in items (not from inventory)', () => {
     const receipt = await getSiteReceipt(s.site, r.receiptId);
     expect(receipt.lines.find((l) => l.description === 'Hand tools')).toEqual(expect.objectContaining({ orderLabel: 'Typed-in item', received: 1, short: 1 }));
     const problem = await db.emailOutbox.findFirst({ where: { relatedType: 'bol_problem', relatedId: r.receiptId } });
-    if (problem) expect(problem.bodyText).toMatch(/Typed-in item Hand tools: got 1 of 2 BOX/);
+    expect(problem?.bodyText).toMatch(/Typed-in item Hand tools: got 1 of 2 BOX/);
     const after = await getBol(s.yard, draft.id);
     expect(after.lines.find((l) => l.description === 'Fuel caddy')?.received).toBe(1);
   });
