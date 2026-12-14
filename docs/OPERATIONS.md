@@ -232,8 +232,11 @@ site, and it is safe to break.
   with about 8 order lists, 20 POs, 20 BOLs and 18 invoices (each with a SAMPLE PDF), two equipment
   units, trailers, budgets and cost codes, all made through the app's normal services. It is quiet:
   no emails, notifications or live updates go to the person. A failure goes to the platform Error log
-  and never blocks sign-up; opening Home retries a stuck or failed fill (up to 3 tries).
-  Progress is kept in `Organization.settings.sampleData` (`server/src/services/sandbox-sample.ts`).
+  and never blocks sign-up; opening Home, and a sandbox timer every 15 minutes, retry a stuck or
+  failed fill (up to 3 tries in all; each step checks what is already there, so nothing is made
+  twice). Work the person did before a retry keeps counting in the guided tour. Deleting a trial
+  stops its fill first. Progress is kept in `Organization.settings.sampleData`
+  (`server/src/services/sandbox-sample.ts`).
 - **Expiry and clean-up:** when a trial ends its people can't sign in; once a day the sandbox deletes
   expired trials and everything that belongs to them (`server/src/services/sandbox.ts`).
 - **Limits:** 5 sign-ups per address per hour, 300 sign-up emails and 50 new trials per day. When the

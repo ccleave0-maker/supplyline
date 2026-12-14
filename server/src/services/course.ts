@@ -23,9 +23,13 @@ import { yardReceiptWhere } from './yard';
 //
 // What counts: new trials are filled with sample data right after they're made
 // (sandbox-sample.ts), so a step only counts when the ACTION itself happened after
-// Organization.settings.sampleData.until, and nothing counts while the sample data is
-// still being made (state 'seeding'). Trials made before sample data have no marker: for
-// them the old rule applies, "more than SAMPLE_GRACE_MS after the organization's createdAt".
+// Organization.settings.sampleData.until (the end of the first run, never moved later), and
+// not inside a later retry's window (sampleData.windows, plus the retry running now). Nothing
+// counts while the first run is still going. Steps already done stay done while a retry runs.
+// Trials made before sample data have no marker: for them the old rule applies, "more than
+// SAMPLE_GRACE_MS after the organization's createdAt", and the old seven-step course's ticks
+// still count for the steps that took their place (order → orderSheet, po → poYard,
+// send → poShip, invoice → approve), so progress they had already earned isn't lost.
 // "The action" is the timestamp of the thing the step asks for, not when the record was made:
 //   loadBoard  – a load posted on the load board: a PO posted for pickup, or a new load
 //                ("New load available"); both are BOLs with a title (BillOfLading.createdAt)
@@ -156,18 +160,23 @@ export async function getCourse(auth: AuthContext): Promise<CourseView> {
   const org = await db.organization.findUniqueOrThrow({ where: { id: auth.orgId }, select: { createdAt: true, settings: true } });
   const marker = sampleDataOf(org.settings);
   // A run that failed, or died with the server, is tried again (in the background).
-  retrySampleDataIfStuck(auth.orgId, org.settings);
-  const seeding = marker?.state === 'seeding';
+  void retrySampleDataIfStuck(auth.orgId, org.settings);
+  // The first run is still going: nothing counts yet.
+  const firstRun = marker?.state === 'seeding' && !marker.until;
   const since = marker?.until ? new Date(marker.until) : new Date(org.createdAt.getTime() + SAMPLE_GRACE_MS);
-  const after = { gt: since };
-  const pointers = marker && !seeding ? await samplePointers(auth.orgId) : {};
+  const windows = sampleWindows(marker);
+  const inWindow = (t: number) => windows.some((w) => t >= w.from.getTime() && t <= w.to.getTime());
+  /** "This field's time is the person's own": after the cutoff, and not while a retry was making sample data. */
+  const when: When = (field) => ({ AND: [{ [field]: { gt: since } }, ...windows.map((w) => ({ NOT: { [field]: { gte: w.from, lte: w.to } } }))] });
+  const pointers = marker && !firstRun ? await samplePointers(auth.orgId) : {};
   const seen = seenOf(org.settings, auth.userId);
 
-  const done = seeding ? null : await actionsDone(auth, after);
+  const done = firstRun ? null : await actionsDone(auth, when, !marker);
   const steps: CourseStep[] = STEPS.map((s) => {
     const lookOnly = LOOK.has(s.key);
     const at = seen[s.key];
-    const ok = !seeding && (lookOnly ? !!at && Date.parse(at) > since.getTime() : !!done?.[s.key]);
+    const looked = !!at && Date.parse(at) > since.getTime() && !inWindow(Date.parse(at));
+    const ok = !firstRun && (lookOnly ? looked || !!done?.[s.key] : !!done?.[s.key]);
     return { ...s, lookOnly, sample: pointers[s.key] ?? null, done: ok };
   });
   return {
@@ -179,8 +188,22 @@ export async function getCourse(auth: AuthContext): Promise<CourseView> {
   };
 }
 
-/** The hands-on steps: whether the person (anyone they can see) did each one after the marker. */
-async function actionsDone(auth: AuthContext, after: { gt: Date }): Promise<Partial<Record<CourseStepKey, boolean>>> {
+/** Where-clause for "a field's time counts" (see `when` in getCourse). */
+type When = (field: string) => Record<string, unknown>;
+
+/** The retries' windows, and the retry running now (open-ended): what happened inside them is sample data. */
+function sampleWindows(marker: ReturnType<typeof sampleDataOf>): { from: Date; to: Date }[] {
+  if (!marker) return [];
+  const out = (marker.windows ?? []).map((w) => ({ from: new Date(w.from), to: new Date(w.to) }));
+  if (marker.state === 'seeding' && marker.until && marker.startedAt) out.push({ from: new Date(marker.startedAt), to: new Date(8.64e15) });
+  return out;
+}
+
+/**
+ * The hands-on steps: whether the person (anyone they can see) did each one after the marker.
+ * `legacy` (trials made before sample data): the old course's steps count for the ones that replaced them.
+ */
+async function actionsDone(auth: AuthContext, when: When, legacy: boolean): Promise<Partial<Record<CourseStepKey, boolean>>> {
   // Same visibility as the screens themselves (their own where-builders and permissions).
   const sites = await siteWhereFor(auth);
   const siteIds = { in: (await db.site.findMany({ where: sites, select: { id: true } })).map((s) => s.id) };
@@ -192,25 +215,38 @@ async function actionsDone(auth: AuthContext, after: { gt: Date }): Promise<Part
   const found = (p: Promise<unknown>) => p.then((r) => r !== null);
   const no = Promise.resolve(false);
   const select = { id: true } as const;
-  const sent = { OR: [{ issuedAt: after }, { vendorSentAt: after }] };
+  const sent = { OR: [when('issuedAt'), when('vendorSentAt')] };
+  // The old seven-step course's rules (order, po, send, invoice), for trials made before sample data.
+  const old = legacy
+    ? {
+        order: can(auth, 'order:view') ? found(db.orderForm.findFirst({ where: { AND: [{ organizationId: auth.orgId, site: sites, sourcePurchaseOrderId: null }, when('submittedAt')] }, select })) : no,
+        po: found(db.purchaseOrder.findFirst({ where: { AND: [pos, when('createdAt')] }, select })),
+        send: found(db.purchaseOrder.findFirst({ where: { AND: [pos, when('vendorSentAt')] }, select })),
+        invoice: found(db.apInvoice.findFirst({ where: { AND: [invoices, { OR: [when('createdAt'), when('approvedAt'), when('rejectedAt'), { approvals: { some: when('decidedAt') } }] }] }, select })),
+      }
+    : { order: no, po: no, send: no, invoice: no };
 
-  const [loadBoard, poShip, poYard, yard, ship, site, stockCheck, approve, reject] = await Promise.all([
-    bols ? found(db.billOfLading.findFirst({ where: { AND: [bols, { direction: 'OUTBOUND', title: { not: null }, createdAt: after }] }, select })) : no,
+  const [loadBoard, poShip, poYard, yard, ship, site, stockCheck, approve, reject, order, po, send, invoice] = await Promise.all([
+    bols ? found(db.billOfLading.findFirst({ where: { AND: [bols, { direction: 'OUTBOUND', title: { not: null } }, when('createdAt')] }, select })) : no,
     found(db.purchaseOrder.findFirst({ where: { AND: [pos, { shipDirect: true }, sent] }, select })),
     found(db.purchaseOrder.findFirst({ where: { AND: [pos, { deliverToYardId: { not: null } }, sent] }, select })),
-    can(auth, 'yard:view') ? found(db.yardReceipt.findFirst({ where: { AND: [await yardReceiptWhere(auth), { returnBolId: null, receivedAt: after }] }, select })) : no,
-    bols ? found(db.billOfLading.findFirst({ where: { AND: [bols, { direction: 'OUTBOUND', issuedAt: after, id: { notIn: directBolIds } }] }, select })) : no,
+    can(auth, 'yard:view') ? found(db.yardReceipt.findFirst({ where: { AND: [await yardReceiptWhere(auth), { returnBolId: null }, when('receivedAt')] }, select })) : no,
+    bols ? found(db.billOfLading.findFirst({ where: { AND: [bols, { direction: 'OUTBOUND', id: { notIn: directBolIds } }, when('issuedAt')] }, select })) : no,
     bols
-      ? found(db.siteReceipt.findFirst({ where: { organizationId: auth.orgId, siteId: siteIds, site: { type: 'JOB' }, bol: { AND: [bols, { direction: 'OUTBOUND' }] }, receivedAt: after }, select }))
+      ? found(db.siteReceipt.findFirst({ where: { AND: [{ organizationId: auth.orgId, siteId: siteIds, site: { type: 'JOB' }, bol: { AND: [bols, { direction: 'OUTBOUND' }] } }, when('receivedAt')] }, select }))
       : no,
-    can(auth, 'yard:view') ? found(db.orderLine.findFirst({ where: { organizationId: auth.orgId, siteId: siteIds, yardCheckedAt: after }, select })) : no,
-    found(db.apInvoice.findFirst({ where: { AND: [invoices, { OR: [{ approvedAt: after }, { approvals: { some: { decision: 'APPROVED', decidedAt: after } } }] }] }, select })),
+    can(auth, 'yard:view') ? found(db.orderLine.findFirst({ where: { AND: [{ organizationId: auth.orgId, siteId: siteIds }, when('yardCheckedAt')] }, select })) : no,
+    found(db.apInvoice.findFirst({ where: { AND: [invoices, { OR: [when('approvedAt'), { approvals: { some: { AND: [{ decision: 'APPROVED' }, when('decidedAt')] } } }] }] }, select })),
     (async () => {
-      const rejected = await db.apInvoice.findMany({ where: { AND: [invoices, { rejectedAt: after }] }, select, take: 50 });
+      const rejected = await db.apInvoice.findMany({ where: { AND: [invoices, when('rejectedAt')] }, select, take: 50 });
       if (!rejected.length) return false;
-      const letter = await db.emailOutbox.findFirst({ where: { organizationId: auth.orgId, templateKey: 'AP_REJECTION', relatedType: 'ap_invoice', relatedId: { in: rejected.map((r) => r.id) }, createdAt: after }, select });
+      const letter = await db.emailOutbox.findFirst({ where: { AND: [{ organizationId: auth.orgId, templateKey: 'AP_REJECTION', relatedType: 'ap_invoice', relatedId: { in: rejected.map((r) => r.id) } }, when('createdAt')] }, select });
       return letter !== null;
     })(),
+    old.order,
+    old.po,
+    old.send,
+    old.invoice,
   ]);
-  return { loadBoard, poShip, poYard, yard, ship, site, stockCheck, approve, reject };
+  return { loadBoard, poShip: poShip || send, poYard: poYard || po, yard, ship, site, stockCheck, approve: approve || invoice, reject, orderSheet: order };
 }

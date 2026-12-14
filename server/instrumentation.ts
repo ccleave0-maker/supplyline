@@ -13,6 +13,14 @@ export async function register() {
         .catch((e) => console.error('[sandbox] trial cleanup failed', e));
     setTimeout(cleanup, 5 * 60_000);
     setInterval(cleanup, 24 * 60 * 60_000).unref();
+    // Trials whose sample data failed, or stopped when the server restarted: try again (a few times in all).
+    const { retryStuckSampleData } = await import('./src/services/sandbox-sample');
+    const retry = () =>
+      retryStuckSampleData()
+        .then((n) => n && console.log(`[sandbox] finished the sample data for ${n} trial(s) on a retry`))
+        .catch((e) => console.error('[sandbox] sample data retry failed', e));
+    setTimeout(retry, 6 * 60_000);
+    setInterval(retry, 15 * 60_000).unref();
   }
   if (env().DELIVERY_REMINDERS === 'off') return;
   const { sendDeliveryReminders } = await import('./src/services/schedule');

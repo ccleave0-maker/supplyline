@@ -18,8 +18,9 @@ import { todayLocal } from '../src/services/project';
 import { issuePo } from '../src/services/purchasing';
 import { listRepository } from '../src/services/repository';
 import { createSandboxTrial, deleteOrganizationCompletely } from '../src/services/sandbox';
-import { failSampleDataAtStepForTests, fillSampleData, sampleDataOf, sampleDataRun, setSampleDataMode, trialAuth } from '../src/services/sandbox-sample';
-import { saveStockCheck, stockCheckQueue } from '../src/services/yard';
+import { pickUpAtVendor } from '../src/services/po-bol';
+import { failSampleDataAtStepForTests, fillSampleData, retryStuckSampleData, SAMPLE_MAX_ATTEMPTS, sampleDataOf, sampleDataRun, setSampleDataMode, trialAuth } from '../src/services/sandbox-sample';
+import { createReceipt, saveStockCheck, stockCheckQueue } from '../src/services/yard';
 import { uid } from './helpers';
 
 // env() is read once and cached: flip the sandbox switch on the cached settings (restored after).
@@ -56,6 +57,8 @@ async function trial(mode: 'await' | 'background' | 'off' = 'await') {
 }
 
 const marker = async (orgId: string) => sampleDataOf((await db.organization.findUniqueOrThrow({ where: { id: orgId } })).settings);
+const setMarker = (orgId: string, value: object) => db.$executeRaw`UPDATE "Organization" SET "settings" = jsonb_set("settings", '{sampleData}', ${JSON.stringify(value)}::jsonb, true) WHERE id = ${orgId}`;
+const ledger = async (orgId: string) => ((await db.platformSetting.findUniqueOrThrow({ where: { key: `sandbox-sample:${orgId}` } })).value as { steps: Record<string, unknown> }).steps;
 
 /** Counts of everything the sample data makes, by kind and status. */
 async function mix(orgId: string) {
@@ -164,6 +167,23 @@ describe('sample data in a new trial', () => {
     expect(closed.some((p) => p.apInvoices.length >= 2)).toBe(true);
   });
 
+  it('the sample records agree with each other: ordered before due, billed only once arrived, the shop PO on no unit', async () => {
+    const pos = await db.purchaseOrder.findMany({ where: { organizationId: t.orgId, status: { not: 'DRAFT' } }, include: { yardReceipts: true, apInvoices: true } });
+    expect(pos.every((p) => !p.orderedDate || !p.expectedDate || p.orderedDate <= p.expectedDate)).toBe(true);
+    for (const p of pos.filter((x) => x.apInvoices.some((i) => ['APPROVED', 'PAID'].includes(i.status)))) {
+      const arrived = p.yardReceipts.length > 0 || (p.directBolId && (await db.billOfLading.findUniqueOrThrow({ where: { id: p.directBolId } })).status === 'RECEIVED');
+      expect(arrived, p.poNumber).toBeTruthy();
+    }
+    const eq = pos.find((p) => p.poNumber.startsWith('EQ-PO'))!;
+    expect([eq.siteId, eq.equipmentId]).toEqual([null, null]);
+    expect(eq.notes).toMatch(/not charged to one unit/);
+    // The tour's "receive at the yard" names only a PO still to arrive at the yard (not one already set up for a vendor pickup).
+    const yardStep = (await getCourse(t.auth)).steps.find((x) => x.key === 'yard')!;
+    const named = pos.filter((p) => yardStep.sample!.label.includes(p.poNumber));
+    expect(named).toHaveLength(1);
+    expect([named[0]!.yardReceipts.length, await db.inventoryLot.count({ where: { source: 'VENDOR', purchaseOrderLineId: { in: (await db.purchaseOrderLine.findMany({ where: { purchaseOrderId: named[0]!.id } })).map((l) => l.id) } } })]).toEqual([0, 0]);
+  });
+
   it('every invoice has a SAMPLE PDF saved like an uploaded one, and matched invoices know their job', async () => {
     const invoices = await db.apInvoice.findMany({ where: { organizationId: t.orgId } });
     const files = await db.fileAsset.findMany({ where: { id: { in: invoices.map((i) => i.fileId!).filter(Boolean) } } });
@@ -233,9 +253,20 @@ describe('sample data in a new trial', () => {
     expect(await db.notification.count({ where: { user: { organizationId: t.orgId } } })).toBe(0);
     // Only the one refresh sent when it finished, so open apps show it.
     expect(events).toEqual([{ type: 'order.changed', orderId: '', siteId: '', companyId: '' }]);
-    // The hourly jobs won't chase the supplier, remind about deliveries or say a PO is overdue for sample data.
-    expect(await db.purchaseOrder.count({ where: { organizationId: t.orgId, status: 'ISSUED', expectedDate: { not: null }, OR: [{ chasedForDate: null }, { overdueNotifiedAt: null }] } })).toBe(0);
-    expect(await db.bolStop.count({ where: { bol: { organizationId: t.orgId }, reminderSentAt: null } })).toBe(0);
+    // The hourly jobs won't chase the supplier or say a PO is overdue for sample POs already due (they're backdated) …
+    const today = new Date(`${todayLocal()}T00:00:00Z`);
+    const issued = await db.purchaseOrder.findMany({ where: { organizationId: t.orgId, status: 'ISSUED', expectedDate: { not: null } } });
+    const due = issued.filter((p) => p.expectedDate! <= today);
+    expect(due.length).toBeGreaterThanOrEqual(3);
+    expect(due.every((p) => p.chasedForDate?.getTime() === p.expectedDate!.getTime())).toBe(true);
+    expect(due.filter((p) => p.expectedDate! < today).every((p) => p.overdueNotifiedAt)).toBe(true);
+    // … but the ones due later in the trial are followed up normally, like real work.
+    const later = issued.filter((p) => p.expectedDate! > today);
+    expect(later.length).toBeGreaterThanOrEqual(3);
+    expect(later.every((p) => !p.chasedForDate && !p.overdueNotifiedAt)).toBe(true);
+    // Delivery reminders: loads already due are marked; ones planned for later aren't.
+    expect(await db.bolStop.count({ where: { bol: { organizationId: t.orgId }, plannedDate: { lte: today }, reminderSentAt: null } })).toBe(0);
+    expect(await db.bolStop.count({ where: { bol: { organizationId: t.orgId }, plannedDate: { gt: today }, reminderSentAt: null } })).toBeGreaterThan(0);
   });
 
   it('a second run changes nothing', async () => {
@@ -327,7 +358,7 @@ describe('making the sample data', () => {
   }, LONG);
 
   it('a failure never blocks the sign-up: it is recorded for the platform owner, and a retry carries on without making anything twice', async () => {
-    failSampleDataAtStepForTests('P7');
+    failSampleDataAtStepForTests('P7:create');
     const t = await trial('await');
     // The trial is there and usable.
     expect(await db.user.findUniqueOrThrow({ where: { id: t.userId } })).toMatchObject({ active: true, organizationId: t.orgId });
@@ -335,8 +366,8 @@ describe('making the sample data', () => {
     expect(m).toMatchObject({ state: 'failed', attempts: 1 });
     expect(m!.until).toBeTruthy();
     // (The shared error log keeps one row per distinct error, with its first organization: find it by its message.)
-    const err = await db.errorEvent.findFirst({ where: { message: { contains: 'Test failure at sample step P7' }, lastAt: { gt: new Date(Date.now() - 120_000) } } });
-    expect(err?.message).toMatch(/^Sandbox sample data failed: Test failure at sample step P7/);
+    const err = await db.errorEvent.findFirst({ where: { message: { contains: 'Test failure at sample step P7:create' }, lastAt: { gt: new Date(Date.now() - 120_000) } } });
+    expect(err?.message).toMatch(/^Sandbox sample data failed: Test failure at sample step P7:create/);
     // Part of it was made; nothing ticks the course.
     expect(await db.purchaseOrder.count({ where: { organizationId: t.orgId } })).toBeGreaterThan(0);
     expect((await getCourse(t.auth)).doneCount).toBe(0);
@@ -345,11 +376,120 @@ describe('making the sample data', () => {
     failSampleDataAtStepForTests(null);
     setSampleDataMode('await');
     expect(await fillSampleData(t.orgId, t.userId)).toBe('done');
-    expect(await marker(t.orgId)).toMatchObject({ state: 'done', attempts: 2 });
+    const m1 = await marker(t.orgId);
+    expect(m1).toMatchObject({ state: 'done', attempts: 2 });
+    // The cutoff stays where the first run ended (the person's work since then keeps counting); the retry has its own window.
+    expect(m1!.until).toBe(m!.until);
+    expect(m1!.windows).toHaveLength(1);
+    expect(Date.parse(m1!.windows![0]!.from)).toBeGreaterThan(Date.parse(m!.until!));
     const m2 = await mix(t.orgId);
     expect([total(m2.orderForms), total(m2.pos), total(m2.invoices)]).toEqual([8, 20, 18]);
     expect(await db.equipment.count({ where: { organizationId: t.orgId } })).toBe(2);
     expect(await db.costCode.count({ where: { company: { organizationId: t.orgId } } })).toBe(9);
+  }, LONG);
+
+  it('a run cut off inside a step, or a sample record the person already used, is picked up on a retry without making anything twice', async () => {
+    // 1. The first run stops just before receiving P1 …
+    failSampleDataAtStepForTests('P1:receive');
+    const t = await trial('await');
+    const first = await marker(t.orgId);
+    expect(first).toMatchObject({ state: 'failed', attempts: 1 });
+    const steps = await ledger(t.orgId);
+    const [P1, P6, P19] = [steps['P1:create'] as string, steps['P6'] as string, steps['P19'] as string];
+    // … the person receives P1 at the yard themselves (the trial is usable while it's being filled) …
+    const yard = await db.site.findFirstOrThrow({ where: { organizationId: t.orgId, type: 'YARD' } });
+    const p1 = await db.purchaseOrderLine.findMany({ where: { purchaseOrderId: P1 } });
+    await createReceipt(t.auth, { yardId: yard.id, purchaseOrderId: P1, lines: p1.map((l) => ({ poLineId: l.id, qtyReceived: Number(l.qty), problem: false })) });
+    // … and P6 is left set up at the vendor with no load, as if the server stopped inside "Post to load board".
+    const p6 = await db.purchaseOrderLine.findMany({ where: { purchaseOrderId: P6 } });
+    await pickUpAtVendor(t.auth, P6, p6.map((l) => ({ poLineId: l.id, qty: Number(l.qty) })));
+
+    // 2. A retry fails inside the vendor pickup (after setting up 45 T at the vendor, before its BOL) …
+    setSampleDataMode('await');
+    failSampleDataAtStepForTests('B12', 'during');
+    expect(await fillSampleData(t.orgId, t.userId)).toBe('failed');
+    // … 3. and the next inside a vendor invoice (after the bare invoice is made, before its details are typed in).
+    failSampleDataAtStepForTests('I5', 'during');
+    expect(await fillSampleData(t.orgId, t.userId)).toBe('failed');
+    expect(await marker(t.orgId)).toMatchObject({ state: 'failed', attempts: SAMPLE_MAX_ATTEMPTS });
+    expect(await fillSampleData(t.orgId, t.userId)).toBe('skipped');
+    // 4. (Test only: one more go.)
+    failSampleDataAtStepForTests(null);
+    await setMarker(t.orgId, { ...(await marker(t.orgId)), attempts: SAMPLE_MAX_ATTEMPTS - 1 });
+    expect(await fillSampleData(t.orgId, t.userId)).toBe('done');
+
+    // Exactly what a run that never failed makes.
+    const m = await mix(t.orgId);
+    expect([total(m.orderForms), total(m.pos), total(m.invoices)]).toEqual([8, 20, 18]);
+    expect(m.invoices).toMatchObject({ APPROVED: 6, PAID: 3, IN_APPROVAL: 3, NEEDS_REVIEW: 4, REJECTED: 2 });
+    expect(m.receipts).toBe(9);
+    expect(await db.yardReceipt.count({ where: { purchaseOrderId: P1 } })).toBe(1);
+    // P6: everything once at the vendor, all on one load.
+    const vendorLots = async (poId: string) =>
+      db.inventoryLot.findMany({ where: { source: 'VENDOR', purchaseOrderLineId: { in: (await db.purchaseOrderLine.findMany({ where: { purchaseOrderId: poId } })).map((l) => l.id) } }, include: { bolLines: true } });
+    const l6 = await vendorLots(P6);
+    expect(l6.reduce((a, l) => a + Number(l.qtyIn), 0)).toBe(18);
+    expect(new Set(l6.flatMap((l) => l.bolLines.map((b) => b.bolId))).size).toBe(1);
+    expect(l6.every((l) => l.bolLines.length === 1)).toBe(true);
+    // P19: 45 T at the vendor, once, on one issued BOL.
+    const l19 = await vendorLots(P19);
+    expect(l19.reduce((a, l) => a + Number(l.qtyIn), 0)).toBe(45);
+    const b12 = [...new Set(l19.flatMap((l) => l.bolLines.map((b) => b.bolId)))];
+    expect(b12).toHaveLength(1);
+    expect((await db.billOfLading.findUniqueOrThrow({ where: { id: b12[0]! } })).status).toBe('ISSUED');
+    // The invoice cut off half-made: one, typed in, waiting for approval; no stray PDFs.
+    const i5 = await db.apInvoice.findMany({ where: { organizationId: t.orgId, invoiceNumber: 'FVS-48420' }, include: { lines: true } });
+    expect(i5).toHaveLength(1);
+    expect([i5[0]!.status, i5[0]!.lines.length]).toEqual(['IN_APPROVAL', 1]);
+    expect(await db.fileAsset.count({ where: { organizationId: t.orgId, kind: 'AP_INVOICE', fileName: { startsWith: 'SAMPLE invoice' } } })).toBe(18);
+
+    // The cutoff stayed where the first run ended: receiving P1 was the person's own work, and still counts.
+    const after = await marker(t.orgId);
+    expect(after!.until).toBe(first!.until);
+    expect(after!.windows).toHaveLength(3);
+    expect((await getCourse(t.auth)).steps.filter((s) => s.done).map((s) => s.key)).toEqual(['yard']);
+  }, LONG);
+
+  it('deleting a trial while its sample data is still being made stops it first, and leaves nothing behind', async () => {
+    const t = await trial('background');
+    const run = sampleDataRun(t.orgId)!;
+    // Let it make a few things first.
+    for (let i = 0; i < 400 && !(await db.purchaseOrder.count({ where: { organizationId: t.orgId } })); i++) await new Promise((r) => setTimeout(r, 50));
+    expect(await db.purchaseOrder.count({ where: { organizationId: t.orgId } })).toBeGreaterThan(0);
+    await deleteOrganizationCompletely(t.orgId);
+    created.delete(t.orgId);
+    expect(await run).toBe('skipped');
+    expect(await db.organization.count({ where: { id: t.orgId } })).toBe(0);
+    expect(await db.platformSetting.count({ where: { key: { contains: t.orgId } } })).toBe(0);
+    expect(await db.errorEvent.count({ where: { organizationId: t.orgId } })).toBe(0);
+  }, LONG);
+
+  it('the sandbox timer retries a run that died; one that died on its last attempt is marked failed instead of "setting up" for good', async () => {
+    const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    // Died on its last attempt, 15 minutes ago: failed, its window ending shortly after its last sign of life.
+    const a = await trial('off');
+    setSampleDataMode('await');
+    const [until, startedAt, heartbeatAt] = [ago(30), ago(20), ago(15)];
+    await setMarker(a.orgId, { state: 'seeding', attempts: SAMPLE_MAX_ATTEMPTS, startedAt, heartbeatAt, until, windows: [] });
+    expect(await retryStuckSampleData({ onlyIds: [a.orgId] })).toBe(0);
+    const ma = await marker(a.orgId);
+    expect(ma).toMatchObject({ state: 'failed', attempts: SAMPLE_MAX_ATTEMPTS, until });
+    expect(ma!.windows).toEqual([{ from: startedAt, to: new Date(Date.parse(heartbeatAt) + 2 * 60_000).toISOString() }]);
+    expect((await getCourse(a.auth)).sampleData).toBe('failed');
+
+    // The first run died (no cutoff yet): the timer runs it again, and the cutoff is where the dead run stopped, not now.
+    const b = await trial('off');
+    setSampleDataMode('await');
+    await setMarker(b.orgId, { state: 'seeding', attempts: 1, startedAt: ago(12), heartbeatAt: ago(10) });
+    expect(await retryStuckSampleData({ onlyIds: [b.orgId] })).toBe(1);
+    const mb = await marker(b.orgId);
+    expect(mb).toMatchObject({ state: 'done', attempts: 2 });
+    expect(Date.parse(mb!.until!)).toBeLessThan(Date.now() - 7 * 60_000);
+    expect(await db.apInvoice.count({ where: { organizationId: b.orgId } })).toBe(18);
+    // A live run (recent heartbeat) is left alone.
+    await setMarker(b.orgId, { state: 'seeding', attempts: 1, startedAt: ago(12), heartbeatAt: ago(1) });
+    expect(await retryStuckSampleData({ onlyIds: [b.orgId] })).toBe(0);
+    expect((await marker(b.orgId))!.state).toBe('seeding');
   }, LONG);
 
   it('gives up after a few attempts, and never runs on the live site', async () => {

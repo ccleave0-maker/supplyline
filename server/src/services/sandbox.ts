@@ -29,7 +29,7 @@ import { sendEmail } from '../integrations/email';
 import { storageFor, type StorageKind } from '../integrations/storage';
 import { requestLoginCode, sendLoginCode, type ClientInfo } from './auth';
 import { orgSetupSchema, runOrgSetup, type OrgSetup } from './platform-setup';
-import { setTrialPoNumbering, startSampleData, trialAuth } from './sandbox-sample';
+import { setTrialPoNumbering, startSampleData, stopSampleData, trialAuth } from './sandbox-sample';
 
 /** Sign-up requests per IP per hour, and sign-up trials made per day for the whole sandbox. */
 export const SIGNUPS_PER_IP_PER_HOUR = 5;
@@ -407,6 +407,9 @@ async function readCatalog(tx: Tx) {
 export type DeleteReport = Record<string, number>;
 
 export async function deleteOrganizationCompletely(orgId: string): Promise<DeleteReport> {
+  // A trial still being filled with sample data: stop that first (it stops at its next step), so
+  // it writes nothing more for an organization that's gone.
+  await stopSampleData(orgId);
   const files: { provider: StorageKind; storageKey: string }[] = [];
   const report = await db.$transaction(
     async (tx) => {

@@ -13,6 +13,7 @@ import { listOutbox, sendOutbox } from '../src/services/mail';
 import { createDraft, saveDraft, submitOrder } from '../src/services/orders';
 import { createPo, issuePo, sendPoToVendor } from '../src/services/purchasing';
 import { syncShippingLocation } from '../src/services/sites';
+import { setSampleDataMode } from '../src/services/sandbox-sample';
 import { createReceipt, saveStockCheck } from '../src/services/yard';
 import { makeOrg, makeUser, uid } from './helpers';
 
@@ -20,9 +21,15 @@ import { makeOrg, makeUser, uid } from './helpers';
 const setSandbox = (on: boolean) => {
   env().SANDBOX_MODE = on ? 'on' : 'off';
 };
-beforeAll(() => setSandbox(true));
+// Retrying a trial's sample data is sandbox-sample.test's business: never start a run on these test organizations.
+let sampleMode: ReturnType<typeof setSampleDataMode>;
+beforeAll(() => {
+  setSandbox(true);
+  sampleMode = setSampleDataMode('off');
+});
 afterAll(async () => {
   setSandbox(false);
+  setSampleDataMode(sampleMode);
   await db.$disconnect();
 });
 beforeEach(() => resetRateLimits());
@@ -34,10 +41,13 @@ const firstSteps = (n: number): CourseStepKey[] => COURSE_STEP_KEYS.slice(0, n);
 const HANDS_ON = COURSE_STEP_KEYS.filter((k) => !(COURSE_LOOK_KEYS as readonly string[]).includes(k));
 
 /** Sets the trial's sample-data marker (what sandbox-sample.ts writes). */
-async function marker(orgId: string, value: { state: 'seeding' | 'done' | 'failed'; until?: string; startedAt?: string; attempts?: number }) {
+async function marker(orgId: string, value: { state: 'seeding' | 'done' | 'failed'; until?: string; startedAt?: string; heartbeatAt?: string; attempts?: number; windows?: { from: string; to: string }[] }) {
   const o = await db.organization.findUniqueOrThrow({ where: { id: orgId } });
   await db.organization.update({ where: { id: orgId }, data: { settings: { ...(o.settings as object), sampleData: value } } });
 }
+
+/** A trial with sample data that finished now: from now on everything is the person's own work (today's rules only). */
+const sampleDone = (orgId: string) => marker(orgId, { state: 'done', until: new Date().toISOString(), attempts: 1 });
 
 /** Moves an organization and everything made in it `ms` into the past, as if it had been set up that long ago. */
 async function backdate(orgId: string, ms: number) {
@@ -152,6 +162,7 @@ describe('guided course (sandbox)', () => {
   it('ticks off each step, in order, as the person does it', async () => {
     const s = await setup();
     await backdate(s.org.id, 10 * 60_000); // signed up 10 minutes ago; everything from now on is theirs
+    await sampleDone(s.org.id);
     const act = flow(s);
     for (const [i, key] of COURSE_STEP_KEYS.entries()) {
       expect(await doneKeys(s.admin)).toEqual(firstSteps(i));
@@ -191,6 +202,71 @@ describe('guided course (sandbox)', () => {
     expect((await getCourse(s.admin)).nextKey).toBe('loadBoard');
   });
 
+  it('a retry of the sample data never takes away what the person already did, and only its own window is ignored', async () => {
+    const s = await setup();
+    await backdate(s.org.id, 10 * 60_000);
+    const tick = () => new Promise((r) => setTimeout(r, 5));
+    // The first run failed: its end is the cutoff.
+    await marker(s.org.id, { state: 'failed', until: new Date().toISOString(), attempts: 1 });
+    await tick();
+    const act = flow(s);
+    await act.loadBoard();
+    await act.poShip();
+    await markCourseSeen(s.admin, 'repository');
+    expect(await doneKeys(s.admin)).toEqual(['loadBoard', 'poShip', 'repository']);
+
+    // A retry is running: what was already done stays done (the card says it's setting up, without blanking the ticks) …
+    await tick();
+    const until = (await db.organization.findUniqueOrThrow({ where: { id: s.org.id } })).settings as { sampleData: { until: string } };
+    const startedAt = new Date().toISOString();
+    // (heartbeatAt: a live run, so getCourse doesn't try to retry it.)
+    await marker(s.org.id, { state: 'seeding', until: until.sampleData.until, startedAt, heartbeatAt: new Date().toISOString(), attempts: 2 });
+    await tick();
+    expect(await doneKeys(s.admin)).toEqual(['loadBoard', 'poShip', 'repository']);
+    expect((await getCourse(s.admin)).sampleData).toBe('seeding');
+    // … and what happens while it runs is the sample data's.
+    await act.poYard();
+    await markCourseSeen(s.admin, 'pm');
+    expect(await doneKeys(s.admin)).toEqual(['loadBoard', 'poShip', 'repository']);
+
+    // It finished: its window is ignored, the person's work before and after it counts.
+    await tick();
+    await marker(s.org.id, { state: 'done', until: until.sampleData.until, attempts: 2, windows: [{ from: startedAt, to: new Date().toISOString() }] });
+    await tick();
+    expect(await doneKeys(s.admin)).toEqual(['loadBoard', 'poShip', 'repository']);
+    await act.yard();
+    await markCourseSeen(s.admin, 'pm');
+    expect(await doneKeys(s.admin)).toEqual(['loadBoard', 'poShip', 'yard', 'repository', 'pm']);
+  });
+
+  it('trials made before sample data keep the progress they earned on the old seven-step course', async () => {
+    const s = await setup();
+    await backdate(s.org.id, 10 * 60_000);
+    // The old flow: an order list submitted, a PO made for the job (no yard, not ship direct), sent to the vendor, and an invoice logged.
+    const { id } = await createDraft(s.site, s.jobA.id);
+    await saveDraft(s.site, id, { rows: [{ ...emptyDraftRow('TT'), description: 'Form ties', quantity: '50', uom: 'EA' }] });
+    await submitOrder(s.site, id);
+    const po = await createPo(s.buyer, { companyId: s.a.id, poNumber: `O-${uid()}`, vendorName: 'Coastal Steel', siteId: s.jobA.id, emailVendor: false, lines: [{ description: 'Splice plate', qty: 4, uom: 'EA', unitCost: 25 }] });
+    await issuePo(s.buyer, po.id);
+    await sendPoToVendor(s.buyer, po.id);
+    const held = (await listOutbox(s.buyer)).find((x) => x.relatedId === po.id)!;
+    await sendOutbox(s.buyer, held.id, { to: ['sales@example.com'], cc: [], subject: held.subject, body: held.body });
+    await receiveInvoice(s.admin, s.a.id, pdf());
+    // order → order sheet, po → PO to the yard, send → PO shipped direct, invoice → approve.
+    expect(await doneKeys(s.admin)).toEqual(['poShip', 'poYard', 'approve', 'orderSheet']);
+
+    // A trial with sample data uses only today's rules: the same work ticks nothing there.
+    const t = await setup();
+    await marker(t.org.id, { state: 'done', until: new Date(Date.now() - 60_000).toISOString(), attempts: 1 });
+    const d2 = await createDraft(t.site, t.jobA.id);
+    await saveDraft(t.site, d2.id, { rows: [{ ...emptyDraftRow('TT'), description: 'Form ties', quantity: '50', uom: 'EA' }] });
+    await submitOrder(t.site, d2.id);
+    const po2 = await createPo(t.buyer, { companyId: t.a.id, poNumber: `O-${uid()}`, vendorName: 'Coastal Steel', siteId: t.jobA.id, emailVendor: false, lines: [{ description: 'Splice plate', qty: 4, uom: 'EA', unitCost: 25 }] });
+    await issuePo(t.buyer, po2.id);
+    await receiveInvoice(t.admin, t.a.id, pdf());
+    expect(await doneKeys(t.admin)).toEqual([]);
+  });
+
   it('trials made before the marker keep the old rule: the first minute is sample data', async () => {
     const s = await setup();
     await flow(s).loadBoard(); // made straight away: sample data
@@ -206,6 +282,7 @@ describe('what counts, and for whom', () => {
   it('a BOL Bowron makes by itself for a ship-direct PO does not tick “ship” (nor the load board)', async () => {
     const s = await setup();
     await backdate(s.org.id, 10 * 60_000);
+    await sampleDone(s.org.id);
     await flow(s).poShip();
     const po = await db.purchaseOrder.findFirstOrThrow({ where: { organizationId: s.org.id, shipDirect: true } });
     expect(po.directBolId).toBeTruthy();
@@ -218,6 +295,7 @@ describe('what counts, and for whom', () => {
     const draft = await createPo(s.buyer, { companyId: s.a.id, poNumber: `Y-${uid()}`, vendorName: 'Coastal Steel', siteId: s.jobA.id, deliverToYardId: s.yard.id, emailVendor: false, lines: [{ description: 'Splice plate', qty: 4, uom: 'EA', unitCost: 25 }] });
     await issuePo(s.buyer, draft.id); // within the first minute: sample data
     await backdate(s.org.id, 10 * 60_000);
+    await sampleDone(s.org.id);
     expect(await doneKeys(s.admin)).toEqual([]);
     await sendPoToVendor(s.buyer, draft.id);
     const held = (await listOutbox(s.buyer)).find((x) => x.relatedId === draft.id)!;
@@ -228,6 +306,7 @@ describe('what counts, and for whom', () => {
   it('a site person only sees steps for their own jobs, not another job’s PO and BOL in the same company', async () => {
     const s = await setup();
     await backdate(s.org.id, 10 * 60_000);
+    await sampleDone(s.org.id);
     const jobA2 = await db.site.create({ data: { organizationId: s.org.id, companyId: s.a.id, type: 'JOB', jobNumber: '2250', name: 'Job A2' } });
     await db.$transaction((tx) => syncShippingLocation(tx, jobA2.id));
     const { auth: site2 } = await makeUser(s.org.id, ['SITE'], s.a.id, [jobA2.id]);
@@ -243,6 +322,7 @@ describe('what counts, and for whom', () => {
   it('the invoice steps follow who may see the invoice; rejecting needs the letter on record', async () => {
     const s = await setup();
     await backdate(s.org.id, 10 * 60_000);
+    await sampleDone(s.org.id);
     const { auth: apClerk } = await makeUser(s.org.id, ['AP'], s.a.id);
     // Rejected, but its letter was made during the sample data (before the marker): doesn't count.
     const inv = await receiveInvoice(apClerk, s.a.id, pdf());

@@ -108,7 +108,7 @@ export function GuidedTourCard() {
         <div className="mb-3 flex items-center gap-2 rounded-xl border border-line bg-surface-2 px-4 py-3" role="status">
           <Spinner small label="Setting up your sample data" />
           <span className="text-ink">
-            Setting up your sample data… This takes about a minute: orders, POs, loads and invoices for the sample companies. The steps below start counting once it’s ready.
+            Setting up your sample data… This takes about a minute: orders, POs, loads and invoices for the sample companies. Wait until it’s ready before trying the steps: what’s done while it’s being set up doesn’t tick.
           </span>
         </div>
       )}
