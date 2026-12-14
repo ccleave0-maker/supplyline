@@ -6,10 +6,11 @@ import { paths } from '../routes';
  * Anything not listed goes to HQ; anything under /admin, /platform or billing goes to Admin.
  */
 export const DEFAULT_AREAS: { id: string; name: string; icon: string; items: string[] }[] = [
-  { id: 'project', name: 'Project', icon: '🏗', items: [paths.orders(), paths.procurement(), paths.compliance(), paths.sites(), paths.meetings(), paths.actionItems()] },
+  { id: 'project', name: 'Project', icon: '🏗', items: [paths.orders(), paths.compliance(), paths.sites(), paths.meetings(), paths.actionItems()] },
   { id: 'yard', name: 'Yard', icon: '🏭', items: [paths.yard(), paths.bols(), paths.loadBoard(), paths.loadBuilder(), paths.schedule(), paths.equipment(), paths.locations()] },
-  { id: 'hq', name: 'HQ', icon: '🏢', items: [paths.reports(), paths.reportBuilder(), paths.activity(), paths.contacts(), paths.emails()] },
-  { id: 'procurement', name: 'Procurement', icon: '🛒', items: [paths.pos(), paths.ap(), paths.ar()] },
+  { id: 'hq', name: 'HQ', icon: '🏢', items: [paths.reports(), paths.reportBuilder(), paths.activity(), paths.contacts()] },
+  // One buying workflow in one area: what to buy → POs → the PO emails → vendor invoices → billing.
+  { id: 'procurement', name: 'Procurement', icon: '🛒', items: [paths.procurement(), paths.pos(), paths.emails(), paths.ap(), paths.ar()] },
   { id: 'admin', name: 'Admin', icon: '⚙', items: [] },
 ];
 const isAdminHref = (href: string) => href.startsWith('/admin') || href.startsWith('/platform') || href.startsWith('/account/billing');

@@ -68,7 +68,7 @@ export function AccountingSettingsScreen() {
       <PageHeader back={paths.ap()} title="AP & billing settings" subtitle="Who approves vendor invoices, when you pay, the network folders, and customer invoice numbers." />
       {me.companies.length > 1 && <SelectField label="Company" value={companyId} onChange={(e) => setCompanyId(e.target.value)} options={me.companies.map((c) => ({ value: c.id, label: c.name }))} />}
       <ErrorBanner error={loaded.error || save.error || check.error} />
-      {saved && <Notice>{saved}</Notice>}
+      {saved && <Notice tone={saved === 'Saved.' ? 'ok' : 'warn'}>{saved}</Notice>}
 
       <Card title="Approving vendor invoices">
         <p className="mb-2 text-sm text-muted">Clean invoices (matching the PO) go through these steps in order. Mismatches wait for AP first.</p>
@@ -87,7 +87,7 @@ export function AccountingSettingsScreen() {
             ) : (
               <span />
             )}
-            <Button variant="ghost" onClick={() => set('extraSteps', s.extraSteps.filter((_, j) => j !== i))}>
+            <Button variant="dangerOutline" onClick={() => set('extraSteps', s.extraSteps.filter((_, j) => j !== i))}>
               Remove
             </Button>
           </div>
@@ -110,7 +110,7 @@ export function AccountingSettingsScreen() {
             ) : (
               <span />
             )}
-            <Button variant="ghost" onClick={() => set('sideReviews', s.sideReviews.filter((_, j) => j !== i))}>
+            <Button variant="dangerOutline" onClick={() => set('sideReviews', s.sideReviews.filter((_, j) => j !== i))}>
               Remove
             </Button>
           </div>
@@ -594,7 +594,7 @@ export function ArInvoiceScreen() {
                 <a href={api.fileUrl(b.url) ?? undefined} target="_blank" rel="noreferrer" className="text-ink underline">
                   {b.fileName}
                 </a>
-                <Button variant="ghost" onClick={() => void act.run(() => api.ar.removeBackup(inv.id, b.id))}>
+                <Button variant="dangerOutline" onClick={() => void act.run(() => api.ar.removeBackup(inv.id, b.id))}>
                   Remove
                 </Button>
               </li>

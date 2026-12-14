@@ -32,4 +32,9 @@ describe('menu arranging', () => {
       ['Admin', '⚙', ['/admin/users/']],
     ]);
   });
+  it('keeps the buying workflow together in Procurement by default', () => {
+    const list = ['/', '/orders/', '/procurement/', '/purchase-orders/', '/emails/', '/ap/'].map((href) => ({ href, label: href }));
+    const r = arrangeNav(list, undefined, null, ['PROCUREMENT']);
+    expect(r.groups.find((g) => g.name === 'Procurement')?.items.map((i) => i.href)).toEqual(['/procurement/', '/purchase-orders/', '/emails/', '/ap/']);
+  });
 });

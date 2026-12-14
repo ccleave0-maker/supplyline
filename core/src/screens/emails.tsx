@@ -242,7 +242,7 @@ export function PurchasingSettingsCard({ companyId }: { companyId: string }) {
   return (
     <Card title="Purchase orders" actions={<ButtonLink href={`${paths.emailTemplates()}?companyId=${encodeURIComponent(companyId)}`} variant="secondary">Email wording</ButtonLink>}>
       <ErrorBanner error={loaded.error || save.error} />
-      {saved && <Notice>Saved.</Notice>}
+      {saved && <Notice tone="ok">Saved.</Notice>}
       <div className="grid gap-3 sm:grid-cols-2">
         <TextField label="PO number prefix" value={f.poPrefix} onChange={(e) => set('poPrefix', e.target.value)} hint="e.g. FCP- gives FCP-1001" />
         <TextField label="Start PO numbers at (next number)" hint="e.g. 5001 — numbering carries on from here" inputMode="numeric" value={String(f.poNextNumber)} onChange={(e) => set('poNextNumber', Number(e.target.value.replace(/\D/g, '')) || 1)} />

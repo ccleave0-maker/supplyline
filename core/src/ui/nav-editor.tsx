@@ -158,7 +158,14 @@ export function NavEditor({ catalog, value, onChange, mode }: { catalog: Catalog
         }}
         className="rounded-xl border border-line p-3"
       >
-        <p className="mb-2 font-semibold text-ink">Not in an area (shown under “More”)</p>
+        {value.groups.length === 0 ? (
+          // Nothing customised: say what people actually see, instead of "not in an area".
+          <p className="mb-2 font-semibold text-ink">
+            Using the standard menu{mode === 'admin' ? ' (Project, Yard, HQ, Procurement, Admin). Start from the standard areas above to change it.' : '.'}
+          </p>
+        ) : (
+          <p className="mb-2 font-semibold text-ink">Not in an area (shown under “More”)</p>
+        )}
         <ul className="flex flex-col gap-1">
           {loose.map((href) => (
             <Item key={href} href={href} groupId={LOOSE} />

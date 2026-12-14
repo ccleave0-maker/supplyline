@@ -448,10 +448,10 @@ export function ConfirmDialog({
         {children && <div className="mb-4 text-ink">{children}</div>}
         <ErrorBanner error={error} />
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-          <Button ref={cancelRef} variant="secondary" onClick={onCancel} className="w-full sm:w-auto">
+          <Button ref={cancelRef} type="button" variant="secondary" onClick={onCancel} className="w-full sm:w-auto">
             {cancelLabel}
           </Button>
-          <Button ref={confirmRef} variant={tone} busy={busy} disabled={confirmDisabled} onClick={onConfirm} className="w-full sm:w-auto">
+          <Button ref={confirmRef} type="button" variant={tone} busy={busy} disabled={confirmDisabled} onClick={onConfirm} className="w-full sm:w-auto">
             {confirmLabel}
           </Button>
         </div>

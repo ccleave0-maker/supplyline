@@ -285,7 +285,7 @@ export function MeetingRunScreen() {
         }
       />
       <ErrorBanner error={save.error || recorder.error || addAction.error || markDone.error} />
-      {msg && <Notice>{msg}</Notice>}
+      {msg && <Notice tone="ok">{msg}</Notice>}
 
       <Card
         title="Recording"
@@ -628,7 +628,7 @@ export function MeetingTemplatesScreen() {
                   <Button variant="ghost" aria-label="Move down" disabled={i === steps.length - 1} onClick={() => move(i, 1)}>
                     ↓
                   </Button>
-                  <Button variant="ghost" onClick={() => set({ steps: steps.filter((_, j) => j !== i) })}>
+                  <Button variant="dangerOutline" onClick={() => set({ steps: steps.filter((_, j) => j !== i) })}>
                     Remove
                   </Button>
                 </div>

@@ -305,7 +305,7 @@ function ContactsCard({ site, onChanged }: { site: SiteDetail; onChanged: () => 
                   </Button>
                 )}
                 {site.canEdit && (
-                  <Button variant="ghost" aria-label={`Remove ${c.name}`} onClick={() => void save.run(current.filter((x) => x.contactId !== c.contactId))}>
+                  <Button variant="dangerOutline" aria-label={`Remove ${c.name}`} onClick={() => void save.run(current.filter((x) => x.contactId !== c.contactId))}>
                     Remove
                   </Button>
                 )}
@@ -362,7 +362,7 @@ function EmailRoutingCard({ site, onChanged }: { site: SiteDetail; onChanged: ()
                     <li key={r.id} className="flex min-h-10 flex-wrap items-center gap-2 text-ink">
                       <span className="break-all">{r.email}</span> <Badge tone="brand">This job</Badge>
                       {site.canEdit && (
-                        <Button variant="ghost" aria-label={`Remove ${r.email}`} onClick={() => void remove.run(r.id)}>
+                        <Button variant="dangerOutline" aria-label={`Remove ${r.email}`} onClick={() => void remove.run(r.id)}>
                           Remove
                         </Button>
                       )}

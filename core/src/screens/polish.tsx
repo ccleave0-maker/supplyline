@@ -225,7 +225,7 @@ export function HealthScreen() {
         }
       />
       <ErrorBanner error={save.error || run.error} />
-      {msg && <Notice>{msg}</Notice>}
+      {msg && <Notice tone="ok">{msg}</Notice>}
       {last && (
         <Card title={last.ok ? '✔ Everything is working' : '✖ Something needs a look'} actions={<span className="text-sm text-muted">{ago(last.at)}</span>}>
           <ul className="divide-y divide-line">
@@ -257,6 +257,7 @@ export function HealthScreen() {
         </Button>
       </Card>
       <Card title="History">
+        {data.data.runs.length === 0 && <p className="text-sm text-muted">No checks yet. Press “Check now” to run one.</p>}
         <ul className="divide-y divide-line">
           {data.data.runs.map((r) => (
             <li key={r.id} className="flex justify-between py-1 text-sm">
@@ -287,10 +288,15 @@ export function ReportsScreen() {
   const def = REPORTS.find((r) => r.key === key)!;
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Reports" subtitle="Ready-made reports. Export any of them to Excel or PDF." />
-      <ButtonLink href={paths.reportBuilder()} variant="secondary">
-        Build your own report (pick the data and fields, send it on a schedule)
-      </ButtonLink>
+      <PageHeader
+        title="Reports"
+        subtitle="Ready-made reports. Export any of them to Excel or PDF. To pick your own data and fields, or send a report on a schedule, use the report builder."
+        actions={
+          <ButtonLink href={paths.reportBuilder()} variant="secondary">
+            Report builder
+          </ButtonLink>
+        }
+      />
       <Card>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <SelectField
@@ -380,7 +386,7 @@ export function AppearanceScreen() {
       <PageHeader title="Look & feel" subtitle="A background picture behind every screen (faded so everything stays easy to read) and your logo as a faint decal." />
       {me.companies.length > 1 && <SelectField label="Company" value={companyId} onChange={(e) => setCompanyId(e.target.value)} options={me.companies.map((c) => ({ value: c.id, label: c.name }))} />}
       <ErrorBanner error={save.error} />
-      {msg && <Notice>{msg}</Notice>}
+      {msg && <Notice tone="ok">{msg}</Notice>}
       <Card title="Background picture">
         <div className="relative h-40 overflow-hidden rounded-lg border border-line bg-surface-2">
           {bg && <div className="absolute inset-0 bg-cover bg-center" style={{ backgroundImage: `url("${bg}")` }} />}
@@ -396,14 +402,15 @@ export function AppearanceScreen() {
           <Checkbox label="Show our logo as a faint decal in the corner" checked={decal} onChange={setDecal} />
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
-          <Button busy={save.busy} onClick={() => void save.run({ pick: true })}>
-            {bg ? 'Choose a different picture' : 'Choose a picture'}
-          </Button>
-          <Button variant="secondary" busy={save.busy} onClick={() => void save.run()}>
+          {/* Saving is the main action; picking a picture is secondary. */}
+          <Button busy={save.busy} onClick={() => void save.run()}>
             Save fade & decal
           </Button>
+          <Button variant="secondary" busy={save.busy} onClick={() => void save.run({ pick: true })}>
+            {bg ? 'Choose a different picture' : 'Choose a picture'}
+          </Button>
           {bg && (
-            <Button variant="ghost" onClick={() => void save.run({ clear: true })}>
+            <Button variant="dangerOutline" onClick={() => void save.run({ clear: true })}>
               Remove picture
             </Button>
           )}

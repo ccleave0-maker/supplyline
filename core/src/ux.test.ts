@@ -50,3 +50,11 @@ describe('page not found', () => {
     expect(isKnownRoute('/nonexistent-page/')).toBe(false);
   });
 });
+
+describe('network filing defaults', () => {
+  it('every default folder is nested with backslashes (no "{company}Exports{year}")', async () => {
+    const { FILING_DOC_TYPES } = await import('./models/integrations');
+    for (const d of FILING_DOC_TYPES) expect(d.folder).toMatch(/^\{company\}\\[^\\]/);
+    expect(FILING_DOC_TYPES.find((d) => d.key === 'EXPORTS')?.folder).toBe('{company}\\Exports\\{year}');
+  });
+});

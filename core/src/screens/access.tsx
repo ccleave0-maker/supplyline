@@ -41,7 +41,7 @@ export function AccessAdminScreen() {
     <div className="flex flex-col gap-4">
       <PageHeader title="Access & menu" subtitle="How business units are kept apart, and what the menu looks like for everyone." />
       <ErrorBanner error={loaded.error || saveAccess.error || saveNav.error} />
-      {msg && <Notice>{msg}</Notice>}
+      {msg && <Notice tone="ok">{msg}</Notice>}
 
       <Card title="Business units (companies)">
         <Checkbox
@@ -149,7 +149,7 @@ export function MyMenuScreen() {
     <div className="flex flex-col gap-4">
       <PageHeader back={paths.account()} title="My menu" subtitle="Drag items into the order you like, or hide ones you don't use." />
       <ErrorBanner error={save.error || reset.error} />
-      {msg && <Notice>{msg}</Notice>}
+      {msg && <Notice tone="ok">{msg}</Notice>}
       <NavEditor catalog={catalog} mode="personal" value={layout} onChange={setLayout} />
       <div className="flex flex-wrap gap-2">
         <Button busy={save.busy} onClick={() => void save.run()}>

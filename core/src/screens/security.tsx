@@ -172,18 +172,24 @@ export function SecurityAdminScreen() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Security" subtitle="Two-step sign-in, alerts, and recent security events." />
-      {msg && <Notice>{msg}</Notice>}
+      {msg && <Notice tone="ok">{msg}</Notice>}
       <Card title="Two-step sign-in (authenticator app)">
-        <p className="text-sm text-muted">People with these roles must use an authenticator app. Admins always must. Anyone else can turn it on from their Account page.</p>
-        {ROLES.map((r) => (
-          <Checkbox key={r} label={ROLE_LABELS[r]} checked={v.mfaEveryone || v.mfaRequiredRoles.includes(r)} disabled={v.mfaEveryone} onChange={(on) => set({ mfaRequiredRoles: on ? [...v.mfaRequiredRoles, r] : v.mfaRequiredRoles.filter((x) => x !== r) })} />
-        ))}
-        <Checkbox label="Require it for everyone" checked={v.mfaEveryone} onChange={(mfaEveryone) => set({ mfaEveryone })} />
+        <p className="text-sm text-muted">Who must use an authenticator app? Anyone not required can still turn it on from their Account page.</p>
+        <Checkbox label="Everyone" description="Every person in the organization, whatever their role." checked={v.mfaEveryone} onChange={(mfaEveryone) => set({ mfaEveryone })} />
+        <fieldset disabled={v.mfaEveryone} className={v.mfaEveryone ? 'opacity-60' : undefined}>
+          <legend className="mt-2 text-sm font-semibold text-ink">{v.mfaEveryone ? 'Only these roles (not needed: everyone must)' : 'Or only people with these roles:'}</legend>
+          {ROLES.map((r) => (
+            <Checkbox key={r} label={ROLE_LABELS[r]} checked={v.mfaEveryone || v.mfaRequiredRoles.includes(r)} disabled={v.mfaEveryone} onChange={(on) => set({ mfaRequiredRoles: on ? [...v.mfaRequiredRoles, r] : v.mfaRequiredRoles.filter((x) => x !== r) })} />
+          ))}
+        </fieldset>
         <Checkbox label="Email admins about security events" description="New admins, two-step turned off or reset, too many wrong codes, full data exports, security changes." checked={v.alertAdmins} onChange={(alertAdmins) => set({ alertAdmins })} />
         <ErrorBanner error={cur.error || save.error} />
-        <Button className="mt-2" busy={save.busy} disabled={!s} onClick={() => void save.run()}>
-          Save
-        </Button>
+        <div className="mt-2 flex flex-wrap items-center gap-3">
+          <Button busy={save.busy} disabled={!s} onClick={() => void save.run()}>
+            Save
+          </Button>
+          {!s && <span className="text-sm text-muted">No changes to save.</span>}
+        </div>
       </Card>
       <Card title="Last 30 days">
         <ErrorBanner error={events.error} />

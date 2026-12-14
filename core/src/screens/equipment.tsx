@@ -316,7 +316,7 @@ export function EquipmentScreen() {
                   {u.pstExemptionFile ? 'Replace form' : 'Upload form'}
                 </Button>
                 {u.pstExemptionFile && (
-                  <Button variant="ghost" busy={pst.busy} onClick={() => void pst.run(true)}>
+                  <Button variant="dangerOutline" busy={pst.busy} onClick={() => void pst.run(true)}>
                     Remove
                   </Button>
                 )}

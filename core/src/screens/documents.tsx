@@ -68,7 +68,7 @@ export function ProjectDocumentsCard({ siteId }: { siteId: string }) {
                     <Button variant="ghost" onClick={() => setRenaming({ id: d.id, name: d.linkName })}>
                       Rename
                     </Button>
-                    <Button variant="ghost" busy={remove.busy} onClick={() => void remove.run(d.id)}>
+                    <Button variant="dangerOutline" busy={remove.busy} onClick={() => void remove.run(d.id)}>
                       Remove
                     </Button>
                   </span>

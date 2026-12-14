@@ -854,7 +854,7 @@ export function BolScreen() {
           </Button>
         )}
         {b.canEdit && b.status === 'DRAFT' && (
-          <Button variant="ghost" busy={remove.busy} onClick={() => void remove.run()}>
+          <Button variant="dangerOutline" busy={remove.busy} onClick={() => void remove.run()}>
             Delete draft
           </Button>
         )}
@@ -870,7 +870,7 @@ export function BolScreen() {
               </Button>
             </span>
           ) : (
-            <Button variant="ghost" onClick={() => setConfirmCancel(true)}>
+            <Button variant="dangerOutline" onClick={() => setConfirmCancel(true)}>
               Cancel BOL
             </Button>
           ))}
@@ -1275,7 +1275,7 @@ export function BolReceiptScreen() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader back={paths.bol(d.bolId)} title={`${d.bolLabel} received`} subtitle={`${d.locationName} · ${dateLabel(d.receivedAt)} · ${d.receivedByName}`} />
-      {params.get('saved') && <Notice>Saved. Anything short or damaged has been emailed to the yard and procurement.</Notice>}
+      {params.get('saved') && <Notice tone="ok">Saved. Anything short or damaged has been emailed to the yard and procurement.</Notice>}
       <Card title="Items">
         <ul className="flex flex-col divide-y divide-line">
           {d.lines.map((l, i) => (

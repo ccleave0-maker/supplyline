@@ -196,7 +196,7 @@ export function FilingAdminScreen() {
                 </p>
               </div>
               {!d.revoked && (
-                <Button variant="ghost" busy={removeDevice.busy} onClick={() => void removeDevice.run(d.id)}>
+                <Button variant="dangerOutline" busy={removeDevice.busy} onClick={() => void removeDevice.run(d.id)}>
                   Remove
                 </Button>
               )}
@@ -400,7 +400,7 @@ export function ExportMappingsScreen() {
       <PageHeader title="Export mappings" subtitle="Set the columns, names and order your accounting system wants (e.g. Sage Intacct) once, then export any date range." />
       <DataTabs here={paths.exportMappings()} />
       <ErrorBanner error={list.error || remove.error || run.error} />
-      {msg && <Notice>{msg}</Notice>}
+      {msg && <Notice tone="ok">{msg}</Notice>}
 
       {!editing && (
         <Card
@@ -438,7 +438,7 @@ export function ExportMappingsScreen() {
                       <Button variant="secondary" onClick={() => setEditing({ id: m.id, m: { name: m.name, target: m.target, dataset: m.dataset, companyId: m.companyId ?? null, format: m.format, dateFormat: m.dateFormat, columns: m.columns, schedule: m.schedule ?? null, recipients: m.recipients, fileToNetwork: m.fileToNetwork } })}>
                         Edit
                       </Button>
-                      <Button variant="ghost" busy={remove.busy} onClick={() => void remove.run(m)}>
+                      <Button variant="dangerOutline" busy={remove.busy} onClick={() => void remove.run(m)}>
                         Delete
                       </Button>
                     </>

@@ -137,7 +137,7 @@ function SwitchesCard() {
   return (
     <Card title="Where voice is on">
       <ErrorBanner error={loaded.error || save.error} />
-      {saved && <Notice>Saved.</Notice>}
+      {saved && <Notice tone="ok">Saved.</Notice>}
       {me.companies.length > 1 && (
         <div className="mb-3 flex flex-wrap gap-x-6">
           {me.companies.map((c) => (
