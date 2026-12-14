@@ -5,6 +5,18 @@ where to find it, and any setting you need to choose.
 
 ## 14 December 2026
 
+### Sign-in logging and "Sign-in emails" (live and sandbox)
+- **What:** the server log now has one line per sign-in code request and per code check, for example
+  `[auth] code request c***@gmail.com -> sent` or `[auth] code check c***@gmail.com -> wrong-code`.
+  A right code is logged as `ok` only once the person is signed in; if the sign-in is still refused
+  (trial ended, free trials full, no access) it says `refused-...` instead. Addresses are shortened;
+  codes are never logged.
+- **Where:** Platform › **Sign-in emails** (platform owner only): the latest 100 sign-in emails across
+  all organizations, with time, shortened address, status (sent / failed / held / not sent) and the
+  provider's error when one failed. Codes and email text are never shown. Above the list, the counts of
+  each outcome for the last 24 hours on that server (they restart when the server restarts).
+- **Settings:** none. Nothing changes for people signing in on the live site.
+
 ### PO numbers in the Sage format (PR #26)
 - **What:** PO numbers can follow Sage's pattern: job number + `-PO` + 4 digits, no spaces
   (for example `26-BC265-PO0123`). The 4-digit count is **one climbing count shared by every company

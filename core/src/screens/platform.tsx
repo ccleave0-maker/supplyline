@@ -1,10 +1,10 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { PLANS, type OrgListItem, type OrgUpdateInput } from '../models';
+import { PLANS, type OrgListItem, type OrgUpdateInput, type SignInEmailItem } from '../models';
 import { usePlatform } from '@supplyline/platform';
 import { missingBrandingFields } from '../branding';
-import { Badge, Button, Card, Checkbox, ConfirmDialog, DangerZone, ErrorBanner, Notice, PageHeader, PageLoading, SelectField, TextArea, TextField } from '../ui/components';
+import { Badge, Button, Card, Checkbox, ConfirmDialog, DangerZone, EmptyState, ErrorBanner, Notice, PageHeader, PageLoading, SelectField, TextArea, TextField } from '../ui/components';
 import { fieldError, useAction, useAsync } from '../ui/hooks';
 import { useApiMeta } from '../ui/meta';
 import { useAuthed } from '../ui/session';
@@ -30,6 +30,7 @@ export function PlatformScreen() {
       <ErrorBanner error={orgs.error} onRetry={orgs.reload} />
       {orgs.loading && !orgs.data ? <PageLoading /> : (orgs.data ?? []).map((o) => <OrgCard key={o.id} org={o} onChanged={orgs.reload} />)}
       <SandboxTrialCard onCreated={orgs.reload} />
+      <SignInEmailsCard />
       <DesktopReleaseCard />
 
       {!sandbox && (
@@ -108,6 +109,81 @@ function SandboxTrialCard({ onCreated }: { onCreated: () => void }) {
         </div>
       </Card>
     </form>
+  );
+}
+
+const KIND_LABEL: Record<SignInEmailItem['kind'], string> = { code: 'Sign-in code', 'no-trial': 'No trial yet (sandbox note)', 'trial-ended': 'Trial ended (sandbox note)' };
+const STATUS_TONE: Record<SignInEmailItem['status'], 'ok' | 'danger' | 'neutral'> = { sent: 'ok', failed: 'danger', held: 'neutral', 'not sent': 'neutral' };
+
+/** Outcome names from the server log, in plain words. */
+const OUTCOME_LABEL: Record<string, string> = {
+  sent: 'code sent',
+  'no-account': 'no account (nothing sent)',
+  'access-removed': 'access removed (nothing sent)',
+  'no-account-help-sent': 'no trial, note sent',
+  'trial-ended': 'trial ended, note sent',
+  'rate-limited': 'too many requests',
+  'email-failed': 'email failed',
+  held: 'email held',
+  'not-sent': 'email not sent',
+  ok: 'right code, signed in',
+  'wrong-code': 'wrong code',
+  locked: 'wrong code, now locked',
+  expired: 'expired or no code',
+  'too-many-tries': 'too many tries',
+  'refused-trial-ended': 'right code, but the trial has ended',
+  'refused-trials-full': 'right code, but free trials are full today',
+  refused: 'right code, but sign-in refused (no access, or an error)',
+};
+const outcomes = (counts: Record<string, number>) =>
+  Object.entries(counts)
+    .sort((a, b) => b[1] - a[1])
+    .map(([k, n]) => `${OUTCOME_LABEL[k] ?? k}: ${n}`)
+    .join(' · ') || 'none';
+
+/** Did a sign-in code go out? The latest sign-in emails across all organizations (addresses masked, never the code). */
+function SignInEmailsCard() {
+  const { api } = useAuthed();
+  const list = useAsync(() => api.platform.signInEmails(), [api]);
+  const counts = list.data?.counts;
+  return (
+    <Card
+      title="Sign-in emails"
+      actions={
+        <Button variant="ghost" busy={list.loading} onClick={() => void list.reload()}>
+          Refresh
+        </Button>
+      }
+    >
+      <p className="mb-3 text-muted">The latest 100 sign-in emails across all organizations, newest first. Addresses are shortened, and the codes are never shown.</p>
+      <ErrorBanner error={list.error} onRetry={list.reload} />
+      {counts && (
+        <div className="mb-3 rounded-lg border border-line p-3 text-sm">
+          <p className="font-semibold text-ink">
+            Last {counts.hours} hours on this server (counts restart when the server restarts; this one started {new Date(counts.since).toLocaleString('en-CA')})
+          </p>
+          <p className="mt-1 text-muted">Code requests: {outcomes(counts.requests)}</p>
+          <p className="text-muted">Code checks: {outcomes(counts.checks)}</p>
+        </div>
+      )}
+      {list.data?.emails.length === 0 && <EmptyState title="No sign-in emails yet" />}
+      {!!list.data?.emails.length && (
+        <ul className="flex flex-col divide-y divide-line">
+          {list.data.emails.map((e) => (
+            <li key={e.id} className="flex flex-wrap items-start justify-between gap-2 py-2">
+              <span className="min-w-0">
+                <span className="block break-all font-medium text-ink">{e.to || '(no address)'}</span>
+                <span className="block text-sm text-muted">
+                  {new Date(e.createdAt).toLocaleString('en-CA')} · {KIND_LABEL[e.kind]}
+                </span>
+                {e.error && <span className="block text-sm break-words text-danger">{e.error}</span>}
+              </span>
+              <Badge tone={STATUS_TONE[e.status]}>{e.status}</Badge>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
   );
 }
 
