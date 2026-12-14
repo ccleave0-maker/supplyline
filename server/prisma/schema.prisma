@@ -768,33 +768,37 @@ model PurchaseOrder {
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
-  company           Company             @relation(fields: [companyId], references: [id])
-  vendor            Vendor              @relation(fields: [vendorId], references: [id])
-  deliverTo         Site?               @relation("PoDeliverTo", fields: [deliverToYardId], references: [id])
-  lines             PurchaseOrderLine[]
-  site              Site?               @relation("PoJob", fields: [siteId], references: [id])
-  equipment         Equipment?          @relation(fields: [equipmentId], references: [id])
-  orderForm         OrderForm?          @relation("PoOrderForm")
-  yardReceipts      YardReceipt[]
-  qcDocuments       QCDocument[]
-  scans             DocumentScan[]
-  overdueNotifiedAt DateTime?
+  company            Company             @relation(fields: [companyId], references: [id])
+  vendor             Vendor              @relation(fields: [vendorId], references: [id])
+  deliverTo          Site?               @relation("PoDeliverTo", fields: [deliverToYardId], references: [id])
+  lines              PurchaseOrderLine[]
+  site               Site?               @relation("PoJob", fields: [siteId], references: [id])
+  equipment          Equipment?          @relation(fields: [equipmentId], references: [id])
+  orderForm          OrderForm?          @relation("PoOrderForm")
+  yardReceipts       YardReceipt[]
+  qcDocuments        QCDocument[]
+  scans              DocumentScan[]
+  overdueNotifiedAt  DateTime?
   /// The ETA the 1 PM chase-up last fired for (a new ETA re-arms it)
-  chasedForDate     DateTime?
+  chasedForDate      DateTime?
   /// Edits after the PO was committed (Rev 1, Rev 2…)
-  revision          Int                 @default(0)
-  completedAt       DateTime?
-  apInvoices        ApInvoice[]
+  revision           Int                 @default(0)
+  completedAt        DateTime?
+  apInvoices         ApInvoice[]
   /// Carrier it ships with (from the Ship via list) and where it goes (a ship-to location)
-  shipViaId         String?
-  shipToLocationId  String?
+  shipViaId          String?
+  shipToLocationId   String?
   /// Who at our company it's for (two site contacts) and who at the vendor it was placed with
-  siteContact1Id    String?
-  siteContact2Id    String?
-  supplierContactId String?
+  siteContact1Id     String?
+  siteContact2Id     String?
+  supplierContactId  String?
   /// Vendor ships straight to the job: a BOL is made (with the ETA) and the site is told
-  shipDirect        Boolean             @default(false)
-  directBolId       String?
+  shipDirect         Boolean             @default(false)
+  directBolId        String?
+  /// An admin issued (and numbered) it without emailing the supplier: why, who and when
+  numberBypassReason String?
+  numberBypassedById String?
+  numberBypassedAt   DateTime?
 
   @@unique([companyId, poNumber])
   @@index([deliverToYardId])

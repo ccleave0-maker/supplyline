@@ -42,7 +42,10 @@ export type PoLineInput = z.infer<typeof poLineInput>;
 export const poInput = z
   .object({
     companyId: idSchema,
-    poNumber: z.string().trim().min(1, 'Enter the PO number').max(40),
+    /** Empty is allowed only when the organization gives PO numbers when the PO is emailed (or for a held draft) */
+    poNumber: z.string().trim().max(40),
+    /** New PO, job-style numbers: the user kept the suggested number, so the next free one is given when it's saved (the suggestion may have been used meanwhile) */
+    poNumberAuto: z.boolean().optional(),
     vendorName: z.string().trim().min(1, 'Enter the vendor').max(120),
     /** The vendor's contact (for the email address); links the vendor to the contact */
     vendorContactId: idSchema.nullable().optional(),
@@ -103,6 +106,8 @@ export interface PoSummary {
   overdue: boolean;
   /** You can approve it now */
   awaitingMyApproval: boolean;
+  /** No real number yet: it's given when the PO is emailed to the supplier (show HELD_PO_LABEL, not poNumber) */
+  numberHeld: boolean;
 }
 
 export interface PoLineView {
@@ -152,7 +157,17 @@ export interface PoDetail extends PoSummary {
   shipDirect: boolean;
   directBolId: string | null;
   showPrices: boolean;
-  can: { edit: boolean; issue: boolean; approve: boolean; cancel: boolean; close: boolean; sendToVendor: boolean; reopen: boolean; changeEta: boolean };
+  /** The organization gives PO numbers only when the PO is emailed to the supplier */
+  holdUntilEmailed: boolean;
+  /** The organization's PO number style (job-style numbers follow the PO's job) */
+  numberStyle: PoNumberStyle;
+  /** Where the PO is emailed: the PO's supplier contact, else the vendor's contact */
+  supplierEmail: string | null;
+  /** An admin issued it (and gave it its number) without emailing the supplier */
+  numberBypass: { reason: string; byName: string | null; at: string } | null;
+  /** The email to the supplier didn't go out — resend it */
+  vendorEmailFailed: boolean;
+  can: { edit: boolean; issue: boolean; approve: boolean; cancel: boolean; close: boolean; sendToVendor: boolean; reopen: boolean; changeEta: boolean; issueWithoutEmail: boolean };
   /** Getting it moved when the vendor isn't arranging shipping (Bowron's own load board) */
   shipping: PoShipping;
   /** Project documents attached to this PO (by link name) */
@@ -165,6 +180,9 @@ export interface PoDetail extends PoSummary {
 export const poEtaInput = z.object({ expectedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable() });
 
 export const poIssueInput = z.object({ emailVendor: z.boolean().optional() });
+/** Admin only: issue (and number) a PO without emailing the supplier, with the reason why. */
+export const poIssueWithoutEmailInput = z.object({ reason: z.string().trim().min(5, 'Give the reason (at least 5 characters)').max(500) });
+export type PoIssueWithoutEmailInput = z.infer<typeof poIssueWithoutEmailInput>;
 export const poApprovalInput = z.object({ approve: z.boolean(), note: optionalText });
 export type PoApprovalInput = z.infer<typeof poApprovalInput>;
 
@@ -201,6 +219,37 @@ export const DEFAULT_PURCHASING: PurchasingSettings = {
   followUpDaysBefore: 2,
   pricedCopyEmails: [],
 };
+
+// Organization PO numbering (kept in Organization.settings.poNumbering) -------------
+export const PO_NUMBER_STYLES = [
+  { key: 'PREFIX', label: 'Prefix + number, each company counts on its own' },
+  { key: 'JOB', label: 'Job number + PO + 4 digits, one count shared by all companies' },
+] as const;
+export type PoNumberStyle = (typeof PO_NUMBER_STYLES)[number]['key'];
+export const poNumberingInput = z.object({
+  /** PREFIX: each company's prefix + next number (Company › Purchase orders). JOB: "26-BC265-PO0123" */
+  style: z.enum(['PREFIX', 'JOB']),
+  /** JOB style: the next count, shared by every company in the organization */
+  nextCount: z.number().int().min(1, 'The next PO count must be 1 or more').max(99_999_999),
+  /** No PO number until the PO is emailed to the supplier */
+  holdUntilEmailed: z.boolean(),
+});
+export type PoNumbering = z.infer<typeof poNumberingInput>;
+export const DEFAULT_PO_NUMBERING: PoNumbering = { style: 'PREFIX', nextCount: 1, holdUntilEmailed: false };
+export interface PoNumberingView extends PoNumbering {
+  /** The highest shared count used so far (0 = none); the next count must be above it */
+  lastUsedCount: number;
+  /** The next count that will actually be given */
+  upcomingCount: number;
+}
+/** The suggested number for a new PO */
+export interface PoNumberSuggestion {
+  /** Empty when numbers are held until emailing, or when the job / unit is still to be picked */
+  poNumber: string;
+  held: boolean;
+  style: PoNumberStyle;
+  note: string | null;
+}
 
 // Email templates and the review queue ------------------------------------------
 export interface EmailTemplateView {

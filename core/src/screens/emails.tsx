@@ -3,7 +3,8 @@
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { DEFAULT_PURCHASING, type EmailTemplateView, type OutboxItem, type PurchasingSettings } from '../models';
+import { formatJobPoNumber } from '../domain/numbering';
+import { DEFAULT_PO_NUMBERING, DEFAULT_PURCHASING, PO_NUMBER_STYLES, type EmailTemplateView, type OutboxItem, type PoNumbering, type PoNumberStyle, type PurchasingSettings } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
 import { Badge, Button, ButtonLink, Card, Checkbox, EmptyState, ErrorBanner, Notice, PageHeader, PageLoading, SelectField, TextArea, TextField } from '../ui/components';
@@ -221,6 +222,8 @@ export function EmailTemplatesScreen() {
 export function PurchasingSettingsCard({ companyId }: { companyId: string }) {
   const { api } = useAuthed();
   const loaded = useAsync(() => api.purchasing.get(companyId), [api, companyId]);
+  const numbering = useAsync(() => api.purchaseOrders.numbering.get(), [api]);
+  const jobStyle = numbering.data?.style === 'JOB';
   const [f, setF] = useState<PurchasingSettings>(DEFAULT_PURCHASING);
   const [limit, setLimit] = useState('');
   const [copies, setCopies] = useState('');
@@ -243,6 +246,11 @@ export function PurchasingSettingsCard({ companyId }: { companyId: string }) {
     <Card title="Purchase orders" actions={<ButtonLink href={`${paths.emailTemplates()}?companyId=${encodeURIComponent(companyId)}`} variant="secondary">Email wording</ButtonLink>}>
       <ErrorBanner error={loaded.error || save.error} />
       {saved && <Notice>Saved.</Notice>}
+      {jobStyle && (
+        <Notice>
+          Your organization numbers POs by job number + PO + a count shared by all companies (e.g. {formatJobPoNumber('26-BC265', numbering.data!.upcomingCount)}). The prefix and next number below are only used with “Prefix + number” numbering — change it under Admin › Access &amp; menu › PO numbers.
+        </Notice>
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         <TextField label="PO number prefix" value={f.poPrefix} onChange={(e) => set('poPrefix', e.target.value)} hint="e.g. FCP- gives FCP-1001" />
         <TextField label="Start PO numbers at (next number)" hint="e.g. 5001 — numbering carries on from here" inputMode="numeric" value={String(f.poNextNumber)} onChange={(e) => set('poNextNumber', Number(e.target.value.replace(/\D/g, '')) || 1)} />
@@ -262,6 +270,74 @@ export function PurchasingSettingsCard({ companyId }: { companyId: string }) {
       </div>
       <Button className="mt-3" busy={save.busy} onClick={() => void save.run()}>
         Save PO settings
+      </Button>
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Organization: PO numbers (admins) — style, the shared count, number given when emailed
+// ---------------------------------------------------------------------------
+export function PoNumberingCard() {
+  const { api } = useAuthed();
+  const loaded = useAsync(() => api.purchaseOrders.numbering.get(), [api]);
+  const [f, setF] = useState<PoNumbering>(DEFAULT_PO_NUMBERING);
+  const [count, setCount] = useState('');
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    if (!loaded.data) return;
+    setF({ style: loaded.data.style, nextCount: loaded.data.nextCount, holdUntilEmailed: loaded.data.holdUntilEmailed });
+    setCount(String(loaded.data.upcomingCount));
+  }, [loaded.data]);
+  const lastUsed = loaded.data?.lastUsedCount ?? 0;
+  const typedCount = Number(count.replace(/\D/g, '')) || 0;
+  const example = Math.max(typedCount, lastUsed + 1);
+  const save = useAction(async () => {
+    setSaved(false);
+    // Unchanged count: keep what's stored (it may sit below counts already used, which is fine).
+    const nextCount = loaded.data && typedCount === loaded.data.upcomingCount ? loaded.data.nextCount : typedCount;
+    if (nextCount < 1) throw new Error('Enter the next PO count (1 or more).');
+    await api.purchaseOrders.numbering.save({ ...f, nextCount });
+    await loaded.reload();
+    setSaved(true);
+  });
+  return (
+    <Card title="PO numbers">
+      <ErrorBanner error={loaded.error || save.error} />
+      {saved && <Notice>Saved.</Notice>}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <SelectField
+          label="How POs are numbered"
+          value={f.style}
+          onChange={(e) => setF((x) => ({ ...x, style: e.target.value as PoNumberStyle }))}
+          options={PO_NUMBER_STYLES.map((o) => ({ value: o.key, label: o.label }))}
+        />
+        {f.style === 'JOB' && (
+          <TextField
+            label="Next PO count (shared by all companies)"
+            inputMode="numeric"
+            value={count}
+            onChange={(e) => setCount(e.target.value.replace(/\D/g, ''))}
+            error={fieldError(save.error, 'nextCount')}
+            hint={lastUsed > 0 ? `Counts up to ${lastUsed} are used — it can only move past them.` : 'The first PO gets this count.'}
+          />
+        )}
+      </div>
+      <p className="mt-2 text-sm text-muted">
+        {f.style === 'JOB'
+          ? `Example: job 26-BC265 → ${formatJobPoNumber('26-BC265', example)}; the next PO on any job of any company gets ${formatJobPoNumber('26-BC266', example + 1)}. Equipment POs: ${formatJobPoNumber(null, example)}.`
+          : 'Example: FCP-1001. Each company sets its own prefix and next number on its company page (Purchase orders).'}
+      </p>
+      <div className="mt-3">
+        <Checkbox
+          label="Give PO numbers only when the PO is emailed to the supplier"
+          description="Drafts and POs waiting for approval show “No number yet”. Committing needs the supplier’s email and sends the PO to them straight away. Admins can issue without emailing, with a reason."
+          checked={f.holdUntilEmailed}
+          onChange={(v) => setF((x) => ({ ...x, holdUntilEmailed: v }))}
+        />
+      </div>
+      <Button className="mt-3" busy={save.busy} onClick={() => void save.run()}>
+        Save PO numbers
       </Button>
     </Card>
   );

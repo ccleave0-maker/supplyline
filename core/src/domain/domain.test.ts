@@ -2,15 +2,48 @@ import { describe, expect, it } from 'vitest';
 import {
   brandTextColor,
   contrastRatio,
+  displayPoNumber,
+  formatJobPoNumber,
   formatLineNo,
   formatListLabel,
+  HELD_PO_LABEL,
   initialsFromName,
+  isHeldPoNumber,
+  jobPoCount,
+  poFileName,
+  poRef,
   normalizeEmail,
   parseLineNo,
   parseListLabel,
   readableTextOn,
+  withJobNumber,
 } from './index';
 import { can } from '../permissions';
+
+describe('PO numbers', () => {
+  it('job number (no spaces) + PO + the shared count padded to 4 digits; equipment uses EQ', () => {
+    expect(formatJobPoNumber('26-BC265', 123)).toBe('26-BC265-PO0123');
+    expect(formatJobPoNumber(' 26 BC 265 ', 7)).toBe('26BC265-PO0007');
+    expect(formatJobPoNumber(null, 12345)).toBe('EQ-PO12345');
+    expect([jobPoCount('26-BC265-PO0123'), jobPoCount('2249-po77'), jobPoCount('FCP-1001'), jobPoCount('PO0123')]).toEqual([123, 77, null, null]);
+  });
+  it('a PO waiting for its number never shows the placeholder', () => {
+    expect([isHeldPoNumber('~HELD~1A2B3C'), isHeldPoNumber('FCP-1001'), isHeldPoNumber('')]).toEqual([true, false, false]);
+    // A real number someone typed that happens to start with "Draft-" is just a number.
+    expect([isHeldPoNumber('DRAFT-2'), displayPoNumber('Draft-2')]).toEqual([false, 'Draft-2']);
+    expect(displayPoNumber('~HELD~1A2B3C')).toBe(HELD_PO_LABEL);
+    expect([poRef('FCP-1001'), poRef('~HELD~1A2B3C')]).toEqual(['PO FCP-1001', 'PO (no number yet — given when emailed to the supplier)']);
+    expect([poFileName('26-BC265-PO0123'), poFileName('FCP 1001/A', true), poFileName('~HELD~1A2B3C'), poFileName('~held~1a', true)]).toEqual([
+      'PO-26-BC265-PO0123.pdf',
+      'Packing-list-FCP-1001-A.pdf',
+      'PO-DRAFT.pdf',
+      'Packing-list-DRAFT.pdf',
+    ]);
+  });
+  it('moving a job-style PO to another job keeps its count', () => {
+    expect([withJobNumber('26-BC265-PO0123', '30-XY100'), withJobNumber('26-BC265-PO0123', null), withJobNumber('FCP-1001', '30-XY100')]).toEqual(['30-XY100-PO0123', 'EQ-PO0123', null]);
+  });
+});
 
 describe('list numbering', () => {
   it('formats job list labels with free-text job numbers', () => {

@@ -79,11 +79,13 @@ export async function sendTemplated(opts: {
   relatedId?: string;
   /** Force review (e.g. the address might be wrong) */
   forceReview?: boolean;
+  /** Send now even if the template is set to "review first" (e.g. a PO numbered at the moment it's emailed). Ignored when there's no recipient. */
+  sendNow?: boolean;
 }): Promise<{ state: 'SENT' | 'HELD' | 'FAILED' | 'SKIPPED'; outboxId?: string }> {
   const to = [...new Set(opts.to.map((x) => x.trim().toLowerCase()).filter(Boolean))];
   if (!to.length && !opts.forceReview) return { state: 'SKIPPED' };
   const t = await templateFor(opts.companyId, opts.key);
-  const review = opts.forceReview || t.mode === 'REVIEW';
+  const review = !(opts.sendNow && to.length) && (!!opts.forceReview || t.mode === 'REVIEW');
   const fileIds = opts.attachmentFileIds ?? [];
   const r = await sendEmail(
     {

@@ -76,6 +76,8 @@ export interface ProcurementLine {
 
 export interface ProcurementOrder {
   orderId: string;
+  /** The job the list is for */
+  siteId: string;
   label: string;
   siteName: string;
   companyId: string;
@@ -93,7 +95,8 @@ export interface ProcurementOrder {
 export const rfqInput = z.object({ lineIds: z.array(idSchema).min(1, 'Pick at least one line'), sent: z.boolean() });
 
 export const assignPoInput = z.object({
-  poNumber: z.string().trim().min(1, 'Enter the PO number').max(40),
+  /** An existing PO's number adds to it; a new number starts a new PO. Empty only when PO numbers are given on emailing (a new PO with no number yet) */
+  poNumber: z.string().trim().max(40),
   vendorName: z.string().trim().min(1, 'Enter the vendor').max(120),
   vendorEta: z
     .string()
