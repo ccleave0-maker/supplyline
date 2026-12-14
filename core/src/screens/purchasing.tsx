@@ -238,7 +238,8 @@ export function PurchaseOrderEditScreen() {
   // Editing a job-style PO and moving it to another job / unit: the job part follows, its count stays.
   // Other styles (and committed POs, or ones still waiting for their number) keep their number.
   const targetKey = target === 'JOB' ? `J:${siteId}` : `E:${equipmentId}`;
-  const newJobNumber = target === 'JOB' ? jobs.data?.find((j) => j.id === siteId)?.jobNumber : null;
+  // Undefined while the list is still loading (wait); null = no job / unit picked ("EQ").
+  const newJobNumber = target === 'JOB' ? jobs.data?.find((j) => j.id === siteId)?.jobNumber : equipmentId ? units.data?.find((u) => u.id === equipmentId)?.unitNumber : null;
   useEffect(() => {
     if (!id || numberStyle !== 'JOB' || numberTyped || committed || loadedHeld || loadedTarget === null) return;
     if (targetKey === loadedTarget) setPoNumber(loadedNumber);

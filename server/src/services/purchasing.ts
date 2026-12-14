@@ -38,7 +38,7 @@ import { appendPoDocuments, poDocuments, setPoDocuments } from './project-docs';
 import { countReview, sendTemplated } from './mail';
 import { recipientsFor } from './orders';
 import { notifyJob } from './notify';
-import { jobNumberFor, orgPoNumbering, poNumberForSave, suggestPoNumberFor, takeNextPoNumber, type PoNumberContext } from './po-numbers';
+import { poFrontFor, orgPoNumbering, poNumberForSave, suggestPoNumberFor, takeNextPoNumber, type PoNumberContext } from './po-numbers';
 import { todayLocal } from './project';
 
 const n = (d: { toString(): string } | null | undefined) => (d == null ? 0 : Number(d));
@@ -75,9 +75,9 @@ export async function savePurchasingSettings(auth: AuthContext, companyId: strin
 // ---------------------------------------------------------------------------
 // PO numbers (worked out in ./po-numbers): suggested from the counter; typing over it is fine
 // ---------------------------------------------------------------------------
-/** What the numbering needs to know about a PO: its organization, company settings and job number. */
-export async function poNumberContext(tx: Tx | typeof db, p: { organizationId: string; companyId: string; companySettings: unknown; siteId?: string | null }): Promise<PoNumberContext> {
-  return { organizationId: p.organizationId, companyId: p.companyId, company: purchasingOf(p.companySettings), jobNumber: await jobNumberFor(tx, p.siteId) };
+/** What the numbering needs to know about a PO: its organization, company settings and job (or unit) number. */
+export async function poNumberContext(tx: Tx | typeof db, p: { organizationId: string; companyId: string; companySettings: unknown; siteId?: string | null; equipmentId?: string | null }): Promise<PoNumberContext> {
+  return { organizationId: p.organizationId, companyId: p.companyId, company: purchasingOf(p.companySettings), jobNumber: await poFrontFor(tx, p) };
 }
 
 export async function suggestPoNumber(auth: AuthContext, companyId: string, target: { siteId?: string | null; equipmentId?: string | null } = {}): Promise<PoNumberSuggestion> {
@@ -85,7 +85,7 @@ export async function suggestPoNumber(auth: AuthContext, companyId: string, targ
   const c = await assertCompanyAccessible(auth, companyId);
   if (target.siteId && !(await db.site.findFirst({ where: { id: target.siteId, organizationId: auth.orgId, companyId }, select: { id: true } }))) throw badRequest('Pick a job / project of this company.');
   if (target.equipmentId && !(await db.equipment.findFirst({ where: { id: target.equipmentId, organizationId: auth.orgId, companyId }, select: { id: true } }))) throw badRequest('Pick a unit of this company.');
-  const ctx = await poNumberContext(db, { organizationId: auth.orgId, companyId, companySettings: c.settings, siteId: target.siteId });
+  const ctx = await poNumberContext(db, { organizationId: auth.orgId, companyId, companySettings: c.settings, siteId: target.siteId, equipmentId: target.equipmentId });
   return suggestPoNumberFor(ctx, { hasTarget: !!(target.siteId || target.equipmentId) });
 }
 
@@ -451,7 +451,7 @@ export async function createPo(auth: AuthContext, input: PoInput) {
   await checkTarget(auth, input);
   const settings = purchasingOf(company.settings);
   const id = await db.$transaction(async (tx) => {
-    const ctx = await poNumberContext(tx, { organizationId: auth.orgId, companyId: input.companyId, companySettings: company.settings, siteId: input.siteId });
+    const ctx = await poNumberContext(tx, { organizationId: auth.orgId, companyId: input.companyId, companySettings: company.settings, siteId: input.siteId, equipmentId: input.equipmentId });
     const poNumber = await poNumberForSave(tx, ctx, input.poNumber, undefined, { auto: input.poNumberAuto });
     const vendor = await resolveVendor(tx, auth, input.companyId, input.vendorName, input.vendorContactId);
     const po = await tx.purchaseOrder.create({
@@ -492,7 +492,7 @@ export async function updatePo(auth: AuthContext, id: string, input: PoInput) {
   const oldEta = day(po.expectedDate);
   const newEta = input.expectedDate ?? null;
   await db.$transaction(async (tx) => {
-    const ctx = await poNumberContext(tx, { organizationId: po.organizationId, companyId: po.companyId, companySettings: po.company.settings, siteId: input.siteId });
+    const ctx = await poNumberContext(tx, { organizationId: po.organizationId, companyId: po.companyId, companySettings: po.company.settings, siteId: input.siteId, equipmentId: input.equipmentId });
     const poNumber = await poNumberForSave(tx, ctx, input.poNumber, { id, poNumber: po.poNumber });
     const vendor = await resolveVendor(tx, auth, po.companyId, input.vendorName, input.vendorContactId);
     await tx.purchaseOrder.update({
@@ -717,7 +717,7 @@ async function finalizeIssue(auth: AuthContext, id: string, approval: IssueStamp
     if (approval.numberBypassReason) await audit(tx, auth, 'po.number_without_email', 'PurchaseOrder', id, { status: locked[0]!.status }, { reason: approval.numberBypassReason });
     // Waiting for its number (held until emailed): take the next one now, atomically.
     const poNumber = isHeldPoNumber(po.poNumber)
-      ? await takeNextPoNumber(tx, await poNumberContext(tx, { organizationId: po.organizationId, companyId: po.companyId, companySettings: po.company.settings, siteId: po.siteId }))
+      ? await takeNextPoNumber(tx, await poNumberContext(tx, { organizationId: po.organizationId, companyId: po.companyId, companySettings: po.company.settings, siteId: po.siteId, equipmentId: po.equipmentId }))
       : po.poNumber;
     // Lines typed straight onto a job PO become an order list on that job, so they show on
     // site inventory and flow through the yard, BOLs and site receiving like everything else.

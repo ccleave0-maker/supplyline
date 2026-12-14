@@ -66,15 +66,15 @@ describe('PO numbers: job number + PO + one count shared by all companies', () =
     await expect(createPo(s.buyerB, s.input({ companyId: s.b.id, siteId: s.jobB.id, deliverToYardId: null, poNumber: '26-BC249-PO0200' }))).rejects.toThrow(/already used/);
     await expect(createPo(s.buyerA, s.input({ poNumber: '2249-po0200' }))).rejects.toThrow(/already exists/);
 
-    // Job numbers lose their spaces; no job picked yet = no suggestion.
+    // Job numbers lose their spaces; no job and no unit = a general equipment PO (EQ), with a note.
     await db.site.update({ where: { id: s.jobA.id }, data: { jobNumber: '26 BC 265' } });
     expect((await suggestPoNumber(s.buyerA, s.a.id, { siteId: s.jobA.id })).poNumber).toBe('26BC265-PO0201');
     const none = await suggestPoNumber(s.buyerA, s.a.id);
-    expect([none.poNumber, none.note]).toEqual(['', expect.stringMatching(/job/)]);
+    expect([none.poNumber, none.note]).toEqual(['EQ-PO0201', expect.stringMatching(/EQ/)]);
 
-    // Equipment POs: EQ + the same shared count.
-    const unit = await createEquipment(s.admin, { companyId: s.a.id, unitNumber: 'EX-9', description: 'Excavator', pstExempt: false });
-    expect((await suggestPoNumber(s.buyerA, s.a.id, { equipmentId: unit.id })).poNumber).toBe('EQ-PO0201');
+    // Equipment POs: the unit number in front + the same shared count (spaces removed).
+    const unit = await createEquipment(s.admin, { companyId: s.a.id, unitNumber: 'VE 460', description: 'Excavator', pstExempt: false });
+    expect((await suggestPoNumber(s.buyerA, s.a.id, { equipmentId: unit.id })).poNumber).toBe('VE460-PO0201');
 
     // Buying (order-list lines onto a PO) goes through the same numbering: a typed number moves the count.
     const { id: draftId } = await createDraft(s.admin, s.jobA.id);

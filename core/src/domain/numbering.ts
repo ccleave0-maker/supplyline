@@ -71,7 +71,7 @@ export function poFileName(poNumber: string, packing = false): string {
   return `${packing ? 'Packing-list' : 'PO'}-${printedPoNumber(poNumber).replace(/[^\w-]+/g, '-')}.pdf`;
 }
 
-/** Equipment POs have no job number; they use this in front of the shared count. */
+/** A PO for no job and no unit uses this in front of the shared count (equipment POs use their unit number). */
 export const EQUIPMENT_PO_JOB = 'EQ';
 
 /** Job number (spaces removed) + "-PO" + the shared count padded to 4 digits: "26-BC265-PO0123". */

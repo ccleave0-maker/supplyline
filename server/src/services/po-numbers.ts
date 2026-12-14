@@ -4,7 +4,8 @@
 //  - PREFIX (the default): each company's own prefix + next number (Company › Purchase orders),
 //    counted per company — exactly as before.
 //  - JOB: the PO's job number + "-PO" + a count padded to 4 digits ("26-BC265-PO0123"). The count
-//    is ONE sequence shared by every company in the organization; equipment POs use "EQ".
+//    is ONE sequence shared by every company in the organization. Equipment POs use the unit
+//    number in front ("VE460-PO0123"); a PO for no job and no unit uses "EQ" ("EQ-PO0123").
 // With "hold until emailed" on, drafts and POs waiting for approval carry an internal placeholder
 // (never shown) and get their real number at the moment they're issued and emailed to the supplier.
 
@@ -65,15 +66,21 @@ export interface PoNumberContext {
   companyId: string;
   /** The company's prefix + next number (used in PREFIX style) */
   company: Pick<PurchasingSettings, 'poPrefix' | 'poNextNumber'>;
-  /** The job number of the PO's job; null for an equipment PO (JOB style uses "EQ") */
+  /** What goes in front in JOB style: the job number, or the unit number for an equipment PO; null = "EQ" */
   jobNumber: string | null;
 }
 
-/** The job number for a PO's job (null when it's for equipment). */
-export async function jobNumberFor(tx: Tx | Db, siteId: string | null | undefined): Promise<string | null> {
-  if (!siteId) return null;
-  const site = await tx.site.findUnique({ where: { id: siteId }, select: { jobNumber: true } });
-  return site?.jobNumber ?? null;
+/** What goes in front of a job-style PO number: the job's number, else the unit's number, else null ("EQ"). */
+export async function poFrontFor(tx: Tx | Db, target: { siteId?: string | null; equipmentId?: string | null }): Promise<string | null> {
+  if (target.siteId) {
+    const site = await tx.site.findUnique({ where: { id: target.siteId }, select: { jobNumber: true } });
+    if (site?.jobNumber) return site.jobNumber;
+  }
+  if (target.equipmentId) {
+    const unit = await tx.equipment.findUnique({ where: { id: target.equipmentId }, select: { unitNumber: true } });
+    if (unit?.unitNumber) return unit.unitNumber;
+  }
+  return null;
 }
 
 const padCount = (count: number) => String(count).padStart(4, '0');
@@ -112,11 +119,12 @@ const floorOf = (ctx: PoNumberContext, s: PoNumbering) => (s.style === 'JOB' ? s
 export async function suggestPoNumberFor(ctx: PoNumberContext, opts: { hasTarget: boolean }): Promise<PoNumberSuggestion> {
   const s = await orgPoNumbering(ctx.organizationId);
   if (s.holdUntilEmailed) return { poNumber: '', held: true, style: s.style, note: null };
-  if (s.style === 'JOB' && !opts.hasTarget) return { poNumber: '', held: false, style: s.style, note: 'Pick the job / project or unit first — the PO number starts with its job number.' };
+  // JOB style with no job and no unit picked: a generic equipment PO ("EQ-PO0123"), with a note saying so.
   let value = Math.max(floorOf(ctx, s), (await currentCounter(db, counterKey(ctx, s))) + 1);
   // Skip numbers already used (typed by hand).
   for (let i = 0; i < 200 && !(await isFree(db, ctx, s, value)); i++) value++;
-  return { poNumber: build(ctx, s, value), held: false, style: s.style, note: null };
+  const note = s.style === 'JOB' && !opts.hasTarget ? 'No job / project or unit picked — this number is for a general equipment PO (EQ). Pick a job or unit to put its number in front.' : null;
+  return { poNumber: build(ctx, s, value), held: false, style: s.style, note };
 }
 
 /** Takes the next number for good (inside the caller's transaction: the counter row is locked). Skips numbers already used. */
