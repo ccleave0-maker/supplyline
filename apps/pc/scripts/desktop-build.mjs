@@ -7,7 +7,7 @@
 // API address from NEXT_PUBLIC_API_URL, so the installer and Windows "Apps & features" never show
 // the template "Your Name" / api.example.com from tauri.conf.json once those are filled in.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,6 +40,17 @@ if (apiUrl) {
 } else {
   console.log('NEXT_PUBLIC_API_URL is not set: the app will look for updates at the address in tauri.conf.json.');
 }
-if (Object.keys(overrides.bundle).length || overrides.plugins) args.push('--config', JSON.stringify(overrides));
-const r = spawnSync('pnpm', ['exec', ...args], { stdio: 'inherit', env, shell: process.platform === 'win32' });
+// The changes go to Tauri as a small JSON file, not as JSON typed on the command line: on Windows
+// pnpm has to be started through cmd.exe, which strips the quotes out of JSON and treats the "&" in
+// the updater address as "run another command".
+const isWindows = process.platform === 'win32';
+let overridesDir;
+if (Object.keys(overrides.bundle).length || overrides.plugins) {
+  overridesDir = mkdtempSync(path.join(os.tmpdir(), 'supplyline-desktop-build-'));
+  const overridesFile = path.join(overridesDir, 'tauri.overrides.json');
+  writeFileSync(overridesFile, JSON.stringify(overrides, null, 2));
+  args.push('--config', isWindows ? `"${overridesFile}"` : overridesFile);
+}
+const r = spawnSync('pnpm', ['exec', ...args], { stdio: 'inherit', env, shell: isWindows });
+if (overridesDir) rmSync(overridesDir, { recursive: true, force: true });
 process.exit(r.status ?? 1);

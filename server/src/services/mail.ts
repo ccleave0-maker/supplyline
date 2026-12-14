@@ -7,6 +7,7 @@ import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
 import { db } from '../lib/db';
 import { badRequest, conflict, notFound } from '../lib/errors';
+import { ORG_EMAIL_WHERE } from '../lib/signin-log';
 import { deliverRecord, sendEmail, type EmailAttachment } from '../integrations/email';
 import { accessibleCompanyIds, assertCompanyAccessible } from './access';
 import { fileUrl, readFileAsset } from './files';
@@ -176,9 +177,10 @@ async function toItem(r: Awaited<ReturnType<typeof db.emailOutbox.findFirstOrThr
   };
 }
 
+/** The organization's emails this person may see: their companies' and those with no company, never anyone's sign-in emails. */
 async function outboxWhere(auth: AuthContext) {
   const companies = await accessibleCompanyIds(auth);
-  return { organizationId: auth.orgId, OR: [{ companyId: { in: companies } }, { companyId: null }] };
+  return { organizationId: auth.orgId, AND: [{ OR: [{ companyId: { in: companies } }, { companyId: null }] }, ORG_EMAIL_WHERE] };
 }
 
 export async function listOutbox(auth: AuthContext, show: 'review' | 'failed' | 'sent' = 'review'): Promise<OutboxItem[]> {

@@ -1,0 +1,103 @@
+# Builds the Windows desktop app (apps/pc, Tauri) on a GitHub Windows machine whenever a pull
+# request changes something it is made from: its own code, the shared code, the JavaScript or Rust
+# lock files, or this file. It also runs once a week on main, and on "Run workflow". Some desktop dependencies only compile on Windows (for example the updater plugin's
+# zip library), so the normal CI on Linux cannot catch a broken update to them.
+#
+# Nothing here needs keys: the installer is built unsigned and without auto-update files.
+# Download it from the finished run (Actions › "Windows desktop app" › the run › Artifacts ›
+# "Bowron-windows"). Windows SmartScreen will warn that it is from an unknown publisher; choose
+# "More info" › "Run anyway".
+#
+# Builds from pull requests and the weekly run talk to http://localhost:4000 (the default in
+# apps/pc/src/platform.ts). To try it against a real server, use "Run workflow" and enter the
+# server address.
+name: Windows desktop app
+on:
+  pull_request:
+    paths:
+      - 'apps/pc/**'
+      - 'core/**'
+      - 'platform/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '.github/workflows/desktop-windows.yml'
+  # Not on every push to main, on purpose: Railway's "Wait for CI" waits for every GitHub workflow
+  # on a main commit, so a long (or failing) Windows build there would hold back, or block, the
+  # live site's deploy (docs/OPERATIONS.md, section 2). Instead a weekly run on main keeps the Rust
+  # cache warm for pull requests (Sunday 10:17 UTC, early Sunday morning in Canada, ahead of
+  # Dependabot's Monday pull requests).
+  schedule:
+    - cron: '17 10 * * 0'
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: 'Where the Bowron server runs, as the PC sees it (e.g. https://api.yourcompany.ca). Leave empty for http://localhost:4000.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/pc/src-tauri -> target
+          # Only builds of main (the weekly run, or "Run workflow" on main) refresh the cache;
+          # pull requests reuse it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - run: pnpm install --frozen-lockfile --filter @supplyline/app-pc...
+
+      - name: Check Cargo.lock is up to date
+        working-directory: apps/pc/src-tauri
+        run: cargo metadata --locked --format-version 1 > /dev/null
+
+      # The same script as a build on the owner's PC (pnpm desktop:build). With no update-signing
+      # key it turns off the auto-update files, so the build needs no secrets.
+      - name: Build the app and installers (unsigned, no update files)
+        working-directory: apps/pc
+        env:
+          API_URL: ${{ inputs.api_url }}
+        run: |
+          # Only set the address when one was given: an empty value would replace the localhost default.
+          if [ -n "$API_URL" ]; then export NEXT_PUBLIC_API_URL="$API_URL"; fi
+          pnpm desktop:build
+
+      - name: List what was built
+        working-directory: apps/pc/src-tauri/target/release
+        run: ls -la bundle/nsis bundle/msi *.exe || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bowron-windows
+          path: |
+            apps/pc/src-tauri/target/release/bundle/nsis/*.exe
+            apps/pc/src-tauri/target/release/bundle/msi/*.msi
+            apps/pc/src-tauri/target/release/*.exe
+          if-no-files-found: error
+          retention-days: 7

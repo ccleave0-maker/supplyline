@@ -74,6 +74,8 @@ afterEach(() => {
 
 // Every organization this file makes is deleted again at the end, so runs don't pile up in the shared test database.
 const created = new Set<string>();
+/** Sign-in help emails made by this file are removed at the end too (they count towards the sandbox's daily caps). */
+const fileStarted = new Date();
 async function trial(input: { name: string; email: string; companyName?: string }, source: 'signup' | 'platform' = 'signup') {
   const t = await createSandboxTrial(input, source);
   if (!t.created) throw new Error('expected a new trial');
@@ -101,6 +103,7 @@ afterAll(async () => {
     left = next;
   }
   await db.platformSetting.deleteMany({ where: { OR: [{ key: { startsWith: 'sandbox-signup:trial-' } }, { key: { in: [...signedUp].map(pendingSignupKey) } }] } });
+  await db.emailOutbox.deleteMany({ where: { relatedType: 'login_help', createdAt: { gte: fileStarted } } });
   await db.$disconnect();
   if (left.length) throw new Error(`Could not clean up ${left.length} test organization(s)`);
 });
@@ -187,7 +190,7 @@ describe('sandbox switch off (the live site)', () => {
     await expect(verifyLoginCode(stranger, '123456', client)).rejects.toThrow("This email hasn't been invited to Bowron. Ask your administrator for an invite.");
     expect(await db.organization.count()).toBe(orgsBefore);
     expect(await db.platformSetting.findUnique({ where: { key: pendingSignupKey(stranger) } })).not.toBeNull();
-    // Someone with an account: the same code email as always, to their organization's outbox.
+    // Someone with an account: the same code email as always, kept with the code masked.
     const o = await org();
     const { user } = await makeUser(o.org.id, ['SITE'], o.a.id);
     const r = await requestLoginCode(user.email, client);
@@ -198,8 +201,8 @@ describe('sandbox switch off (the live site)', () => {
       relatedType: 'login',
       status: 'SENT',
       to: [user.email],
-      subject: `Your Bowron sign-in code: ${r.devCode}`,
-      bodyText: `Your Bowron sign-in code is ${r.devCode}\n\nIt expires in 10 minutes. If you didn't try to sign in, you can ignore this email.`,
+      subject: 'Your Bowron sign-in code: ••••••',
+      bodyText: `Your Bowron sign-in code is ••••••\n\nIt expires in 10 minutes. If you didn't try to sign in, you can ignore this email.`,
     });
     expect((await verifyLoginCode(user.email, r.devCode!, client)).me.user.id).toBe(user.id);
     // A deactivated account: nothing sent, as before.
@@ -595,11 +598,16 @@ describe('trial expiry', () => {
     const me = () => meRoute(new Request('http://x/api/v1/me', { headers: { authorization: `Bearer ${token}` } }), ctx);
     expect((await me()).status).toBe(200);
 
+    // A code asked for just before the end, entered just after it.
+    const late = await requestLoginCode(e, client);
     await db.organization.update({ where: { id: t.organizationId }, data: { trialEndsAt: new Date(Date.now() - 60_000) } });
     const res = await me();
     expect(res.status).toBe(401);
     expect((await res.json()).error.message).toMatch(/trial has ended/);
-    await expect(signIn(e)).rejects.toThrow(/trial has ended/);
+    await expect(verifyLoginCode(e, late.devCode!, client)).rejects.toThrow(/trial has ended/);
+    // Asking for a new code now: no code (it would be no use), an email saying the trial has ended instead.
+    expect(await requestLoginCode(e, client)).toStrictEqual({ ok: true });
+    expect(await db.emailOutbox.count({ where: { to: { has: e }, relatedType: 'login_help', templateKey: 'TRIAL_ENDED' } })).toBe(1);
     // Ordinary organizations with a past trial date are not affected (that's billing's job).
     const o = await org();
     await db.organization.update({ where: { id: o.org.id }, data: { trialEndsAt: new Date(Date.now() - 2 * 86_400_000) } });

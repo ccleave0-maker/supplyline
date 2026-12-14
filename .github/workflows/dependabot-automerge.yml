@@ -3,7 +3,8 @@
 # - Only pull requests opened by Dependabot, and only if every update in them is a minor or
 #   patch version change (the weekly "-minor-and-patch" groups, and single-package security
 #   patches). Major upgrades always wait for a person.
-# - Waits for the CI workflow's run on this exact commit and merges only if it passed.
+# - Waits for the CI workflow's run on this exact commit (and the Windows desktop build, when the
+#   update touches the desktop app) and merges only if they passed.
 # - Skips the merge if main has moved on since the commit was tested; Dependabot then rebases
 #   the pull request, the tests run again, and this workflow tries again.
 #
@@ -20,15 +21,22 @@ permissions:
   pull-requests: write
   actions: read
 
+# One group per pull request. A single shared group made every pull request in the repo (human
+# ones too) queue behind a Dependabot run that waits up to an hour for CI and the Windows build,
+# and GitHub keeps only one waiting run per group, so other Dependabot pull requests' runs were
+# cancelled and never merged. A newer push to the same pull request replaces its older run, which
+# was testing a commit that is no longer the head. Two Dependabot pull requests can now finish
+# together; the "Merge if still current" check below stops the second from merging an untested
+# combination unless both merge within the same few seconds.
 concurrency:
-  group: dependabot-automerge
-  cancel-in-progress: false
+  group: dependabot-automerge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   automerge:
     if: github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       REPO: ${{ github.repository }}
@@ -67,6 +75,36 @@ jobs:
             sleep 10
           done
           if [ -z "$RUN" ]; then echo "No CI run found for $SHA"; exit 1; fi
+          gh run watch "$RUN" -R "$REPO" --exit-status --interval 30
+
+      # Desktop updates (Rust crates, the Tauri packages) only compile on Windows. The Windows
+      # build starts together with CI and only when the pull request touches the desktop app, so
+      # by the time CI has finished it is either running for this commit or was not needed.
+      - name: Wait for the Windows desktop build on this exact commit, if there is one
+        if: steps.decide.outputs.ok == 'true'
+        run: |
+          # "No Windows build" must be a real answer from GitHub, never a failed lookup: otherwise a
+          # GitHub outage would let an update that breaks the Windows app merge unchecked. The only
+          # error that means "nothing to wait for" is the workflow not existing on GitHub yet.
+          if ! out=$(gh api "repos/$REPO/actions/workflows/desktop-windows.yml" --jq .state 2>&1); then
+            case "$out" in
+              *"HTTP 404"*) echo "The Windows desktop build workflow is not on GitHub yet; nothing to wait for."; exit 0 ;;
+            esac
+            echo "Could not look up the Windows desktop build workflow, so not merging: $out"
+            exit 1
+          fi
+          RUN=""
+          found=false
+          for i in 1 2 3 4 5; do
+            if RUN=$(gh run list -R "$REPO" --workflow desktop-windows.yml --commit "$SHA" --event pull_request --json databaseId --jq '.[0].databaseId // empty'); then
+              found=true
+              break
+            fi
+            echo "GitHub did not answer (try $i of 5); trying again in 20 seconds."
+            sleep 20
+          done
+          if [ "$found" != true ]; then echo "Could not check for a Windows desktop build for $SHA, so not merging."; exit 1; fi
+          if [ -z "$RUN" ]; then echo "No Windows desktop build for $SHA (the desktop app is not affected)."; exit 0; fi
           gh run watch "$RUN" -R "$REPO" --exit-status --interval 30
 
       - name: Merge if still current

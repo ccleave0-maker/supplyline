@@ -2,6 +2,18 @@ export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+/**
+ * An email address made safe for logs and lists: first letter + *** + @domain
+ * ("Chris@Gmail.com" → "c***@gmail.com"). Anything odd in it is replaced, so it can't break a log line.
+ */
+export function maskEmail(email: string): string {
+  const e = normalizeEmail(email);
+  const at = e.lastIndexOf('@');
+  const domain = at >= 0 ? e.slice(at).replace(/[^\x21-\x7e]/g, '?') : '';
+  const first = at > 0 && /^[\x21-\x7e]$/.test(e[0]!) ? e[0]! : '';
+  return `${first}***${domain}`;
+}
+
 /** "Jane van der Berg" → "JB" (skips lower-case particles); single names give the first two letters. */
 export function initialsFromName(name: string): string {
   const parts = name
