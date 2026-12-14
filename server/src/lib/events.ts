@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { LiveEvent } from '@supplyline/core/models';
+import { isSampleData } from './quiet';
 
 // Live updates: when something changes, every open app in the same
 // organization is told to refresh. One server process today; if the server is
@@ -13,6 +14,8 @@ bus.setMaxListeners(0);
 globalForEvents.supplylineBus = bus;
 
 export function publish(orgId: string, event: LiveEvent): void {
+  // Sample data being made for a new trial is quiet: the app refreshes when it is done.
+  if (isSampleData()) return;
   bus.emit('event', { orgId, event } satisfies Envelope);
 }
 

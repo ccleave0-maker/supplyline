@@ -1,67 +1,73 @@
-import type { CourseStep, CourseStepKey, CourseView } from '@supplyline/core/models';
+import { COURSE_LOOK_KEYS, courseStepKey, type CourseStep, type CourseStepKey, type CourseView } from '@supplyline/core/models';
 import { can } from '@supplyline/core/permissions';
 import { paths } from '@supplyline/core/routes';
 import type { AuthContext } from '../lib/auth';
 import { db } from '../lib/db';
 import { isSandbox } from '../lib/env';
-import { notFound } from '../lib/errors';
+import { badRequest, notFound } from '../lib/errors';
 import { siteWhereFor } from './access';
 import { apInvoiceWhere } from './ap';
 import { bolWhereFor } from './bols';
 import { poWhere } from './purchasing';
+import { retrySampleDataIfStuck, sampleDataOf, samplePointers } from './sandbox-sample';
 import { yardReceiptWhere } from './yard';
 
 // ---------------------------------------------------------------------------
 // Guided course (sandbox copy of Bowron only)
 //
-// Seven hands-on steps through the main flow. Each step ticks itself off from
-// real records in the person's organization, limited to what they can see:
-// each step reuses the where-builder (and permission) of the screen that lists
-// those records (orders, POs, yard receipts, BOLs, vendor invoices).
+// Twelve steps. Nine are hands-on and tick themselves off from real records in the
+// person's organization, limited to what they can see: each one reuses the
+// where-builder (and permission) of the screen that lists those records. Three only ask
+// the person to look at a screen; those tick when the screen is opened (markCourseSeen,
+// POST /sandbox/course/seen), remembered per person in Organization.settings.courseSeen.
 //
-// What counts: trial organizations may be pre-filled with sample data when
-// they're created, so a step only counts when the ACTION itself happened more
-// than SAMPLE_GRACE_MS after the organization's createdAt. "The action" is the
-// timestamp of the thing the step asks for, not just when the record was made:
-//   order   – an order list submitted (OrderForm.submittedAt); lists Bowron makes
-//             by itself from lines typed on a PO (sourcePurchaseOrderId) don't count
-//   po      – a purchase order created (PurchaseOrder.createdAt)
-//   send    – a PO sent to the vendor (PurchaseOrder.vendorSentAt, set whichever way
-//             it went: straight away or after "Emails to review")
-//   yard    – a vendor delivery received at a yard (YardReceipt.receivedAt; returns
-//             coming back from a job don't count)
-//   ship    – an outbound BOL issued (BillOfLading.issuedAt); BOLs Bowron makes and
-//             issues by itself for ship-direct POs (PurchaseOrder.directBolId) don't count
-//   site    – an outbound BOL received at a job (SiteReceipt.receivedAt)
-//   invoice – a vendor invoice logged (ApInvoice.createdAt) or dealt with: approved,
-//             rejected, or an approval step decided (approvedAt / rejectedAt /
-//             ApApproval.decidedAt)
-// So acting on a sample record later (sending a sample PO, receiving a sample BOL)
+// What counts: new trials are filled with sample data right after they're made
+// (sandbox-sample.ts), so a step only counts when the ACTION itself happened after
+// Organization.settings.sampleData.until, and nothing counts while the sample data is
+// still being made (state 'seeding'). Trials made before sample data have no marker: for
+// them the old rule applies, "more than SAMPLE_GRACE_MS after the organization's createdAt".
+// "The action" is the timestamp of the thing the step asks for, not when the record was made:
+//   loadBoard  – a load posted on the load board: a PO posted for pickup, or a new load
+//                ("New load available"); both are BOLs with a title (BillOfLading.createdAt)
+//   poShip     – a ship-direct PO committed or sent to the vendor (PurchaseOrder.issuedAt /
+//                vendorSentAt; sending to the vendor may wait in "Emails to review")
+//   poYard     – the same for a PO the supplier delivers to a yard (deliverToYardId)
+//   yard       – a vendor delivery received at a yard (YardReceipt.receivedAt; returns
+//                coming back from a job don't count)
+//   ship       – an outbound BOL issued, however it was made: new BOL, load board, load
+//                builder or optimizer (BillOfLading.issuedAt); BOLs Bowron makes and issues by
+//                itself for ship-direct POs (PurchaseOrder.directBolId) don't count
+//   site       – an outbound BOL received at a job (SiteReceipt.receivedAt)
+//   stockCheck – an order-list line checked against yard stock (OrderLine.yardCheckedAt)
+//   approve    – a vendor invoice approved, or an approval step approved (ApInvoice.approvedAt /
+//                ApApproval decision APPROVED, decidedAt)
+//   reject     – a vendor invoice rejected (ApInvoice.rejectedAt) and its letter to the supplier
+//                recorded (an AP_REJECTION email about it, made after the marker)
+//   repository, pm, orderSheet – the screen was opened (courseSeen)
+// So acting on a sample record later (sending a sample draft PO, approving a sample invoice)
 // counts, because the person did it; the sample records themselves never do.
-// Creator fields alone can't tell sample data apart: they're required on most
-// models, so sample data has to name a user too.
 // ---------------------------------------------------------------------------
 
-/** Records made within this long of the organization's creation are sample data. */
+/** Trials made before the sample-data marker: records made within this long of the organization's creation are sample data. */
 export const SAMPLE_GRACE_MS = 60_000;
 
-const STEPS: Omit<CourseStep, 'done'>[] = [
+const STEPS: Omit<CourseStep, 'done' | 'sample' | 'lookOnly'>[] = [
   {
-    key: 'order',
-    title: 'Raise an order for a job',
-    what: 'Open Orders, start a list for a job, add a line or two and tap Finalize / Submit.',
-    link: paths.orders(),
+    key: 'loadBoard',
+    title: 'Post a load on the load board',
+    what: 'Open the load board. Post a committed PO for pickup (on the PO: Post to load board), or tap New load available to plan a one-off load.',
+    link: paths.loadBoard(),
   },
   {
-    key: 'po',
-    title: 'Turn it into a purchase order',
-    what: 'In Buying, open the new list, tick its lines and choose Add to PO… to make the purchase order.',
-    link: paths.procurement(),
+    key: 'poShip',
+    title: 'Send a PO the supplier ships to the job',
+    what: 'Commit a ship-direct PO (the sample draft is ready) and send it to the vendor. Bowron makes the delivery for the job by itself.',
+    link: paths.pos(),
   },
   {
-    key: 'send',
-    title: 'Send the PO to the vendor',
-    what: 'Open the PO and tap Send to vendor; in the sandbox the email comes to your own inbox instead of a real vendor.',
+    key: 'poYard',
+    title: 'Send a PO the supplier delivers to the yard',
+    what: 'Commit a PO delivered to the Main Yard (the sample draft is ready) and send it to the vendor.',
     link: paths.pos(),
   },
   {
@@ -72,64 +78,139 @@ const STEPS: Omit<CourseStep, 'done'>[] = [
   },
   {
     key: 'ship',
-    title: 'Ship it to the job with a BOL',
-    what: 'Make a new bill of lading (BOL) from the yard to the job and tap Issue BOL.',
-    link: paths.bolNew(),
+    title: 'Ship it to the job with a bill of lading',
+    what: 'Make a bill of lading (BOL) from the load board, the load builder, the optimizer or New BOL, then tap Issue BOL.',
+    link: paths.loadBoard(),
   },
   {
     key: 'site',
     title: 'Receive it on site',
-    what: 'Open Receive a BOL, find it by its number and confirm what arrived at the job.',
+    what: 'Open Receive a BOL, find a load that’s on its way and confirm what arrived at the job.',
     link: paths.bolReceive(),
   },
   {
-    key: 'invoice',
-    title: 'Review a vendor invoice',
-    what: 'In Vendor invoices (AP), upload the vendor’s invoice (any PDF will do) and check it against the PO.',
+    key: 'stockCheck',
+    title: 'Check a new order list against yard stock',
+    what: 'In Stock checks, open a list waiting for the yard and enter how much of each line the yard already has.',
+    link: paths.yardStockChecks(),
+  },
+  {
+    key: 'approve',
+    title: 'Approve a good vendor invoice',
+    what: 'In Vendor invoices, open one waiting for approval, check it against the PO and tap Approve.',
     link: paths.ap(),
+  },
+  {
+    key: 'reject',
+    title: 'Reject a bad vendor invoice',
+    what: 'Open an invoice that needs review (wrong price, too many, no PO), tap Reject and say why. Bowron writes the letter to the supplier.',
+    link: paths.ap(),
+  },
+  {
+    key: 'repository',
+    title: 'Look through the order & invoice repository',
+    what: 'Every PO with its order list, deliveries and invoices in one place. Try the Missing invoice filter.',
+    link: paths.repository(),
+  },
+  {
+    key: 'pm',
+    title: 'See a job the way its PM does',
+    what: 'Open job costs for a job you manage: budget, committed and invoiced by cost code.',
+    link: paths.sites('JOB'),
+  },
+  {
+    key: 'orderSheet',
+    title: 'Open an order sheet',
+    what: 'Open an order list to see each line from the job’s request to what arrived on site.',
+    link: paths.orders(),
   },
 ];
 
+const LOOK = new Set<CourseStepKey>(COURSE_LOOK_KEYS);
+
+/** Who has opened which look-only step, and when: settings.courseSeen[userId][key] = ISO time. */
+function seenOf(settings: unknown, userId: string): Partial<Record<CourseStepKey, string>> {
+  const all = (settings as { courseSeen?: Record<string, Record<string, unknown>> } | null)?.courseSeen;
+  const mine = all && typeof all === 'object' ? all[userId] : null;
+  if (!mine || typeof mine !== 'object') return {};
+  return Object.fromEntries(Object.entries(mine).filter(([, v]) => typeof v === 'string')) as Partial<Record<CourseStepKey, string>>;
+}
+
+/**
+ * A look-only step's screen was opened (sandbox only; 404 on the live site). Old step keys are
+ * accepted and mapped to today's; anything that isn't a look-only step is refused.
+ */
+export async function markCourseSeen(auth: AuthContext, rawKey: string): Promise<{ ok: true }> {
+  if (!isSandbox()) throw notFound('Page');
+  const key = courseStepKey(rawKey);
+  if (!key || !LOOK.has(key)) throw badRequest('That step ticks itself off when you do it.');
+  // One statement, so it never overwrites other settings (or another person's marks) written meanwhile.
+  await db.$executeRaw`UPDATE "Organization" SET "settings" = jsonb_set(COALESCE("settings", '{}'::jsonb), '{courseSeen}',
+      COALESCE("settings"->'courseSeen', '{}'::jsonb) || jsonb_build_object(${auth.userId}::text, COALESCE("settings"->'courseSeen'->${auth.userId}::text, '{}'::jsonb) || jsonb_build_object(${key}::text, ${new Date().toISOString()}::text)), true)
+    WHERE "id" = ${auth.orgId}`;
+  return { ok: true };
+}
+
 export async function getCourse(auth: AuthContext): Promise<CourseView> {
   if (!isSandbox()) throw notFound('Page');
-  const org = await db.organization.findUniqueOrThrow({ where: { id: auth.orgId }, select: { createdAt: true } });
-  const after = { gt: new Date(org.createdAt.getTime() + SAMPLE_GRACE_MS) };
-  // Same visibility as the screens themselves (their own where-builders and permissions).
-  const sites = await siteWhereFor(auth);
-  const siteIds = { in: (await db.site.findMany({ where: sites, select: { id: true } })).map((s) => s.id) };
-  const pos = await poWhere(auth);
-  const bols = can(auth, 'bol:view') ? await bolWhereFor(auth) : null;
-  // BOLs Bowron makes and issues by itself for ship-direct POs aren't the person's own.
-  const directBolIds = (await db.purchaseOrder.findMany({ where: { organizationId: auth.orgId, directBolId: { not: null } }, select: { directBolId: true } })).map((p) => p.directBolId!);
-  const found = (p: Promise<unknown>) => p.then((r) => r !== null);
-  const no = Promise.resolve(false);
-  const select = { id: true } as const;
+  const org = await db.organization.findUniqueOrThrow({ where: { id: auth.orgId }, select: { createdAt: true, settings: true } });
+  const marker = sampleDataOf(org.settings);
+  // A run that failed, or died with the server, is tried again (in the background).
+  retrySampleDataIfStuck(auth.orgId, org.settings);
+  const seeding = marker?.state === 'seeding';
+  const since = marker?.until ? new Date(marker.until) : new Date(org.createdAt.getTime() + SAMPLE_GRACE_MS);
+  const after = { gt: since };
+  const pointers = marker && !seeding ? await samplePointers(auth.orgId) : {};
+  const seen = seenOf(org.settings, auth.userId);
 
-  const [order, po, send, yard, ship, site, invoice] = await Promise.all([
-    can(auth, 'order:view')
-      ? found(db.orderForm.findFirst({ where: { organizationId: auth.orgId, site: sites, sourcePurchaseOrderId: null, submittedAt: after }, select }))
-      : no,
-    found(db.purchaseOrder.findFirst({ where: { AND: [pos, { createdAt: after }] }, select })),
-    found(db.purchaseOrder.findFirst({ where: { AND: [pos, { vendorSentAt: after }] }, select })),
-    can(auth, 'yard:view') ? found(db.yardReceipt.findFirst({ where: { AND: [await yardReceiptWhere(auth), { returnBolId: null, receivedAt: after }] }, select })) : no,
-    bols ? found(db.billOfLading.findFirst({ where: { AND: [bols, { direction: 'OUTBOUND', issuedAt: after, id: { notIn: directBolIds } }] }, select })) : no,
-    bols
-      ? found(db.siteReceipt.findFirst({ where: { organizationId: auth.orgId, siteId: siteIds, site: { type: 'JOB' }, bol: { AND: [bols, { direction: 'OUTBOUND' }] }, receivedAt: after }, select }))
-      : no,
-    found(
-      db.apInvoice.findFirst({
-        where: { AND: [await apInvoiceWhere(auth), { OR: [{ createdAt: after }, { approvedAt: after }, { rejectedAt: after }, { approvals: { some: { decidedAt: after } } }] }] },
-        select,
-      }),
-    ),
-  ]);
-
-  const done: Record<CourseStepKey, boolean> = { order, po, send, yard, ship, site, invoice };
-  const steps = STEPS.map((s) => ({ ...s, done: done[s.key] }));
+  const done = seeding ? null : await actionsDone(auth, after);
+  const steps: CourseStep[] = STEPS.map((s) => {
+    const lookOnly = LOOK.has(s.key);
+    const at = seen[s.key];
+    const ok = !seeding && (lookOnly ? !!at && Date.parse(at) > since.getTime() : !!done?.[s.key]);
+    return { ...s, lookOnly, sample: pointers[s.key] ?? null, done: ok };
+  });
   return {
     steps,
     doneCount: steps.filter((s) => s.done).length,
     total: steps.length,
     nextKey: steps.find((s) => !s.done)?.key ?? null,
+    sampleData: marker?.state ?? null,
   };
+}
+
+/** The hands-on steps: whether the person (anyone they can see) did each one after the marker. */
+async function actionsDone(auth: AuthContext, after: { gt: Date }): Promise<Partial<Record<CourseStepKey, boolean>>> {
+  // Same visibility as the screens themselves (their own where-builders and permissions).
+  const sites = await siteWhereFor(auth);
+  const siteIds = { in: (await db.site.findMany({ where: sites, select: { id: true } })).map((s) => s.id) };
+  const pos = await poWhere(auth);
+  const bols = can(auth, 'bol:view') ? await bolWhereFor(auth) : null;
+  const invoices = await apInvoiceWhere(auth);
+  // BOLs Bowron makes and issues by itself for ship-direct POs aren't the person's own.
+  const directBolIds = (await db.purchaseOrder.findMany({ where: { organizationId: auth.orgId, directBolId: { not: null } }, select: { directBolId: true } })).map((p) => p.directBolId!);
+  const found = (p: Promise<unknown>) => p.then((r) => r !== null);
+  const no = Promise.resolve(false);
+  const select = { id: true } as const;
+  const sent = { OR: [{ issuedAt: after }, { vendorSentAt: after }] };
+
+  const [loadBoard, poShip, poYard, yard, ship, site, stockCheck, approve, reject] = await Promise.all([
+    bols ? found(db.billOfLading.findFirst({ where: { AND: [bols, { direction: 'OUTBOUND', title: { not: null }, createdAt: after }] }, select })) : no,
+    found(db.purchaseOrder.findFirst({ where: { AND: [pos, { shipDirect: true }, sent] }, select })),
+    found(db.purchaseOrder.findFirst({ where: { AND: [pos, { deliverToYardId: { not: null } }, sent] }, select })),
+    can(auth, 'yard:view') ? found(db.yardReceipt.findFirst({ where: { AND: [await yardReceiptWhere(auth), { returnBolId: null, receivedAt: after }] }, select })) : no,
+    bols ? found(db.billOfLading.findFirst({ where: { AND: [bols, { direction: 'OUTBOUND', issuedAt: after, id: { notIn: directBolIds } }] }, select })) : no,
+    bols
+      ? found(db.siteReceipt.findFirst({ where: { organizationId: auth.orgId, siteId: siteIds, site: { type: 'JOB' }, bol: { AND: [bols, { direction: 'OUTBOUND' }] }, receivedAt: after }, select }))
+      : no,
+    can(auth, 'yard:view') ? found(db.orderLine.findFirst({ where: { organizationId: auth.orgId, siteId: siteIds, yardCheckedAt: after }, select })) : no,
+    found(db.apInvoice.findFirst({ where: { AND: [invoices, { OR: [{ approvedAt: after }, { approvals: { some: { decision: 'APPROVED', decidedAt: after } } }] }] }, select })),
+    (async () => {
+      const rejected = await db.apInvoice.findMany({ where: { AND: [invoices, { rejectedAt: after }] }, select, take: 50 });
+      if (!rejected.length) return false;
+      const letter = await db.emailOutbox.findFirst({ where: { organizationId: auth.orgId, templateKey: 'AP_REJECTION', relatedType: 'ap_invoice', relatedId: { in: rejected.map((r) => r.id) }, createdAt: after }, select });
+      return letter !== null;
+    })(),
+  ]);
+  return { loadBoard, poShip, poYard, yard, ship, site, stockCheck, approve, reject };
 }

@@ -30,6 +30,7 @@ import { Badge, Button, Card, Checkbox, ConfirmDialog, EmptyState, ErrorBanner, 
 import { ExportButtons, OpenPdfButton, type ExportRow } from '../ui/export';
 import { useAction, useAsync, useDebounced, useWideScreen } from '../ui/hooks';
 import { useAuthed } from '../ui/session';
+import { useCourseSeen } from './course';
 import { poTone } from './purchasing';
 
 // Arrived at a yard or delivered to site (wider than the PO screens' "Received", which counts yard receipts only).
@@ -129,6 +130,7 @@ function exportValue(r: RepositoryRow, key: RepositoryColumnKey): string | numbe
 
 export function RepositoryScreen() {
   const { api, me } = useAuthed();
+  useCourseSeen('repository'); // guided tour, sandbox only
   const params = useSearchParams();
   const wide = useWideScreen();
   const siteId = params.get('siteId') ?? '';

@@ -19,6 +19,7 @@ import { useItemSuggestions } from '../ui/suggest';
 import { DropZone } from '../ui/drop-zone';
 import { applyRowOps, str, VoiceButton } from '../ui/voice';
 import { ExportButtons } from '../ui/export';
+import { useCourseSeen } from './course';
 import { ShipmentList } from './schedule';
 
 function showCustom(v: string | number | boolean | null | undefined): string {
@@ -41,6 +42,7 @@ export function OrderScreen() {
   const [loadError, setLoadError] = useState<unknown>(null);
   const [lastEmail, setLastEmail] = useState<OrderEmailStatus | null>(null);
   const editingRef = useRef(false);
+  useCourseSeen('orderSheet', !!order && order.status !== 'DRAFT'); // guided tour, sandbox only: a submitted order sheet
 
   const load = useCallback(async () => {
     try {

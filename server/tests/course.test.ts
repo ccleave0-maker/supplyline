@@ -1,19 +1,19 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { COURSE_STEP_KEYS, emptyDraftRow, type CourseStepKey } from '@supplyline/core/models';
+import { COURSE_LOOK_KEYS, COURSE_STEP_KEYS, emptyDraftRow, type CourseStepKey } from '@supplyline/core/models';
 import type { AuthContext } from '../src/lib/auth';
 import { hashSecret, randomToken } from '../src/lib/crypto';
 import { db } from '../src/lib/db';
 import { env } from '../src/lib/env';
 import { resetRateLimits } from '../src/lib/rate-limit';
-import { receiveInvoice } from '../src/services/ap';
+import { apAction, decide, getApInvoice, receiveInvoice } from '../src/services/ap';
+import { postLoad } from '../src/services/board';
 import { availableLots, createBol, getBol, issueBol, receiveBol } from '../src/services/bols';
-import { getCourse } from '../src/services/course';
+import { getCourse, markCourseSeen, SAMPLE_GRACE_MS } from '../src/services/course';
 import { listOutbox, sendOutbox } from '../src/services/mail';
 import { createDraft, saveDraft, submitOrder } from '../src/services/orders';
-import { assignPo } from '../src/services/procurement';
 import { createPo, issuePo, sendPoToVendor } from '../src/services/purchasing';
 import { syncShippingLocation } from '../src/services/sites';
-import { createReceipt } from '../src/services/yard';
+import { createReceipt, saveStockCheck } from '../src/services/yard';
 import { makeOrg, makeUser, uid } from './helpers';
 
 // env() is read once and cached: flip the sandbox switch on the cached settings (restored after).
@@ -31,6 +31,13 @@ const pdf = () => new File([new Uint8Array([37, 80, 68, 70, 45, Math.floor(Math.
 const locOf = async (siteId: string) => (await db.shippingLocation.findFirstOrThrow({ where: { siteId } })).id;
 const doneKeys = async (auth: AuthContext) => (await getCourse(auth)).steps.filter((s) => s.done).map((s) => s.key);
 const firstSteps = (n: number): CourseStepKey[] => COURSE_STEP_KEYS.slice(0, n);
+const HANDS_ON = COURSE_STEP_KEYS.filter((k) => !(COURSE_LOOK_KEYS as readonly string[]).includes(k));
+
+/** Sets the trial's sample-data marker (what sandbox-sample.ts writes). */
+async function marker(orgId: string, value: { state: 'seeding' | 'done' | 'failed'; until?: string; startedAt?: string; attempts?: number }) {
+  const o = await db.organization.findUniqueOrThrow({ where: { id: orgId } });
+  await db.organization.update({ where: { id: orgId }, data: { settings: { ...(o.settings as object), sampleData: value } } });
+}
 
 /** Moves an organization and everything made in it `ms` into the past, as if it had been set up that long ago. */
 async function backdate(orgId: string, ms: number) {
@@ -64,27 +71,23 @@ async function setup() {
 }
 type Setup = Awaited<ReturnType<typeof setup>>;
 
-/** The seven course steps, done for real through the services, one at a time. */
-function flow(s: Setup, on: { siteUser: AuthContext; jobId: string } = { siteUser: s.site, jobId: s.jobA.id }) {
-  const st: { orderId?: string; lineId?: string; poId?: string; bolId?: string } = {};
+/** The course steps, done for real through the services, one at a time. Look-only steps are marked by `looker`. */
+function flow(s: Setup, on: { siteUser: AuthContext; jobId: string; looker?: AuthContext } = { siteUser: s.site, jobId: s.jobA.id }) {
+  const st: { poId?: string; bolId?: string; orderId?: string } = {};
+  const looker = on.looker ?? s.admin;
   const actions: Record<CourseStepKey, () => Promise<unknown>> = {
-    order: async () => {
-      const { id } = await createDraft(on.siteUser, on.jobId);
-      await saveDraft(on.siteUser, id, { rows: [{ ...emptyDraftRow('TT'), description: '20M rebar', quantity: '10', uom: 'EA' }] });
-      const order = (await submitOrder(on.siteUser, id)).order;
-      st.orderId = order.id;
-      st.lineId = order.lines[0]!.id;
+    loadBoard: async () => {
+      await postLoad(s.yardUser, { companyId: s.a.id, title: 'Crane mats to the job', priority: 'HIGH', pickupLocationId: await locOf(s.yard.id), dropLocationId: await locOf(on.jobId), pickupDate: null, deliveryDate: null, notes: null });
     },
-    po: async () => {
-      const poNumber = `P-${uid()}`;
-      await assignPo(s.buyer, st.orderId!, { poNumber, vendorName: 'Coastal Steel', lines: [{ lineId: st.lineId!, qty: 10, unitCost: 12.5 }] });
-      st.poId = (await db.purchaseOrder.findFirstOrThrow({ where: { companyId: s.a.id, poNumber } })).id;
+    poShip: async () => {
+      const draft = await createPo(s.buyer, { companyId: s.a.id, poNumber: `D-${uid()}`, vendorName: 'Coastal Steel', siteId: on.jobId, shipDirect: true, orderedDate: '2026-10-13', expectedDate: '2026-10-20', lines: [{ description: 'Culvert 600mm', qty: 4, uom: 'EA', unitCost: 300 }] });
+      await issuePo(s.buyer, draft.id, { emailVendor: false });
     },
-    send: async () => {
-      // No address on file for this vendor, so it waits in "Emails to review" until someone sends it.
-      await sendPoToVendor(s.buyer, st.poId!);
-      const held = (await listOutbox(s.buyer)).find((x) => x.relatedId === st.poId)!;
-      await sendOutbox(s.buyer, held.id, { to: ['sales@example.com'], cc: [], subject: held.subject, body: held.body });
+    poYard: async () => {
+      const draft = await createPo(s.buyer, { companyId: s.a.id, poNumber: `Y-${uid()}`, vendorName: 'Coastal Steel', siteId: on.jobId, deliverToYardId: s.yard.id, lines: [{ description: '20M rebar', qty: 10, uom: 'EA', unitCost: 12.5 }] });
+      // Committed without emailing; then sent from "Emails to review" (no address on file for this vendor).
+      await issuePo(s.buyer, draft.id, { emailVendor: false });
+      st.poId = draft.id;
     },
     yard: async () => {
       const poLine = await db.purchaseOrderLine.findFirstOrThrow({ where: { purchaseOrderId: st.poId! } });
@@ -109,22 +112,41 @@ function flow(s: Setup, on: { siteUser: AuthContext; jobId: string } = { siteUse
       const drop = bol.stops.find((x) => x.kind === 'DROP')!;
       await receiveBol(on.siteUser, st.bolId!, { stopId: drop.id, lines: bol.lines.map((l) => ({ bolLineId: l.id, qtyReceived: l.qty, damaged: false })) });
     },
-    invoice: async () => {
-      await receiveInvoice(s.admin, s.a.id, pdf());
+    stockCheck: async () => {
+      const { id } = await createDraft(on.siteUser, on.jobId);
+      await saveDraft(on.siteUser, id, { rows: [{ ...emptyDraftRow('TT'), description: 'Form ties', quantity: '50', uom: 'EA' }] });
+      const order = (await submitOrder(on.siteUser, id)).order;
+      st.orderId = order.id;
+      await saveStockCheck(s.yardUser, order.id, { yardId: s.yard.id, lines: [{ lineId: order.lines[0]!.id, qtyAvailable: 20 }] });
     },
+    approve: async () => {
+      const inv = await receiveInvoice(s.admin, s.a.id, pdf());
+      await apAction(s.admin, inv.id, { action: 'SEND_TO_APPROVAL', note: 'Checked by hand' });
+      const step = (await getApInvoice(s.admin, inv.id)).approvals.find((a) => a.kind === 'MAIN' && a.decision === 'PENDING')!;
+      await decide(s.admin, inv.id, { approvalId: step.id, decision: 'APPROVED', note: null });
+    },
+    reject: async () => {
+      const inv = await receiveInvoice(s.admin, s.a.id, pdf());
+      await apAction(s.admin, inv.id, { action: 'REJECT', note: 'Wrong price' });
+    },
+    repository: () => markCourseSeen(looker, 'repository'),
+    pm: () => markCourseSeen(looker, 'pm'),
+    orderSheet: () => markCourseSeen(looker, 'orderSheet'),
   };
   return actions;
 }
 
 describe('guided course (sandbox)', () => {
-  it('lists the seven steps, each with a link, none done in a new organization', async () => {
+  it('lists the twelve steps, each with a link, none done in a new organization', async () => {
     const s = await setup();
     await backdate(s.org.id, 10 * 60_000);
     const c = await getCourse(s.admin);
     expect(c.steps.map((x) => x.key)).toEqual([...COURSE_STEP_KEYS]);
     expect(c.steps.every((x) => x.title && x.what && x.link.startsWith('/') && !x.done)).toBe(true);
-    expect([c.doneCount, c.total, c.nextKey]).toEqual([0, 7, 'order']);
-    expect(c.steps.find((x) => x.key === 'send')!.what).toMatch(/your own inbox/);
+    expect([c.doneCount, c.total, c.nextKey, c.sampleData]).toEqual([0, 12, 'loadBoard', null]);
+    expect(c.steps.filter((x) => x.lookOnly).map((x) => x.key)).toEqual(['repository', 'pm', 'orderSheet']);
+    // No sample data in this organization, so no "try it on this one" pointers.
+    expect(c.steps.every((x) => x.sample === null)).toBe(true);
   });
 
   it('ticks off each step, in order, as the person does it', async () => {
@@ -134,54 +156,73 @@ describe('guided course (sandbox)', () => {
     for (const [i, key] of COURSE_STEP_KEYS.entries()) {
       expect(await doneKeys(s.admin)).toEqual(firstSteps(i));
       await act[key]();
-      expect(await doneKeys(s.admin)).toEqual(firstSteps(i + 1));
+      expect(await doneKeys(s.admin), key).toEqual(firstSteps(i + 1));
       const c = await getCourse(s.admin);
       expect([c.doneCount, c.nextKey]).toEqual([i + 1, COURSE_STEP_KEYS[i + 1] ?? null]);
     }
-    // Only what they can see: the other company's buyer sees none of it.
+    // Only what they can see: the other company's buyer sees none of the hands-on steps (and hasn't looked at anything).
     expect(await doneKeys(s.otherBuyer)).toEqual([]);
-    expect(await doneKeys(s.buyer)).toEqual([...COURSE_STEP_KEYS]);
+    // Look-only steps are per person: the buyer sees the work but hasn't opened those screens.
+    expect(await doneKeys(s.buyer)).toEqual(['loadBoard', 'poShip', 'poYard', 'yard', 'ship', 'site', 'stockCheck', 'approve', 'reject']);
   });
 
-  it('sample data made when the organization was created never counts; the person acting on it does', async () => {
+  it('nothing counts while the sample data is being made, nor anything made before it finished; the person acting afterwards does', async () => {
     const s = await setup();
-    // Sample data, made straight away (within the first minute): the whole flow, plus an issued PO not sent yet.
+    await marker(s.org.id, { state: 'seeding', startedAt: new Date().toISOString(), attempts: 1 });
+    // "Sample data": the whole flow, plus a ship-direct draft PO for the person to commit later.
     const sample = flow(s);
     for (const key of COURSE_STEP_KEYS) await sample[key]();
-    const unsent = await issuePo(
-      s.buyer,
-      (await createPo(s.buyer, { companyId: s.a.id, poNumber: `S-${uid()}`, vendorName: 'Coastal Steel', siteId: s.jobA.id, deliverToYardId: s.yard.id, emailVendor: false, lines: [{ description: 'Splice plate', qty: 4, uom: 'EA', unitCost: 25 }] })).id,
-    );
-    expect((await db.purchaseOrder.findUniqueOrThrow({ where: { id: unsent.id } })).vendorSentAt).toBeNull();
-    expect(await doneKeys(s.admin)).toEqual([]);
+    const draft = await createPo(s.buyer, { companyId: s.a.id, poNumber: `S-${uid()}`, vendorName: 'Coastal Steel', siteId: s.jobA.id, shipDirect: true, orderedDate: '2026-10-13', expectedDate: '2026-10-20', lines: [{ description: 'Splice plate', qty: 4, uom: 'EA', unitCost: 25 }] });
+    const c = await getCourse(s.admin);
+    expect([c.doneCount, c.sampleData]).toEqual([0, 'seeding']);
 
-    // The person signs in 10 minutes later: still nothing done.
+    // Done: everything up to `until` is sample data, even far more than a minute after the organization was made.
     await backdate(s.org.id, 10 * 60_000);
+    await marker(s.org.id, { state: 'done', until: new Date().toISOString(), attempts: 1 });
     expect(await doneKeys(s.admin)).toEqual([]);
+    expect((await getCourse(s.admin)).sampleData).toBe('done');
 
-    // Sending the sample PO is their own action, so it counts.
-    await sendPoToVendor(s.buyer, unsent.id);
-    const held = (await listOutbox(s.buyer)).find((x) => x.relatedId === unsent.id)!;
-    await sendOutbox(s.buyer, held.id, { to: ['sales@example.com'], cc: [], subject: held.subject, body: held.body });
-    expect(await doneKeys(s.admin)).toEqual(['send']);
+    // Committing the sample draft is the person's own action, so it counts.
+    await issuePo(s.buyer, draft.id, { emailVendor: false });
+    expect(await doneKeys(s.admin)).toEqual(['poShip']);
+    // So does opening a look-only screen (it was opened during seeding before, which doesn't count).
+    await markCourseSeen(s.admin, 'repository');
+    expect(await doneKeys(s.admin)).toEqual(['poShip', 'repository']);
+    expect((await getCourse(s.admin)).nextKey).toBe('loadBoard');
+  });
 
-    // So does an order they raise themselves.
-    await flow(s).order();
-    expect(await doneKeys(s.admin)).toEqual(['order', 'send']);
-    expect((await getCourse(s.admin)).nextKey).toBe('po');
+  it('trials made before the marker keep the old rule: the first minute is sample data', async () => {
+    const s = await setup();
+    await flow(s).loadBoard(); // made straight away: sample data
+    expect(await doneKeys(s.admin)).toEqual([]);
+    await backdate(s.org.id, SAMPLE_GRACE_MS + 60_000);
+    expect(await doneKeys(s.admin)).toEqual([]);
+    await flow(s).loadBoard(); // the person, later
+    expect(await doneKeys(s.admin)).toEqual(['loadBoard']);
   });
 });
 
 describe('what counts, and for whom', () => {
-  it('a BOL Bowron makes by itself for a ship-direct PO does not tick “ship”', async () => {
+  it('a BOL Bowron makes by itself for a ship-direct PO does not tick “ship” (nor the load board)', async () => {
     const s = await setup();
     await backdate(s.org.id, 10 * 60_000);
-    const draft = await createPo(s.buyer, { companyId: s.a.id, poNumber: `D-${uid()}`, vendorName: 'Coastal Steel', siteId: s.jobA.id, shipDirect: true, orderedDate: '2026-10-13', expectedDate: '2026-10-20', lines: [{ description: 'Culvert 600mm', qty: 4, uom: 'EA', unitCost: 300 }] });
-    await issuePo(s.buyer, draft.id);
-    const po = await db.purchaseOrder.findUniqueOrThrow({ where: { id: draft.id } });
+    await flow(s).poShip();
+    const po = await db.purchaseOrder.findFirstOrThrow({ where: { organizationId: s.org.id, shipDirect: true } });
     expect(po.directBolId).toBeTruthy();
     expect((await db.billOfLading.findUniqueOrThrow({ where: { id: po.directBolId! } })).issuedAt).toBeTruthy();
-    expect(await doneKeys(s.admin)).toEqual(['po']);
+    expect(await doneKeys(s.admin)).toEqual(['poShip']);
+  });
+
+  it('sending a PO to the vendor (from Emails to review) counts as well as committing it', async () => {
+    const s = await setup();
+    const draft = await createPo(s.buyer, { companyId: s.a.id, poNumber: `Y-${uid()}`, vendorName: 'Coastal Steel', siteId: s.jobA.id, deliverToYardId: s.yard.id, emailVendor: false, lines: [{ description: 'Splice plate', qty: 4, uom: 'EA', unitCost: 25 }] });
+    await issuePo(s.buyer, draft.id); // within the first minute: sample data
+    await backdate(s.org.id, 10 * 60_000);
+    expect(await doneKeys(s.admin)).toEqual([]);
+    await sendPoToVendor(s.buyer, draft.id);
+    const held = (await listOutbox(s.buyer)).find((x) => x.relatedId === draft.id)!;
+    await sendOutbox(s.buyer, held.id, { to: ['sales@example.com'], cc: [], subject: held.subject, body: held.body });
+    expect(await doneKeys(s.admin)).toEqual(['poYard']);
   });
 
   it('a site person only sees steps for their own jobs, not another job’s PO and BOL in the same company', async () => {
@@ -190,23 +231,42 @@ describe('what counts, and for whom', () => {
     const jobA2 = await db.site.create({ data: { organizationId: s.org.id, companyId: s.a.id, type: 'JOB', jobNumber: '2250', name: 'Job A2' } });
     await db.$transaction((tx) => syncShippingLocation(tx, jobA2.id));
     const { auth: site2 } = await makeUser(s.org.id, ['SITE'], s.a.id, [jobA2.id]);
-    const act = flow(s, { siteUser: site2, jobId: jobA2.id });
+    const act = flow(s, { siteUser: site2, jobId: jobA2.id, looker: site2 });
     for (const key of COURSE_STEP_KEYS) await act[key]();
-    expect(await doneKeys(s.admin)).toEqual([...COURSE_STEP_KEYS]);
-    // On Job A only: none of it. (No PO / yard / AP access, and the BOL doesn't stop at Job A.)
+    expect(await doneKeys(s.admin)).toEqual([...HANDS_ON]);
+    // On Job A only: none of it. (No PO / yard / AP access, and the loads don't stop at Job A.)
     expect(await doneKeys(s.site)).toEqual([]);
-    // On Job A2: their order, the BOL coming to their job, and receiving it.
-    expect(await doneKeys(site2)).toEqual(['order', 'ship', 'site']);
+    // On Job A2: the load posted for their job, the BOL coming to it, receiving it, and the screens they opened.
+    expect(await doneKeys(site2)).toEqual(['loadBoard', 'ship', 'site', 'repository', 'pm', 'orderSheet']);
   });
 
-  it('the invoice step follows who may see the invoice', async () => {
+  it('the invoice steps follow who may see the invoice; rejecting needs the letter on record', async () => {
     const s = await setup();
     await backdate(s.org.id, 10 * 60_000);
     const { auth: apClerk } = await makeUser(s.org.id, ['AP'], s.a.id);
-    await receiveInvoice(apClerk, s.a.id, pdf());
-    expect(await doneKeys(apClerk)).toEqual(['invoice']);
+    // Rejected, but its letter was made during the sample data (before the marker): doesn't count.
+    const inv = await receiveInvoice(apClerk, s.a.id, pdf());
+    await apAction(apClerk, inv.id, { action: 'REJECT', note: 'Wrong price' });
+    await db.emailOutbox.updateMany({ where: { relatedType: 'ap_invoice', relatedId: inv.id }, data: { createdAt: new Date(Date.now() - 3_600_000) } });
+    expect(await doneKeys(apClerk)).toEqual([]);
+    await flow(s).reject();
+    expect(await doneKeys(apClerk)).toEqual(['reject']);
     expect(await doneKeys(s.yardUser)).toEqual([]);
     expect(await doneKeys(s.site)).toEqual([]);
+  });
+
+  it('look-only steps: per person, only those three keys, old keys mapped to new ones', async () => {
+    const s = await setup();
+    await backdate(s.org.id, 10 * 60_000);
+    await markCourseSeen(s.site, 'pm');
+    await markCourseSeen(s.site, 'order'); // the old "order" step is now the order sheet
+    expect(await doneKeys(s.site)).toEqual(['pm', 'orderSheet']);
+    expect(await doneKeys(s.admin)).toEqual([]);
+    await expect(markCourseSeen(s.site, 'approve')).rejects.toMatchObject({ status: 400 });
+    await expect(markCourseSeen(s.site, 'nonsense')).rejects.toMatchObject({ status: 400 });
+    // Other settings are kept.
+    const o = await db.organization.findUniqueOrThrow({ where: { id: s.org.id } });
+    expect((o.settings as { courseSeen: Record<string, Record<string, string>> }).courseSeen[s.site.userId]).toHaveProperty('orderSheet');
   });
 });
 
@@ -241,7 +301,7 @@ describe('course endpoint', () => {
       const res = await mod.GET(req(), ctx);
       expect(res.status).toBe(200);
       const body = await res.json();
-      expect([body.total, body.doneCount, body.steps.length]).toEqual([7, 0, 7]);
+      expect([body.total, body.doneCount, body.steps.length]).toEqual([12, 0, 12]);
       expect((await mod.GET(new Request('http://localhost/api/v1/sandbox/course'), ctx)).status).toBe(401);
       for (const m of ['HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const) expect((await mod[m](req(m), ctx)).status, m).toBe(404);
       expect((await (await meta.GET(new Request('http://localhost/api/v1/meta'), ctx)).json()).sandbox).toBe(true);
@@ -255,6 +315,38 @@ describe('course endpoint', () => {
     try {
       setSandbox(false);
       await expect(getCourse(s.admin)).rejects.toMatchObject({ status: 404 });
+      await expect(markCourseSeen(s.admin, 'repository')).rejects.toMatchObject({ status: 404 });
+    } finally {
+      setSandbox(true);
+    }
+  });
+
+  it('seen marks: POST only, in the sandbox; a plain 404 for every method on the live site', async () => {
+    const s = await setup();
+    await backdate(s.org.id, 10 * 60_000);
+    const { user, auth } = await makeUser(s.org.id, ['SITE'], s.a.id, [s.jobA.id]);
+    const token = randomToken();
+    await db.session.create({ data: { userId: user.id, tokenHash: hashSecret(token), expiresAt: new Date(Date.now() + 86_400_000) } });
+    const url = 'http://localhost/api/v1/sandbox/course/seen';
+    const req = (method: string, body?: unknown) =>
+      new Request(url, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const mod = await import('../app/api/v1/sandbox/course/seen/route');
+    try {
+      setSandbox(false);
+      for (const m of ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const) {
+        const r = await mod[m](m === 'POST' ? req(m, { key: 'repository' }) : req(m), ctx);
+        expect(r.status, m).toBe(404);
+        expect(r.headers.get('allow'), m).toBeNull();
+      }
+      expect((await mod.POST(new Request(url, { method: 'POST', body: '{"key":"pm"}' }), ctx)).status).toBe(404);
+
+      setSandbox(true);
+      expect(await doneKeys(auth)).toEqual([]); // nothing was recorded while it was off
+      expect((await mod.POST(req('POST', { key: 'repository' }), ctx)).status).toBe(200);
+      expect((await mod.POST(req('POST', { key: 'ship' }), ctx)).status).toBe(400);
+      expect((await mod.POST(new Request(url, { method: 'POST', body: '{"key":"pm"}' }), ctx)).status).toBe(401);
+      for (const m of ['GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'] as const) expect((await mod[m](req(m), ctx)).status, m).toBe(404);
+      expect(await doneKeys(auth)).toEqual(['repository']);
     } finally {
       setSandbox(true);
     }

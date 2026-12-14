@@ -6,7 +6,10 @@
 //  - The platform owner's "Start a trial for someone" makes one straight away.
 //  - A trial organization: plan TRIAL, trialEndsAt = now + SANDBOX_TRIAL_DAYS,
 //    settings.sandboxTrial = true, the person as its admin, fictional companies, a yard,
-//    jobs and suppliers (all @example.com).
+//    jobs and suppliers (all @example.com), PO numbers job-style from 101.
+//  - Right after, in the background, a week of sample work (sandbox-sample.ts): order
+//    lists, POs, receipts, BOLs and loads, vendor invoices. Quietly (no emails or
+//    notifications), and a failure there never blocks the sign-up.
 //  - Once trialEndsAt has passed its people can't sign in or use the API (lib/trial.ts).
 //  - A daily job deletes expired trials and every row that belongs to them.
 //
@@ -26,6 +29,7 @@ import { sendEmail } from '../integrations/email';
 import { storageFor, type StorageKind } from '../integrations/storage';
 import { requestLoginCode, sendLoginCode, type ClientInfo } from './auth';
 import { orgSetupSchema, runOrgSetup, type OrgSetup } from './platform-setup';
+import { setTrialPoNumbering, startSampleData, trialAuth } from './sandbox-sample';
 
 /** Sign-up requests per IP per hour, and sign-up trials made per day for the whole sandbox. */
 export const SIGNUPS_PER_IP_PER_HOUR = 5;
@@ -104,12 +108,16 @@ function dummySetup(slug: string, orgName: string, owner: { name: string; email:
   });
 }
 
-/** Made-up suppliers and a trucking company. 555-01xx numbers and example.com addresses go nowhere. */
+/**
+ * Made-up suppliers and a trucking company. 555-01xx numbers and example.com addresses go nowhere.
+ * The suppliers are also their own accounts (AP) contacts, so invoice letters have somewhere to go.
+ */
 const DUMMY_CONTACTS: { type: 'VENDOR' | 'TRUCKING'; name: string; businessName: string; phone: string; email: string; companies: string[] }[] = [
   { type: 'VENDOR', name: 'Inside Sales', businessName: 'Fraser Valley Steel Supply', phone: '604-555-0110', email: 'steel.sales@example.com', companies: ['CRP', 'NSE'] },
   { type: 'VENDOR', name: 'Dana Whitfield', businessName: 'Coastal Rebar & Mesh', phone: '604-555-0124', email: 'rebar.desk@example.com', companies: ['CRP'] },
   { type: 'VENDOR', name: 'Order Desk', businessName: 'Cascade Aggregates', phone: '250-555-0137', email: 'aggregates@example.com', companies: ['NSE', 'SVP'] },
   { type: 'VENDOR', name: 'Marco Lindqvist', businessName: 'Pacific Pipe & Fittings', phone: '604-555-0151', email: 'pipe.orders@example.com', companies: ['NSE'] },
+  { type: 'VENDOR', name: 'Parts Counter', businessName: 'Valley Heavy Equipment Parts', phone: '604-555-0182', email: 'parts.counter@example.com', companies: ['CRP', 'NSE'] },
   { type: 'TRUCKING', name: 'Dispatch', businessName: 'Northern Haul Ltd.', phone: '604-555-0168', email: 'dispatch@example.com', companies: [] },
 ];
 
@@ -118,7 +126,7 @@ async function addDummyContacts(orgId: string) {
   const byCode = new Map(companies.map((c) => [c.code, c.id]));
   for (const c of DUMMY_CONTACTS) {
     const contact = await db.contact.create({
-      data: { organizationId: orgId, type: c.type, name: c.name, businessName: c.businessName, phone: c.phone, email: c.email, companyId: byCode.get(c.companies[0] ?? '') ?? null },
+      data: { organizationId: orgId, type: c.type, name: c.name, businessName: c.businessName, phone: c.phone, email: c.email, companyId: byCode.get(c.companies[0] ?? '') ?? null, isApContact: c.type === 'VENDOR' },
     });
     for (const code of c.companies) {
       const companyId = byCode.get(code);
@@ -177,11 +185,15 @@ export async function createSandboxTrial(
   try {
     await runOrgSetup(dummySetup(slug, orgName, { name, email }), undefined, { ownerIsPlatformOwner: false });
     await addDummyContacts(created.orgId);
+    await setTrialPoNumbering(await trialAuth(created.orgId, created.userId));
     await audit(db, by, source === 'signup' ? 'sandbox.trial_signup' : 'sandbox.trial_created', 'Organization', created.orgId, null, { email, name, companyName: input.companyName ?? null, days }, created.orgId);
   } catch (e) {
     await deleteOrganizationCompletely(created.orgId).catch((err) => console.error('[sandbox] could not undo a half-made trial', created.orgId, err));
     throw e;
   }
+  // The sample work goes in after, in the background: the sign-in isn't kept waiting, and a
+  // failure there is logged and recorded but never undoes the trial (startSampleData never throws).
+  await startSampleData(created.orgId, created.userId);
   return { created: true, organizationId: created.orgId, userId: created.userId };
 }
 
@@ -329,8 +341,8 @@ export async function cleanupExpiredSandboxTrials(opts: { now?: Date; onlyIds?: 
 //     breaks reference loops such as site → file → rental → site), then delete table by
 //     table, children before parents. Things keyed by text rather than foreign keys go
 //     too: sign-in codes, org-less outbox emails and pending sign-ups for its people's
-//     (and invitees') emails, number counters (company / job id), platform settings whose
-//     key names the organization (e.g. pmWeekly:<orgId>). Stored files are removed from
+//     (and invitees') emails, number counters (company / job / organization id), platform
+//     settings whose key names the organization (e.g. pmWeekly:<orgId>, sandbox-sample:<orgId>). Stored files are removed from
 //     storage once the transaction has committed.
 //
 // Shared tables (SHARED_TABLES) are never deleted from: the error log keeps one row per
@@ -469,7 +481,8 @@ export async function deleteOrganizationCompletely(orgId: string): Promise<Delet
       const inviteEmails = [...new Set((await tx.invite.findMany({ where: { organizationId: orgId }, select: { email: true } })).map((i) => i.email))];
       const elsewhere = new Set((await tx.user.findMany({ where: { email: { in: inviteEmails }, organizationId: { not: orgId } }, select: { email: true } })).map((u) => u.email));
       const emails = [...new Set([...userEmails, ...inviteEmails.filter((e) => !elsewhere.has(e))])];
-      const keyIds = [...idsOf('Company'), ...idsOf('Site')];
+      // Counters are keyed "<kind>:<id>": per company, per job, and the organization's shared PO count (po-org:<orgId>).
+      const keyIds = [orgId, ...idsOf('Company'), ...idsOf('Site')];
       files.push(...(await tx.fileAsset.findMany({ where: { organizationId: orgId }, select: { provider: true, storageKey: true } })).map((f) => ({ provider: f.provider as StorageKind, storageKey: f.storageKey })));
 
       // 4. Clear optional links between rows that are going anyway (breaks loops).
