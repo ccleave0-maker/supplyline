@@ -26,3 +26,9 @@ minimumReleaseAgeExclude:
   - "@tauri-apps/cli-win32-ia32-msvc@2.12.2"
   - "@tauri-apps/cli-win32-x64-msvc@2.12.2"
   - "@tauri-apps/cli@2.12.2"
+
+# Security pins (Dependabot alerts). Scoped to the one parent that pulls each in;
+# drop an entry once that parent ships with a patched version itself.
+overrides:
+  "@prisma/config>effect": 3.22.1 # GHSA-7589-6fvf-x4pw (ReDoS); prisma 7.10.1 pins 3.20.0
+  "exceljs>unzipper": 0.12.5 # GHSA-2756-j7rr-9464 (zip slip); exceljs 4.4.0 asks ^0.10.11
