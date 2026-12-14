@@ -26,6 +26,11 @@ Supabase. It can be deleted.
 2. GitHub runs the tests (`CI` workflow) and the `Deploy` workflow.
 3. When both pass, Railway builds and deploys each service. "Wait for CI" is on, so a failing
    test blocks the deploy and the live site stays as it was.
+   Railway waits for **every** GitHub workflow that runs on the commit, not only these two, and
+   skips the deploy if any of them fails. That is why the "Windows desktop app" build does not
+   run on pushes to `main` (only on pull requests, once a week, and on "Run workflow"): keep it
+   that way, or a slow or broken Windows build would hold back the live site. If that build
+   fails on the latest `main` commit, a redeploy of that commit may still be held back by it.
 4. The **server** runs its pre-deploy command first (database migrations), then starts. A new
    version only takes traffic after `/api/health` answers 200.
 5. The **web** service builds the screens and serves them. A new version only takes traffic
@@ -119,7 +124,7 @@ Supabase signs its certificate with its own authority; `require` fails with
 | Pre-deploy command fails in 3 seconds | Database password wrong, or `DATABASE_URL` empty | Fix the variable; expand the red step for the exact text |
 | `self-signed certificate in certificate chain` | `DATABASE_URL` ends with `sslmode=require` | Use `sslmode=no-verify` |
 | GitHub `Deploy` workflow fails with `Connection url is empty` | No `DATABASE_URL` secret in the GitHub `production` environment | Add the secret (direct connection string), or ignore: the job now skips itself and Railway's pre-deploy applies migrations |
-| New commits never deploy | `Deploy` workflow failing on GitHub while "Wait for CI" is on | Fix the workflow failure, or push any commit after it is fixed |
+| New commits never deploy | A GitHub workflow failing on that commit while "Wait for CI" is on: usually `Deploy` or `CI`, but Railway waits for every workflow on the commit, including "Windows desktop app" (GitHub › Actions, filter by the commit) | Fix the workflow failure, or push any commit after it is fixed |
 | One service deploys a merge and the other shows no new row at all | That service has no branch connected, or auto deploy is disabled (found on the server, December 2026) | Settings › Source › connect `main` and enable auto deploy; meanwhile Ctrl+K › Deploy Latest Commit |
 
 An old deployment stays live while new ones fail. That is a feature, but it also means a
@@ -225,7 +230,7 @@ site, and it is safe to break.
 - Guided tour on Home (12 steps). Steps that ask the person to do something tick when they do it;
   "have a look" steps (repository, PM view, order sheet) tick when the page is opened. Each step
   links to a sample record to try it on (`server/src/services/course.ts`).
-- **Free trials:** "Try Bowron free for 7 days" on the sign-in screen opens `/try`. A trial is created
+- **Free trials:** "No trial yet? Start one free" on the sign-in screen opens `/try`. A trial is created
   only after the person enters the code emailed to them; they become admin of their own organization
   filled with made-up companies, a yard, jobs and suppliers. The platform owner can also start a trial
   for someone from the Platform screen. Trial length: `SANDBOX_TRIAL_DAYS` (default 7).
@@ -240,8 +245,16 @@ site, and it is safe to break.
   (`server/src/services/sandbox-sample.ts`).
 - **Expiry and clean-up:** when a trial ends its people can't sign in; once a day the sandbox deletes
   expired trials and everything that belongs to them (`server/src/services/sandbox.ts`).
+- **Sign-in with no trial:** plain "Sign in" with an email that has no trial still answers the same
+  on the page (nobody can find out who has an account), but the sandbox emails that address a short
+  note with the link to start a trial. Someone whose trial has ended gets a note saying so (and that
+  they can start again once it has been removed) instead of a code. The live site sends nothing to
+  an address without access (`sendSignInHelp` in `server/src/services/sandbox.ts`).
 - **Limits:** 5 sign-ups per address per hour, 300 sign-up emails and 50 new trials per day. When the
-  day's trials are used up, people see "Free trials are full for today".
+  day's trials are used up, people see "Free trials are full for today". The sign-in notes above have
+  their own limits (5 sign-in emails per address per 15 minutes, codes and notes together; 5 notes per
+  IP per hour; and the 300 a day, of which at most 100 may be notes); past a limit the note is quietly
+  skipped. Notes never use up the sign-ups from an IP or stop an address getting its trial code.
 - **No invitations** in the sandbox (they could be abused to email anyone from Bowron's sender); each
   colleague starts their own trial.
 - Deploys the same way as the live site: from `main`, after CI passes (auto deploy and wait for

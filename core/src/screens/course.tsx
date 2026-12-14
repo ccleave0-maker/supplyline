@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
 import type { CourseLookKey } from '../models';
-import { Badge, Button, Card, cx, ErrorBanner, Spinner } from '../ui/components';
+import { Badge, Button, Card, cx, ErrorBanner, Notice, Spinner } from '../ui/components';
 import { useAsync } from '../ui/hooks';
 import { useApiMeta } from '../ui/meta';
 import { useAuthed, useLive } from '../ui/session';
@@ -13,7 +13,8 @@ import { useAuthed, useLive } from '../ui/session';
 // Guided tour (sandbox copy of Bowron only): the course card on Home.
 // Hidden everywhere else, and when the person hides it (remembered per person).
 // A new trial's sample data is made just after sign-up: until it's ready the card
-// says "Setting up your sample data…" (and checks again every few seconds).
+// says "Setting up your sample data…" (and checks again every few seconds). With the
+// card hidden, a small notice on Home says the same until it's ready (or that it failed).
 // ---------------------------------------------------------------------------
 
 const hiddenKey = (userId: string) => `guided-tour-hidden:${userId}`;
@@ -58,36 +59,44 @@ export function GuidedTourCard() {
   );
 
   const showing = sandbox && hidden === false;
-  const course = useAsync(() => (showing ? api.course() : Promise.resolve(null)), [api, showing]);
+  // Loaded with the card hidden too, for the sample data notice (sandbox only, never the live site).
+  const loaded = sandbox && hidden !== null;
+  const course = useAsync(() => (loaded ? api.course() : Promise.resolve(null)), [api, loaded, hidden]);
   const { reload } = course;
+  const sampleData = course.data?.sampleData ?? null;
+  const settingUp = sampleData === 'seeding';
+  // With the card hidden, only the sample data notice needs keeping up to date (until it's ready).
+  const watching = showing || (loaded && (settingUp || sampleData === 'failed'));
   // Loads each time Home opens; also refreshes on live changes and when the person comes back to this tab.
   useLive(() => {
-    if (showing) void reload();
+    if (watching) void reload();
   });
   // While the sample data is being set up nothing is published, so check again now and then.
-  const settingUp = course.data?.sampleData === 'seeding';
   useEffect(() => {
-    if (!showing || !settingUp) return;
+    if (!loaded || !settingUp) return;
     const t = setInterval(() => void reload(), SETUP_POLL_MS);
     return () => clearInterval(t);
-  }, [showing, settingUp, reload]);
+  }, [loaded, settingUp, reload]);
   useEffect(() => {
-    if (!showing) return;
+    if (!watching) return;
     const onVisible = () => {
       if (document.visibilityState === 'visible') void reload();
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [showing, reload]);
+  }, [watching, reload]);
 
   if (!sandbox || hidden === null) return null;
   if (hidden)
     return (
-      <div className="-mt-2 text-right">
-        <button type="button" className="min-h-12 px-2 text-sm font-semibold text-brand-ink hover:underline" onClick={() => setHide(false)}>
-          Show guided tour
-        </button>
-      </div>
+      <>
+        {(sampleData === 'seeding' || sampleData === 'failed') && <SampleDataNotice state={sampleData} />}
+        <div className="-mt-2 text-right">
+          <button type="button" className="min-h-12 px-2 text-sm font-semibold text-brand-ink hover:underline" onClick={() => setHide(false)}>
+            Show guided tour
+          </button>
+        </div>
+      </>
     );
 
   const c = course.data;
@@ -181,5 +190,25 @@ export function GuidedTourCard() {
         </>
       )}
     </Card>
+  );
+}
+
+/** With the guided tour hidden: the sample data is still being set up, or some of it couldn't be. Gone once it's ready. */
+function SampleDataNotice({ state }: { state: 'seeding' | 'failed' }) {
+  return (
+    <div role="status">
+      <Notice>
+        {state === 'seeding' ? (
+          <span className="flex items-center gap-2">
+            <span aria-hidden="true">
+              <Spinner small />
+            </span>
+            <span>Setting up your sample data… This takes about a minute. Wait until it’s ready before trying the guided tour’s steps: what’s done while it’s being set up doesn’t tick.</span>
+          </span>
+        ) : (
+          'Some of the sample data couldn’t be set up, so a few screens have less on them. Everything still works.'
+        )}
+      </Notice>
+    </div>
   );
 }
