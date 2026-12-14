@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
+import type { CourseLookKey } from '../models';
 import { Badge, Button, Card, cx, ErrorBanner, Spinner } from '../ui/components';
 import { useAsync } from '../ui/hooks';
 import { useApiMeta } from '../ui/meta';
@@ -11,9 +12,25 @@ import { useAuthed, useLive } from '../ui/session';
 // ---------------------------------------------------------------------------
 // Guided tour (sandbox copy of Bowron only): the course card on Home.
 // Hidden everywhere else, and when the person hides it (remembered per person).
+// A new trial's sample data is made just after sign-up: until it's ready the card
+// says "Setting up your sample data…" (and checks again every few seconds).
 // ---------------------------------------------------------------------------
 
 const hiddenKey = (userId: string) => `guided-tour-hidden:${userId}`;
+/** How often the card checks again while the sample data is being set up. */
+const SETUP_POLL_MS = 4000;
+
+/**
+ * Look-only course steps (repository, PM view, order sheet): tell the sandbox this screen was
+ * opened. Only in the sandbox copy of Bowron; never called on the live site.
+ */
+export function useCourseSeen(key: CourseLookKey, ready = true) {
+  const { api } = useAuthed();
+  const sandbox = useApiMeta()?.sandbox === true;
+  useEffect(() => {
+    if (sandbox && ready) void api.courseSeen(key).catch(() => undefined);
+  }, [api, sandbox, ready, key]);
+}
 
 export function GuidedTourCard() {
   const { api, me } = useAuthed();
@@ -47,6 +64,13 @@ export function GuidedTourCard() {
   useLive(() => {
     if (showing) void reload();
   });
+  // While the sample data is being set up nothing is published, so check again now and then.
+  const settingUp = course.data?.sampleData === 'seeding';
+  useEffect(() => {
+    if (!showing || !settingUp) return;
+    const t = setInterval(() => void reload(), SETUP_POLL_MS);
+    return () => clearInterval(t);
+  }, [showing, settingUp, reload]);
   useEffect(() => {
     if (!showing) return;
     const onVisible = () => {
@@ -80,12 +104,23 @@ export function GuidedTourCard() {
     >
       <ErrorBanner error={course.error} onRetry={reload} />
       {!c && course.loading && <Spinner small label="Loading the guided tour" />}
+      {c && c.sampleData === 'seeding' && (
+        <div className="mb-3 flex items-center gap-2 rounded-xl border border-line bg-surface-2 px-4 py-3" role="status">
+          <Spinner small label="Setting up your sample data" />
+          <span className="text-ink">
+            Setting up your sample data… This takes about a minute: orders, POs, loads and invoices for the sample companies. Wait until it’s ready before trying the steps: what’s done while it’s being set up doesn’t tick.
+          </span>
+        </div>
+      )}
+      {c && c.sampleData === 'failed' && (
+        <p className="mb-2 text-sm text-muted">Some of the sample data couldn’t be set up, so a few screens have less on them. Everything still works.</p>
+      )}
       {c && (
         <>
           <p className="mb-1 text-muted">
             {finished
-              ? 'All done — nice work. You’ve taken an order all the way from the job to the vendor’s invoice.'
-              : 'Try Bowron’s main flow with this sample company: each step ticks itself off once you’ve done it.'}
+              ? 'All done — nice work. You’ve seen the whole flow: loads and POs, the yard, BOLs and the job, invoices, and the views for the office and the PM.'
+              : 'Try Bowron with this sample company. It already has a week of sample work in it; each step ticks itself off once you’ve done it yourself.'}
           </p>
           <div className="mb-3 flex items-center gap-3">
             <div
@@ -127,12 +162,18 @@ export function GuidedTourCard() {
                         <span className="sr-only">{s.done ? ' (done)' : ' (not done yet)'}</span>
                       </span>
                       {!s.done && <span className="block text-sm text-muted">{s.what}</span>}
+                      {!s.done && s.lookOnly && <span className="block text-xs text-muted">Ticks when you open it.</span>}
                     </span>
                     {next && <Badge tone="brand">Next</Badge>}
                     <span aria-hidden="true" className="sl-chevron self-center text-muted">
                       ›
                     </span>
                   </Link>
+                  {!s.done && s.sample && (
+                    <Link href={s.sample.link} className="-mt-2 block px-4 pb-3 pl-14 text-sm font-semibold text-brand-ink hover:underline">
+                      Try it on {s.sample.label} ›
+                    </Link>
+                  )}
                 </li>
               );
             })}

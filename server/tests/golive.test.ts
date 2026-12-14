@@ -100,8 +100,8 @@ describe('push notifications', () => {
   it('sends new notifications to registered browsers once, and forgets dead subscriptions', async () => {
     const o = await makeOrg();
     const { auth: a, user } = await makeUser(o.org.id, ['SITE'], o.a.id);
-    // Older pending notifications from other tests are cleared first.
-    await dispatchPushes();
+    // Older pending notifications from other tests are cleared first (all of them: one dispatch only takes 200).
+    await db.notification.updateMany({ where: { pushedAt: null }, data: { pushedAt: new Date() } });
     const sent: { endpoint: string; payload: string }[] = [];
     setPushSenderForTests(async (sub, payload) => {
       if (sub.endpoint.includes('dead')) throw Object.assign(new Error('gone'), { statusCode: 410 });

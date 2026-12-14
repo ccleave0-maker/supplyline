@@ -45,12 +45,17 @@ import {
   SIGNUPS_PER_IP_PER_HOUR,
   TRIALS_FULL_MESSAGE,
 } from '../src/services/sandbox';
+import { setSampleDataMode } from '../src/services/sandbox-sample';
 import { createInvite } from '../src/services/users';
 import { createReceipt, saveStockCheck } from '../src/services/yard';
 import { client, makeOrg, makeUser, uid } from './helpers';
 
 /** A random code of letters only, so error grouping (which turns digits into 0) keeps it unique. */
 const letters = () => Array.from({ length: 12 }, () => 'abcdefghijklmnopqrstuvwxyz'[Math.floor(Math.random() * 26)]).join('');
+
+// New trials normally get their sample data in the background; these tests are about the trial
+// itself, so they get none (sandbox-sample.test.ts covers the sample data).
+setSampleDataMode('off');
 
 const setSandbox = (on: boolean) => {
   env().SANDBOX_MODE = on ? 'on' : 'off';

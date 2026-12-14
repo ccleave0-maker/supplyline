@@ -1,5 +1,6 @@
 import type {
   ApiMeta,
+  CourseLookKey,
   CourseView,
   PostPoLoadInput,
   AiTokenHistory,
@@ -694,6 +695,8 @@ export function createApi(opts: ApiClientOptions) {
     dashboard: () => get<DashboardTile[]>('/dashboard'),
     /** Guided course: sandbox copy of Bowron only (404 in production) */
     course: () => get<CourseView>('/sandbox/course'),
+    /** Guided course: a look-only step's screen was opened (sandbox only — call it only when useApiMeta().sandbox is true) */
+    courseSeen: (key: CourseLookKey) => post<{ ok: true }>('/sandbox/course/seen', { key }),
     appearance: (companyId: string, input: AppearanceInput, file: Blob | null, fileName?: string) => upload<{ ok: true }>(`/companies/${enc(companyId)}/appearance`, file, fileName, input),
     health: {
       get: () => get<{ settings: HealthSettings; runs: HealthRunView[] }>('/health'),

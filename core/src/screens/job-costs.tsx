@@ -10,6 +10,7 @@ import { Badge, ButtonLink, Card, EmptyState, ErrorBanner, List, ListRow, PageHe
 import { ExportButtons } from '../ui/export';
 import { useAsync, useWideScreen } from '../ui/hooks';
 import { useAuthed } from '../ui/session';
+import { useCourseSeen } from './course';
 import { poTone } from './purchasing';
 
 /** Who sees the job's costs: the same people the server lets in (jobGuard). */
@@ -161,6 +162,7 @@ export function JobCostsScreen() {
   const id = useSearchParams().get('id') ?? '';
   const { api } = useAuthed();
   const view = useAsync(() => api.jobCosts(id), [api, id]);
+  useCourseSeen('pm', !!view.data); // guided tour, sandbox only: once the job's costs have opened
   if (view.loading && !view.data) return <PageLoading />;
   if (view.error || !view.data) return <ErrorBanner error={view.error ?? 'Not found'} onRetry={view.reload} />;
   const v = view.data;

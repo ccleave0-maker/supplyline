@@ -1,6 +1,7 @@
 import nodemailer, { type Transporter } from 'nodemailer';
 import { db } from '../../lib/db';
 import { env, isSandbox } from '../../lib/env';
+import { isSampleData, SAMPLE_EMAIL_NOTE } from '../../lib/quiet';
 
 export interface EmailAttachment {
   fileName: string;
@@ -157,6 +158,8 @@ export async function sendEmail(
     review?: boolean;
   } = {},
 ): Promise<{ ok: boolean; outboxId: string; held?: boolean }> {
+  // Sample data for a new trial sends nothing: the email is kept, marked as not sent.
+  const quiet = isSampleData();
   const record = await db.emailOutbox.create({
     data: {
       organizationId: meta.organizationId ?? null,
@@ -173,9 +176,11 @@ export async function sendEmail(
       companyId: meta.companyId ?? null,
       templateKey: meta.templateKey ?? null,
       attachmentFileIds: meta.attachmentFileIds ?? [],
-      status: meta.review ? 'REVIEW' : 'QUEUED',
+      status: quiet ? 'DISCARDED' : meta.review ? 'REVIEW' : 'QUEUED',
+      error: quiet ? SAMPLE_EMAIL_NOTE : null,
     },
   });
+  if (quiet) return { ok: true, outboxId: record.id };
   if (meta.review) return { ok: true, outboxId: record.id, held: true };
   return { ok: await deliverRecord(record.id, msg), outboxId: record.id };
 }
