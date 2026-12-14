@@ -937,9 +937,10 @@ async function pdfData(po: PoFull): Promise<PoPdfData> {
   };
 }
 
-export async function getPoPdf(auth: AuthContext, id: string, packing: boolean, scope?: Prisma.PurchaseOrderWhereInput) {
+/** `seesPrices`: who may have the priced copy (canSeePrices unless the caller — the repository — says otherwise). */
+export async function getPoPdf(auth: AuthContext, id: string, packing: boolean, scope?: Prisma.PurchaseOrderWhereInput, seesPrices: (po: PoFull) => boolean = (po) => canSeePrices(auth, po)) {
   const po = await loadPo(auth, id, scope);
-  if (!packing && !canSeePrices(auth, po)) throw forbidden('You can see the packing list for this PO, but not the prices.');
+  if (!packing && !seesPrices(po)) throw forbidden('You can see the packing list for this PO, but not the prices.');
   const bytes = await withDocuments(await renderPoPdf(await pdfData(po), packing), po.id, packing);
   return { bytes, fileName: poFileName(po.poNumber, packing) };
 }
