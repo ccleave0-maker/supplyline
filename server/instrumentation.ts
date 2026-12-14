@@ -4,6 +4,10 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs' || process.env.NODE_ENV === 'test') return;
   const { env, isSandbox } = await import('./src/lib/env');
+  // Maintenance task named by OPS_TASK (e.g. clear-records:dry-run:<token>): runs once, in the
+  // background, a few seconds after start. Unset = nothing. See src/services/ops-tasks.ts.
+  const { startOpsTaskFromEnv } = await import('./src/services/ops-tasks');
+  startOpsTaskFromEnv();
   // Sandbox copy only: delete trials whose end date has passed (and everything in them), daily.
   if (isSandbox()) {
     const { cleanupExpiredSandboxTrials } = await import('./src/services/sandbox');

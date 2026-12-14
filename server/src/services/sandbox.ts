@@ -353,20 +353,21 @@ const q = (ident: string) => `"${ident.replace(/"/g, '""')}"`;
 /** Rows shared across organizations: unlinked (organizationId / userId set to NULL), never deleted. */
 const SHARED_TABLES = new Set(['ErrorEvent']);
 
-interface ForeignKey {
+export interface ForeignKey {
   child: string;
   column: string;
   parent: string;
   parentColumn: string;
   nullable: boolean;
 }
-interface TableInfo {
+export interface TableInfo {
   /** Column name → SQL type */
   columns: Map<string, string>;
   hasId: boolean;
 }
 
-async function readCatalog(tx: Tx) {
+/** Every table, its columns, and every foreign key in the database (also used by ops-tasks.ts). */
+export async function readCatalog(tx: Tx) {
   const cols = await tx.$queryRawUnsafe<{ table: string; column: string; type: string }[]>(
     `SELECT c.relname AS "table", a.attname AS "column", format_type(a.atttypid, a.atttypmod) AS "type"
        FROM pg_attribute a
