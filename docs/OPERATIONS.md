@@ -272,3 +272,23 @@ one when convenient.
   (see docs/BACKLOG.md item 8).
 - The GitHub `production` environment has no `DATABASE_URL` secret; migrations run from
   Railway's pre-deploy command instead.
+
+## 12. Fail-safe for the 14 December 2026 changes
+
+Three changes went live on 14 December 2026: PO numbers (PR #26), look-and-feel fixes (PR #27), and
+the repository, PM view and rejection letters (PR #28).
+
+- **Code before them:** branch `safe-2026-12-14` (commit `6f9caea`). To go back, open a pull request
+  that reverts the merge commits (newest first), let CI pass, and merge. Railway then deploys the
+  older code:
+  ```
+  git revert -m 1 03265a4   # PR #28
+  git revert -m 1 31dfb61   # PR #27
+  git revert -m 1 59e826b   # PR #26
+  ```
+- **Database:** the two migrations from that day only add things (nullable columns on
+  `PurchaseOrder` and `CostCode`, and one index). The older code ignores them, so they can stay.
+- **Settings:** PO numbering stays "company prefix" until an admin changes it under Admin ›
+  Access & menu › PO numbers. Switching it back undoes the new numbers for future POs.
+- **Data:** Supabase keeps nightly backups (Supabase › Database › Backups). Point-in-time recovery
+  is off, so a restore goes back to the last nightly backup.
