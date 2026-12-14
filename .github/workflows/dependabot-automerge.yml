@@ -3,7 +3,8 @@
 # - Only pull requests opened by Dependabot, and only if every update in them is a minor or
 #   patch version change (the weekly "-minor-and-patch" groups, and single-package security
 #   patches). Major upgrades always wait for a person.
-# - Waits for the CI workflow's run on this exact commit and merges only if it passed.
+# - Waits for the CI workflow's run on this exact commit (and the Windows desktop build, when the
+#   update touches the desktop app) and merges only if they passed.
 # - Skips the merge if main has moved on since the commit was tested; Dependabot then rebases
 #   the pull request, the tests run again, and this workflow tries again.
 #
@@ -28,7 +29,7 @@ jobs:
   automerge:
     if: github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       REPO: ${{ github.repository }}
@@ -67,6 +68,16 @@ jobs:
             sleep 10
           done
           if [ -z "$RUN" ]; then echo "No CI run found for $SHA"; exit 1; fi
+          gh run watch "$RUN" -R "$REPO" --exit-status --interval 30
+
+      # Desktop updates (Rust crates, the Tauri packages) only compile on Windows. The Windows
+      # build starts together with CI and only when the pull request touches the desktop app, so
+      # by the time CI has finished it is either running for this commit or was not needed.
+      - name: Wait for the Windows desktop build on this exact commit, if there is one
+        if: steps.decide.outputs.ok == 'true'
+        run: |
+          RUN=$(gh run list -R "$REPO" --workflow desktop-windows.yml --commit "$SHA" --event pull_request --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
+          if [ -z "$RUN" ]; then echo "No Windows desktop build for $SHA (the desktop app is not affected)."; exit 0; fi
           gh run watch "$RUN" -R "$REPO" --exit-status --interval 30
 
       - name: Merge if still current
