@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { formatQty } from '../domain/inventory';
-import { formatLineNo } from '../domain/numbering';
+import { displayPoNumber, formatLineNo } from '../domain/numbering';
 import { LINE_STATUS_LABELS } from '../domain/status';
 import { can } from '../permissions';
 import { paths } from '../routes';
@@ -78,7 +78,7 @@ export function SiteInventoryScreen() {
             staged: r.staged,
             onsite: r.onSite,
             returned: r.qtyReturned,
-            po: r.poNumbers.map((p) => p.poNumber).join(', '),
+            po: r.poNumbers.map((p) => displayPoNumber(p.poNumber)).join(', '),
             status: LINE_STATUS_LABELS[r.status],
           }))}
         />
@@ -122,7 +122,7 @@ export function SiteInventoryScreen() {
                   <td className="min-w-48 px-3 py-2">
                     <ShipmentList shipments={r.shipments} uom={r.uom} />
                   </td>
-                  <td className="px-3 py-2">{r.poNumbers.map((p) => p.poNumber).join(', ')}</td>
+                  <td className="px-3 py-2">{r.poNumbers.map((p) => displayPoNumber(p.poNumber)).join(', ')}</td>
                   <td className="px-3 py-2">
                     <Badge tone={statusTone(r.status)}>{LINE_STATUS_LABELS[r.status]}</Badge>
                   </td>
@@ -181,7 +181,7 @@ export function SiteInventoryScreen() {
                 {r.poNumbers.length > 0 && (
                   <>
                     <dt className="text-muted">PO #</dt>
-                    <dd>{r.poNumbers.map((p) => p.poNumber).join(', ')}</dd>
+                    <dd>{r.poNumbers.map((p) => displayPoNumber(p.poNumber)).join(', ')}</dd>
                   </>
                 )}
               </dl>
