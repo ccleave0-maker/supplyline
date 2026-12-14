@@ -321,7 +321,19 @@ export function ApInvoiceScreen() {
         back={paths.ap()}
         title={`${inv.kind === 'CREDIT' ? 'Credit' : 'Invoice'} ${inv.invoiceNumber ?? '(no number)'}`}
         subtitle={[inv.vendorName, inv.poNumber && `PO ${inv.poNumber}`, inv.target].filter(Boolean).join(' · ')}
-        actions={<Badge tone={tone(inv.status)}>{AP_STATUS_LABELS[inv.status]}</Badge>}
+        actions={
+          <>
+            <Badge tone={tone(inv.status)}>{AP_STATUS_LABELS[inv.status]}</Badge>
+            {inv.poNumber && (
+              <>
+                {' '}
+                <Link href={paths.repository({ q: inv.poNumber })} className="text-sm text-brand-ink underline">
+                  PO {inv.poNumber} in the repository
+                </Link>
+              </>
+            )}
+          </>
+        }
       />
       {inv && inv.receivingReports.length > 0 && (
         <Card title={`Receiving reports (${inv.receivingReports.length})`}>

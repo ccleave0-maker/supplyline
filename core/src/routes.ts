@@ -77,8 +77,8 @@ export const paths = {
   loadBoard: () => '/load-board/',
   optimizer: () => '/loads/optimize/',
   shipVia: () => '/purchase-orders/carriers/',
-  /** Order & invoice repository: company-wide, or one job (siteId); optionally opened on an invoice state */
-  repository: (f: { siteId?: string; invoiceState?: string } = {}) => {
+  /** Order & invoice repository: company-wide, or one job (siteId); optionally opened on an invoice state or a search (q, e.g. a PO number) */
+  repository: (f: { siteId?: string; invoiceState?: string; q?: string } = {}) => {
     const q = new URLSearchParams(Object.entries(f).filter(([, v]) => v) as [string, string][]).toString();
     return `/repository/${q ? `?${q}` : ''}`;
   },

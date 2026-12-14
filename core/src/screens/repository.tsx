@@ -141,7 +141,7 @@ export function RepositoryScreen() {
   const [category, setCategory] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const [text, setText] = useState('');
+  const [text, setText] = useState(params.get('q') ?? '');
   const q = useDebounced(text.trim());
   const [sort, setSort] = useState<RepositorySort>('orderedDate');
   const [dir, setDir] = useState<'asc' | 'desc'>('desc');

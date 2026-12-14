@@ -999,6 +999,14 @@ export function PurchaseOrderScreen() {
           <>
             {p.revision > 0 && <Badge>Rev {p.revision}</Badge>} <Badge tone={poTone(p.status, p.overdue)}>{p.overdue ? 'Overdue' : PO_STATUS_LABELS[p.status]}</Badge>
             {vendorStatus && <> <Badge tone={vendorStatus.tone}>{vendorStatus.label}</Badge></>}
+            {!p.numberHeld && (
+              <>
+                {' '}
+                <Link href={paths.repository({ q: displayPoNumber(p.poNumber) })} className="text-sm text-brand-ink underline">
+                  Invoices &amp; paperwork
+                </Link>
+              </>
+            )}
           </>
         }
       />
