@@ -94,6 +94,10 @@ section 3**. (Railway's config-as-code files were deprecated and are no longer i
 4. Each release: raise `version` in `tauri.conf.json` and `apps/pc/package.json`,
    run `pnpm desktop:build`, then Platform › PC app updates: choose the `…-setup.exe`
    from `apps/pc/src-tauri/target/release/bundle/nsis/` and paste the matching `.sig`.
+5. Test builds without your PC: GitHub › Actions › “Windows desktop app” builds an unsigned
+   installer (no update files) for each pull request that changes the desktop app, shared code
+   or lock files, once a week on `main`, and on “Run workflow” (enter the server address).
+   Download “Bowron-windows” from the run; it is kept for 7 days. These are for trying out only, not for Platform › PC app updates.
 
 ## 8. iPhone and Android
 1. **Android**: Google Play Console developer account (one-time fee). Install Android Studio
