@@ -82,3 +82,21 @@ export function fieldError(error: unknown, field: string): string | undefined {
   const fields = (error as { fields?: Record<string, string> } | null)?.fields;
   return fields?.[field];
 }
+
+/** A form error raised in the browser that marks fields the same way a server 400 does (read with fieldError). */
+export function formError(fields: Record<string, string>, message = 'Check the fields marked in red.'): Error & { fields: Record<string, string> } {
+  return Object.assign(new Error(message), { fields });
+}
+
+/**
+ * The short "what to fix" line for FormErrorSummary beside a form's buttons: names the fields with
+ * problems (labels by field key; unknown keys count as "a line"). Null when the error marks no fields.
+ */
+export function errorSummary(error: unknown, labels: Record<string, string>): string | null {
+  const fields = (error as { fields?: Record<string, string> } | null)?.fields;
+  const keys = fields ? Object.keys(fields) : [];
+  if (!keys.length) return null;
+  const named = [...new Set(keys.map((k) => labels[k] ?? 'a line'))];
+  const list = named.length === 1 ? named[0] : `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}`;
+  return `Fix ${list} to save.`;
+}

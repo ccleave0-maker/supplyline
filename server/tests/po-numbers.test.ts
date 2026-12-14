@@ -99,6 +99,26 @@ describe('PO numbers: job number + PO + one count shared by all companies', () =
   });
 });
 
+describe('Buying: the suggested PO number', () => {
+  it('kept as suggested, it always starts a new PO with the next free count, even if someone just used that number', async () => {
+    const s = await setup();
+    await savePoNumbering(s.admin, { style: 'JOB', nextCount: 50, holdUntilEmailed: false });
+    const { id: draftId } = await createDraft(s.admin, s.jobA.id);
+    await saveDraft(s.admin, draftId, { rows: [{ ...emptyDraftRow('JS'), description: 'Rebar', quantity: '10', uom: 'EA' }, { ...emptyDraftRow('JS'), description: 'Tie wire', quantity: '2', uom: 'EA' }] });
+    const order = (await submitOrder(s.admin, draftId)).order;
+    const suggested = (await suggestPoNumber(s.buyerA, s.a.id, { siteId: s.jobA.id })).poNumber;
+    expect(suggested).toBe('2249-PO0050');
+    // Another buyer takes that number first.
+    const other = await createPo(s.buyerA, s.input({ poNumber: suggested }));
+    const after = await assignPo(s.buyerA, order.id, { poNumber: suggested, poNumberAuto: true, vendorName: 'Coastal Steel', lines: [{ lineId: order.lines[0]!.id, qty: 4, unitCost: 10 }] });
+    expect(after.lines[0]!.pos.map((p) => p.poNumber)).toEqual(['2249-PO0051']);
+    expect((await getPo(s.buyerA, other.id)).lines).toHaveLength(1);
+    // A number typed by hand still adds to that existing PO.
+    const typed = await assignPo(s.buyerA, order.id, { poNumber: suggested, vendorName: 'Coastal Steel', lines: [{ lineId: order.lines[1]!.id, qty: 2, unitCost: 3 }] });
+    expect(typed.lines[1]!.pos.map((p) => p.purchaseOrderId)).toEqual([other.id]);
+  });
+});
+
 describe('PO numbers held until the PO is emailed to the supplier', () => {
   it('drafts have no real number; issuing needs the supplier email, numbers it and sends it straight away', async () => {
     const s = await setup();
