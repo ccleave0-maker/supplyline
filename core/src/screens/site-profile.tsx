@@ -48,6 +48,24 @@ export function SiteProfileScreen() {
   if (site.loading && !site.data) return <PageLoading />;
   if (site.error || !site.data) return <ErrorBanner error={site.error ?? 'Not found'} onRetry={site.reload} />;
   const s = site.data;
+  // Site and yard crews (no office role) get a short job page.
+  const fieldOnly = me.user.roles.length > 0 && me.user.roles.every((r) => r === 'SITE' || r === 'YARD');
+  const upcoming = can(me.user, 'bol:view') && <UpcomingLoadsCard siteId={s.id} title={s.type === 'JOB' ? 'Upcoming deliveries' : 'Loads in & out'} />;
+  const materials = s.type === 'JOB' && (
+    <ButtonLink href={paths.jobMaterials(s.id)} variant="secondary">
+      Where’s this job’s material?
+    </ButtonLink>
+  );
+  const officeSetup = (
+    <>
+      {s.type === 'JOB' && <JobEquipmentPlanCard siteId={s.id} />}
+      {s.type === 'JOB' && <ProjectDocumentsCard siteId={s.id} />}
+      <PersonnelCard site={s} onChanged={site.reload} />
+      {s.type === 'JOB' && <NotificationsCard siteId={s.id} />}
+      <EmailRoutingCard site={s} onChanged={site.reload} />
+      {s.type === 'JOB' && s.companyId && <CostCodesCard companyId={s.companyId} siteId={s.id} />}
+    </>
+  );
 
   return (
     <div className="flex flex-col gap-4">
@@ -66,7 +84,7 @@ export function SiteProfileScreen() {
           </ButtonLink>
           {can(me.user, 'bol:receive') && (
             <ButtonLink href={paths.bolReceive()} variant="secondary">
-              📷 Receive a BOL
+              📷 Receive a BOL (our truck)
             </ButtonLink>
           )}
           {can(me.user, 'return:create') && (
@@ -74,8 +92,8 @@ export function SiteProfileScreen() {
               Return items
             </ButtonLink>
           )}
-          <ButtonLink href={paths.bols(s.id)} variant="ghost" className="col-span-2">
-            BOLs for this job ›
+          <ButtonLink href={paths.bols(s.id)} variant="secondary" className="col-span-2">
+            Shipping (BOLs) for this job ›
           </ButtonLink>
         </div>
       )}
@@ -88,21 +106,35 @@ export function SiteProfileScreen() {
         </>
       )}
       {s.type === 'JOB' && can(me.user, 'po:view') && <SiteShipToCard siteId={s.id} />}
-      {s.type === 'JOB' && <JobEquipmentPlanCard siteId={s.id} />}
-      {s.type === 'JOB' && <ProjectDocumentsCard siteId={s.id} />}
-      {s.type === 'JOB' && (
-        <ButtonLink href={paths.jobMaterials(s.id)} variant="secondary">
-          Where’s this job’s material?
-        </ButtonLink>
+      {fieldOnly ? (
+        <>
+          {/* Field crews: what's coming and who to call first; office setup folded away below. */}
+          {upcoming}
+          <ScanButton />
+          {materials}
+          <LocationCard site={s} />
+          <ContactsCard site={s} onChanged={site.reload} />
+          <details className="rounded-xl border border-line bg-surface p-4">
+            <summary className="min-h-11 cursor-pointer text-lg font-bold text-ink">Job settings (office)</summary>
+            <p className="mt-1 mb-3 text-sm text-muted">Equipment plan, project documents, people, notifications, order emails and cost codes.</p>
+            <div className="flex flex-col gap-4">{officeSetup}</div>
+          </details>
+        </>
+      ) : (
+        <>
+          {s.type === 'JOB' && <JobEquipmentPlanCard siteId={s.id} />}
+          {s.type === 'JOB' && <ProjectDocumentsCard siteId={s.id} />}
+          {materials}
+          {upcoming}
+          <ScanButton />
+          <LocationCard site={s} />
+          <PersonnelCard site={s} onChanged={site.reload} />
+          {s.type === 'JOB' && <NotificationsCard siteId={s.id} />}
+          <ContactsCard site={s} onChanged={site.reload} />
+          <EmailRoutingCard site={s} onChanged={site.reload} />
+          {s.type === 'JOB' && s.companyId && <CostCodesCard companyId={s.companyId} siteId={s.id} />}
+        </>
       )}
-      {can(me.user, 'bol:view') && <UpcomingLoadsCard siteId={s.id} title={s.type === 'JOB' ? 'Upcoming deliveries' : 'Loads in & out'} />}
-      <ScanButton />
-      <LocationCard site={s} />
-      <PersonnelCard site={s} onChanged={site.reload} />
-      {s.type === 'JOB' && <NotificationsCard siteId={s.id} />}
-      <ContactsCard site={s} onChanged={site.reload} />
-      <EmailRoutingCard site={s} onChanged={site.reload} />
-      {s.type === 'JOB' && s.companyId && <CostCodesCard companyId={s.companyId} siteId={s.id} />}
       {s.notes && (
         <Card title="Notes">
           <p className="whitespace-pre-wrap text-ink">{s.notes}</p>

@@ -55,7 +55,7 @@ function SettingsCard({ s, onSaved }: { s: AiSettingsView; onSaved: (v: AiSettin
   return (
     <Card title="Claude (voice and document reading)" actions={<Badge tone={s.enabled && (s.hasKey || s.fallback.available) ? 'ok' : 'neutral'}>{s.enabled ? (s.hasKey || s.fallback.available ? 'On' : 'On — needs a key') : 'Off'}</Badge>}>
       <ErrorBanner error={save.error || test.error} />
-      {msg && <Notice>{msg}</Notice>}
+      {msg && <Notice tone={msg === 'Saved.' ? 'ok' : 'warn'}>{msg}</Notice>}
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="sm:col-span-2">
           <Checkbox label="Turn on voice AI and document reading" description="Everyone gets a 🎤 button on the screens switched on below. The AI only fills in — people always review and save." checked={enabled} onChange={setEnabled} />
@@ -69,11 +69,17 @@ function SettingsCard({ s, onSaved }: { s: AiSettingsView; onSaved: (v: AiSettin
           <TextField label={s.hasKey ? 'Replace with a new key' : 'Paste your key'} type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-ant-…" />
           {s.hasKey && <Checkbox label="Remove the saved key" checked={removeKey} onChange={setRemoveKey} />}
         </div>
-        <SelectField label="Model" value={model} onChange={(e) => setModel(e.target.value)} options={[...AI_MODELS.map((m) => ({ value: m.id, label: m.label })), ...(AI_MODELS.some((m) => m.id === model) ? [] : [{ value: model, label: model }])]} />
-        <TextField label="Monthly spending cap (CAD)" inputMode="decimal" value={cap} onChange={(e) => setCap(e.target.value)} hint="Admins are emailed at 80% and 100%. AI pauses at 100%. Empty = no cap." />
-        <TextField label="Price: input, USD per million tokens" inputMode="decimal" value={pin} onChange={(e) => setPin(e.target.value)} hint="Check anthropic.com/pricing for your model." />
-        <TextField label="Price: output, USD per million tokens" inputMode="decimal" value={pout} onChange={(e) => setPout(e.target.value)} />
-        <TextField label="Exchange rate (CAD per USD)" inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} />
+        <TextField label="Monthly budget (CAD)" inputMode="decimal" value={cap} onChange={(e) => setCap(e.target.value)} hint="Admins are emailed at 80% and 100%. AI pauses at 100%. Empty = no limit." />
+        {/* Model, token prices and exchange rate have sensible defaults: tucked away for the technically minded. */}
+        <details className="rounded-lg border border-line p-3 sm:col-span-2">
+          <summary className="min-h-11 cursor-pointer font-semibold text-ink">Advanced (technical): model, prices and exchange rate</summary>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <SelectField label="Model" value={model} onChange={(e) => setModel(e.target.value)} options={[...AI_MODELS.map((m) => ({ value: m.id, label: m.label })), ...(AI_MODELS.some((m) => m.id === model) ? [] : [{ value: model, label: model }])]} />
+            <TextField label="Exchange rate (CAD per USD)" inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} />
+            <TextField label="Price: input, USD per million tokens" inputMode="decimal" value={pin} onChange={(e) => setPin(e.target.value)} hint="Check anthropic.com/pricing for your model." />
+            <TextField label="Price: output, USD per million tokens" inputMode="decimal" value={pout} onChange={(e) => setPout(e.target.value)} />
+          </div>
+        </details>
         <div className="sm:col-span-2 rounded-lg bg-surface-2 p-3">
           <SelectField
             label="Speech-to-text for devices that can't do it themselves (e.g. the Windows app)"
@@ -157,11 +163,12 @@ function SwitchesCard() {
           ))}
         </div>
       )}
+      <p className="mb-1 text-sm font-semibold text-muted sm:hidden">Scroll sideways to see every role →</p>
       <div className="overflow-x-auto">
         <table className="w-full text-left text-sm">
           <thead className="text-muted">
             <tr>
-              <th className="px-2 py-1">Screen</th>
+              <th className="sticky left-0 z-10 bg-surface px-2 py-1">Screen</th>
               {ROLES.map((r) => (
                 <th key={r} className="px-2 py-1 text-center">
                   {ROLE_LABELS[r]}
@@ -172,7 +179,7 @@ function SwitchesCard() {
           <tbody>
             {AI_SCREENS.map((sc) => (
               <tr key={sc.key} className="border-t border-line">
-                <td className="px-2 py-1 text-ink">{sc.label}</td>
+                <td className="sticky left-0 z-10 min-w-36 bg-surface px-2 py-1 text-ink">{sc.label}</td>
                 {ROLES.map((r) => (
                   <td key={r} className="px-2 py-1 text-center">
                     <input type="checkbox" className="h-6 w-6 accent-[var(--brand)]" aria-label={`${sc.label} for ${ROLE_LABELS[r]}`} checked={!off.has(`${r}|${sc.key}`)} onChange={(e) => flip(`${r}|${sc.key}`, e.target.checked)} />

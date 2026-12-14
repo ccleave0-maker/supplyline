@@ -175,8 +175,15 @@ function DraftEditor({
     router.replace(paths.orders(order.siteId));
   });
 
+  /** Check first: problems are shown and the first one brought into view; otherwise ask to confirm. */
+  const trySubmit = () => {
+    setShowErrors(true);
+    if (check.ok) setConfirming(true);
+    else focusFirstError();
+  };
+
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4 pb-20 lg:pb-0">
       <PageHeader
         back={paths.orders(order.siteId)}
         title={order.label}
@@ -279,13 +286,7 @@ function DraftEditor({
       {showErrors && <FormErrorSummary message={describeRowErrors(errors) ?? check.message} />}
       <div className="flex flex-wrap gap-2">
         {order.canSubmit && (
-          <Button
-            onClick={() => {
-              setShowErrors(true);
-              if (check.ok) setConfirming(true);
-              else focusFirstError();
-            }}
-          >
+          <Button onClick={trySubmit} className="hidden lg:inline-flex">
             Finalize / Submit
           </Button>
         )}
@@ -296,6 +297,16 @@ function DraftEditor({
           </Button>
         )}
       </div>
+
+      {/* Phones: Submit stays on screen above the tab bar, like Save delivery and Issue BOL. */}
+      {order.canSubmit && (
+        <div className="sl-action-bar fixed inset-x-0 z-10 flex items-center justify-between gap-3 border-t border-line bg-surface p-3 lg:hidden">
+          <span className="text-sm font-semibold text-ink">
+            {lineCount} line{lineCount === 1 ? '' : 's'}
+          </span>
+          <Button onClick={trySubmit}>Finalize / Submit</Button>
+        </div>
+      )}
 
       <ConfirmDialog
         open={confirming}
