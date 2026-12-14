@@ -48,7 +48,9 @@ export function ApInboxScreen() {
   const params = useSearchParams();
   const { api, me } = useAuthed();
   const platform = usePlatform();
-  const [show, setShow] = useState<Tab>((params.get('show') as Tab) ?? (can(me.user, 'ap:work') ? 'inbox' : 'mine'));
+  // An old, mistyped or empty ?show= falls back to the usual first tab instead of crashing the page.
+  const asked = params.get('show');
+  const [show, setShow] = useState<Tab>(TABS.find(([k]) => k === asked)?.[0] ?? (can(me.user, 'ap:work') ? 'inbox' : 'mine'));
   const [q, setQ] = useState('');
   const search = useDebounced(q.trim());
   const [companyId, setCompanyId] = useState(me.user.companyId ?? me.companies[0]?.id ?? '');

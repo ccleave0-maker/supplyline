@@ -43,14 +43,17 @@ export function OrdersScreen() {
     jobSelect.current?.focus({ preventScroll: true });
   }, [jobs.data, siteId, create]);
 
-  // Arrived from Home's "+ New order list": start once the jobs are known.
+  // Arrived from Home's "+ New order list": start once the jobs are known. `new=1` is taken out of the
+  // address first (replace, not push), so pressing Back from the new list comes back to the plain list
+  // instead of loading ?new=1 again and making another empty draft each time.
   const wantsNew = params.get('new') === '1';
   const started = useRef(false);
   useEffect(() => {
     if (!wantsNew || !canCreate || !jobs.data || started.current) return;
     started.current = true;
+    router.replace(paths.orders(siteId || undefined));
     startNew();
-  }, [wantsNew, canCreate, jobs.data, startNew]);
+  }, [wantsNew, canCreate, jobs.data, startNew, router, siteId]);
 
   return (
     <div className="flex flex-col gap-4">

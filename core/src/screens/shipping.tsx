@@ -1672,7 +1672,7 @@ export function RecycleBinScreen() {
   });
   return (
     <div>
-      <PageHeader title="Recycle bin" subtitle="Deleted drafts, PO lines, columns, contacts and locations. Restore anything deleted by mistake." />
+      <PageHeader back={paths.home()} title="Recycle bin" subtitle="Deleted drafts, PO lines, columns, contacts and locations. Restore anything deleted by mistake." />
       {restored && <Notice>Restored “{restored}”.</Notice>}
       <ErrorBanner error={items.error || restore.error} onRetry={items.reload} />
       {items.loading && !items.data ? (

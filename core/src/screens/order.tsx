@@ -155,20 +155,25 @@ function DraftEditor({
     return () => clearTimeout(t);
   }, [dirty, rows, notes, flush, editingRef]);
 
+  // A failed save or a refusal without row problems (already submitted, no access, offline) stays in the
+  // dialog so it is seen; row problems close it and bring the first red field into view.
   const submit = useAction(async () => {
-    await flush();
     try {
+      await flush();
       const result = await api.orders.submit(order.id);
       onSubmitted(result.order, result.email);
       window.scrollTo({ top: 0 });
     } catch (e) {
       const rowsErr = (e as { details?: { rows?: RowErrors } }).details?.rows;
-      if (rowsErr) setServerErrors(rowsErr);
-      setConfirming(false);
-      focusFirstError();
+      if (rowsErr) {
+        setServerErrors(rowsErr);
+        setConfirming(false);
+        focusFirstError();
+      }
       throw e;
     }
   });
+  const submitError = submit.error && !(submit.error as { details?: { rows?: unknown } }).details?.rows ? submit.error : null;
 
   const remove = useAction(async () => {
     await api.orders.remove(order.id);
@@ -178,6 +183,7 @@ function DraftEditor({
   /** Check first: problems are shown and the first one brought into view; otherwise ask to confirm. */
   const trySubmit = () => {
     setShowErrors(true);
+    submit.setError(null);
     if (check.ok) setConfirming(true);
     else focusFirstError();
   };
@@ -197,7 +203,7 @@ function DraftEditor({
       </p>
 
       {showErrors && check.message && <ErrorBanner error={check.message} />}
-      <ErrorBanner error={submit.error && !(submit.error as { details?: unknown }).details ? submit.error : null} />
+      <ErrorBanner error={confirming ? null : submitError} />
 
       <div className="flex justify-end">
         <VoiceButton
@@ -314,6 +320,7 @@ function DraftEditor({
         confirmLabel="Yes, submit"
         cancelLabel="Keep editing"
         busy={submit.busy}
+        error={submitError}
         onConfirm={() => void submit.run()}
         onCancel={() => setConfirming(false)}
       >
