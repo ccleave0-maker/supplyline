@@ -345,13 +345,31 @@ export function EmailLink({ email, className }: { email: string | null | undefin
   );
 }
 
+/** Titles asked for by the pages on screen; the most recent one wins (so two never fight). */
+const titleStack: { want: string }[] = [];
+
 /** Sets the browser tab title: "Page · Company · Bowron". Pass null to leave it alone. */
 export function useDocumentTitle(title: string | null | undefined) {
   useEffect(() => {
     if (!title) return;
     const product = BRANDING.productName;
     const company = document.documentElement.dataset.company;
-    document.title = [title, company, product].filter((x, i, all) => x && all.indexOf(x) === i).join(' · ');
+    const parts = [title, company, title.includes(product) ? null : product];
+    const entry = { want: parts.filter((x, i, all) => x && all.indexOf(x) === i).join(' · ') };
+    titleStack.push(entry);
+    const apply = () => {
+      const top = titleStack[titleStack.length - 1];
+      if (top && document.title !== top.want) document.title = top.want;
+    };
+    apply();
+    // Next.js writes the layout's <title> back after hydration: keep ours while this page is open.
+    const watch = new MutationObserver(apply);
+    watch.observe(document.head, { childList: true, subtree: true, characterData: true });
+    return () => {
+      watch.disconnect();
+      titleStack.splice(titleStack.indexOf(entry), 1);
+      apply();
+    };
   }, [title]);
 }
 
