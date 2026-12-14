@@ -121,6 +121,8 @@ export const paths = {
 const KNOWN = new Set(ROUTES.map((r) => r.path));
 /** True for a screen the app has (with or without the trailing slash). Anything else is "page not found". */
 export function isKnownRoute(pathname: string): boolean {
-  const p = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  // Apps that load files directly may report /login/index.html or /login.html for /login/.
+  const clean = pathname.replace(/(\/index)?\.html$/, '');
+  const p = clean.length > 1 ? clean.replace(/\/+$/, '') : clean;
   return KNOWN.has(p || '/');
 }

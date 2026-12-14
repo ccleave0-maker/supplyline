@@ -48,6 +48,9 @@ describe('page not found', () => {
     expect(isKnownRoute('/more')).toBe(true);
     expect(isKnownRoute(paths.welcome())).toBe(true);
     expect(isKnownRoute('/nonexistent-page/')).toBe(false);
+    expect(isKnownRoute('/index.html')).toBe(true);
+    expect(isKnownRoute('/login/index.html')).toBe(true);
+    expect(isKnownRoute('/login.html')).toBe(true);
   });
 });
 

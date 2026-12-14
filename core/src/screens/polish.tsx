@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
+import { formatCad } from '../domain/inventory';
 import { REPORTS, SEARCH_KIND_LABELS, type HealthSettings, type ReportKey, type ReportResult, type SearchHit, type SearchKind } from '../models';
 import { paths } from '../routes';
 import { Badge, Button, ButtonLink, Card, Checkbox, cx, EmptyState, ErrorBanner, Notice, PageHeader, PageLoading, SelectField, TextField } from '../ui/components';
@@ -32,7 +33,11 @@ export function DashboardTiles() {
   return (
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
       {tiles.data.map((t) => (
-        <Link key={t.key} href={t.link} className={cx('rounded-xl border bg-surface p-3', t.warn && t.value > 0 ? 'border-danger' : 'border-line')}>
+        // Tiles are links: a chevron and a hover edge say so.
+        <Link key={t.key} href={t.link} className={cx('sl-btn relative rounded-xl border bg-surface p-3 pr-8 hover:border-brand', t.warn && t.value > 0 ? 'border-danger' : 'border-line')}>
+          <span aria-hidden="true" className="absolute top-3 right-3 text-xl leading-none text-muted">
+            ›
+          </span>
           <p className={cx('text-2xl font-bold', t.warn && t.value > 0 ? 'text-danger' : 'text-ink')}>{t.value}</p>
           <p className="text-sm text-muted">{t.label}</p>
         </Link>
@@ -277,6 +282,9 @@ export function HealthScreen() {
 // ---------------------------------------------------------------------------
 // Reports
 // ---------------------------------------------------------------------------
+/** Columns labelled "($)" or "(CAD)" are money: shown as $260.00, like everywhere else in the app. */
+const MONEY_COLUMN = /\((\$|CAD)\)/;
+
 export function ReportsScreen() {
   const { api, me } = useAuthed();
   const [key, setKey] = useState<ReportKey>('spend-by-job');
@@ -339,7 +347,7 @@ export function ReportsScreen() {
                     <tr key={i} className="border-t border-line">
                       {result.columns.map((c) => (
                         <td key={c.key} className={cx('px-2 py-1 text-ink', c.align === 'right' && 'text-right tabular-nums')}>
-                          {r[c.key] == null ? '—' : typeof r[c.key] === 'number' ? (r[c.key] as number).toLocaleString('en-CA') : r[c.key]}
+                          {r[c.key] == null ? '—' : typeof r[c.key] === 'number' ? (MONEY_COLUMN.test(c.label) ? formatCad(r[c.key] as number) : (r[c.key] as number).toLocaleString('en-CA')) : r[c.key]}
                         </td>
                       ))}
                     </tr>

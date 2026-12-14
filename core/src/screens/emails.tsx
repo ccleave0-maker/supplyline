@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import { DEFAULT_PURCHASING, type EmailTemplateView, type OutboxItem, type PurchasingSettings } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
-import { Badge, Button, ButtonLink, Card, Checkbox, EmptyState, ErrorBanner, Notice, PageHeader, PageLoading, SelectField, TextArea, TextField } from '../ui/components';
+import { Badge, Button, ButtonLink, Card, Checkbox, EmptyState, ErrorBanner, Notice, PageHeader, PageLoading, SelectField, TextArea, TextField, FilterTabs } from '../ui/components';
 import { fieldError, useAction, useAsync } from '../ui/hooks';
 import { useAuthed } from '../ui/session';
 
@@ -97,19 +97,16 @@ export function EmailsScreen() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Emails" subtitle="Emails set to “review first” wait here. Check them, change anything, then send." />
-      <div className="flex flex-wrap gap-2" role="tablist">
-        {(
-          [
-            ['review', 'Waiting for review'],
-            ['failed', 'Failed'],
-            ['sent', 'Sent'],
-          ] as const
-        ).map(([k, label]) => (
-          <Button key={k} role="tab" aria-selected={show === k} variant={show === k ? 'primary' : 'secondary'} onClick={() => setShow(k)}>
-            {label}
-          </Button>
-        ))}
-      </div>
+      <FilterTabs
+        label="Emails to show"
+        value={show}
+        onChange={setShow}
+        tabs={[
+          { key: 'review', label: 'Waiting for review' },
+          { key: 'failed', label: 'Failed' },
+          { key: 'sent', label: 'Sent' },
+        ]}
+      />
       <ErrorBanner error={items.error} onRetry={items.reload} />
       {items.loading && !items.data ? (
         <PageLoading />

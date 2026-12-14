@@ -18,7 +18,7 @@ import {
 } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
-import { Badge, Button, ButtonLink, Card, Checkbox, cx, EmptyState, ErrorBanner, Notice, PageHeader, PageLoading, SelectField, TextArea, TextField } from '../ui/components';
+import { Badge, Button, ButtonLink, Card, Checkbox, cx, EmptyState, ErrorBanner, Notice, PageHeader, PageLoading, SelectField, TextArea, TextField, FilterTabs } from '../ui/components';
 import { ExportButtons, PdfButtons } from '../ui/export';
 import { fieldError, useAction, useAsync } from '../ui/hooks';
 import { useAuthed } from '../ui/session';
@@ -276,13 +276,7 @@ export function ArInvoicesScreen() {
           </>
         }
       />
-      <div className="flex flex-wrap gap-2" role="tablist">
-        {tabs.map(([k, label]) => (
-          <Button key={label} role="tab" aria-selected={state === k} variant={state === k ? 'primary' : 'secondary'} onClick={() => setState(k)}>
-            {label}
-          </Button>
-        ))}
-      </div>
+      <FilterTabs label="Customer invoices to show" value={state} onChange={setState} tabs={tabs.map(([k, label]) => ({ key: k, label }))} />
       <ErrorBanner error={list.error} onRetry={list.reload} />
       {list.loading && !list.data ? (
         <PageLoading />
