@@ -167,6 +167,8 @@ export interface PoDetail extends PoSummary {
   numberBypass: { reason: string; byName: string | null; at: string } | null;
   /** The email to the supplier didn't go out — resend it */
   vendorEmailFailed: boolean;
+  /** The latest email of the PO to the supplier: SENT (to / at), HELD in Emails to review, FAILED, or NONE */
+  vendorEmail?: VendorEmailState;
   can: { edit: boolean; issue: boolean; approve: boolean; cancel: boolean; close: boolean; sendToVendor: boolean; reopen: boolean; changeEta: boolean; issueWithoutEmail: boolean };
   /** Getting it moved when the vendor isn't arranging shipping (Bowron's own load board) */
   shipping: PoShipping;
@@ -261,6 +263,14 @@ export interface EmailTemplateView {
   body: string;
   mode: 'AUTO' | 'REVIEW';
   customized: boolean;
+}
+
+/** Where the PO's email to the supplier is (for the PO page). */
+export interface VendorEmailState {
+  state: 'SENT' | 'HELD' | 'FAILED' | 'NONE';
+  /** Who it went (or goes) to; null when no address is on file yet */
+  to: string | null;
+  at: string | null;
 }
 
 export const emailTemplateInput = z.object({

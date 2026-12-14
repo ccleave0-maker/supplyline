@@ -126,8 +126,10 @@ describe('PO numbers held until the PO is emailed to the supplier', () => {
     expect(po.vendorSentAt).toBeTruthy();
     expect(po.vendorEmailFailed).toBe(false);
     expect((await getPoPdf(s.buyerA, po.id, false)).fileName).toBe('PO-2249-PO0500.pdf');
-    // Resending also goes straight out.
-    expect((await sendPoToVendor(s.buyerA, po.id)).state).toBe('SENT');
+    // Resending also goes straight out, and says who it went to (the PO keeps that after a reload).
+    const resent = await sendPoToVendor(s.buyerA, po.id);
+    expect([resent.state, resent.to]).toEqual(['SENT', s.vendor.email]);
+    expect((await getPo(s.buyerA, po.id)).vendorEmail).toMatchObject({ state: 'SENT', to: s.vendor.email, at: expect.any(String) });
 
     // The supplier contact on the PO is used when the vendor has no email.
     const supplier = await db.contact.create({ data: { organizationId: s.org.id, type: 'VENDOR', name: 'Order desk', email: `orders-${uid()}@example.com` } });
@@ -135,6 +137,17 @@ describe('PO numbers held until the PO is emailed to the supplier', () => {
     const second = await issuePo(s.buyerA, noEmail.id);
     expect(second.poNumber).toBe('2249-PO0501');
     expect((await db.emailOutbox.findFirstOrThrow({ where: { relatedId: second.id, templateKey: 'PO_TO_VENDOR' } })).to).toEqual([supplier.email]);
+  });
+
+  it('send to vendor with no address on file: held in Emails to review, and the PO page says so', async () => {
+    const s = await setup();
+    const draft = await createPo(s.buyerA, s.input({ vendorName: 'Nobody Supply', vendorContactId: null, poNumber: 'NOMAIL-1' }));
+    const issued = await issuePo(s.buyerA, draft.id, { emailVendor: false });
+    expect(issued.vendorEmail).toEqual({ state: 'NONE', to: null, at: null });
+    const r = await sendPoToVendor(s.buyerA, draft.id);
+    expect([r.state, r.to]).toEqual(['HELD', null]);
+    expect(r.po.vendorEmail).toEqual({ state: 'HELD', to: null, at: null });
+    expect((await getPo(s.buyerA, draft.id)).vendorEmail?.state).toBe('HELD');
   });
 
   it('over the approval limit: no number while waiting; the number is given (and the PO emailed) at approval', async () => {

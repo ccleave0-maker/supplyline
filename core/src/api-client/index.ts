@@ -590,7 +590,7 @@ export function createApi(opts: ApiClientOptions) {
       reopen: (id: string) => post<PoDetail>(`/purchase-orders/${enc(id)}/reopen`),
       postLoad: (id: string, input: PostPoLoadInput) => post<{ bolId: string }>(`/purchase-orders/${enc(id)}/post-load`, input),
       setEta: (id: string, expectedDate: string | null) => put<PoDetail>(`/purchase-orders/${enc(id)}/eta`, { expectedDate }),
-      sendToVendor: (id: string) => post<{ state: string; po: PoDetail }>(`/purchase-orders/${enc(id)}/send-vendor`),
+      sendToVendor: (id: string) => post<{ state: string; to?: string | null; po: PoDetail }>(`/purchase-orders/${enc(id)}/send-vendor`),
       pdf: (id: string, packing = false) => requestBlob(`/purchase-orders/${enc(id)}/pdf${packing ? '?packing=1' : ''}`),
     },
     vendors: (companyId: string) => get<{ id: string; name: string; contactId: string | null }[]>(`/companies/${enc(companyId)}/vendors`),

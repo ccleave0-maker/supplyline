@@ -790,7 +790,8 @@ export function PurchaseOrderScreen() {
     await fn();
     await po.reload();
   });
-  const [sent, setSent] = useState('');
+  // What happened the last time "Send to vendor" was pressed on this page (the PO's vendorEmail keeps it after a reload).
+  const [justSent, setJustSent] = useState(false);
 
   if (po.error) return <ErrorBanner error={po.error} onRetry={po.reload} />;
   const p = po.data;
@@ -798,6 +799,8 @@ export function PurchaseOrderScreen() {
   const file = (packing: boolean) => poFileName(p.poNumber, packing);
   // Numbers held until emailed and this PO is still waiting for its number: committing (or approving) emails it.
   const byEmail = p.holdUntilEmailed && p.numberHeld;
+  const vendorSent = p.vendorEmail?.state === 'SENT' || !!p.vendorSentAt;
+  const vendorStatus = vendorEmailBadge(p);
   const lineCols = [
     { key: 'n', label: '#', width: 0.4 },
     { key: 'ref', label: 'Ref', width: 1.4 },
@@ -822,18 +825,19 @@ export function PurchaseOrderScreen() {
         actions={
           <>
             {p.revision > 0 && <Badge>Rev {p.revision}</Badge>} <Badge tone={poTone(p.status, p.overdue)}>{p.overdue ? 'Overdue' : PO_STATUS_LABELS[p.status]}</Badge>
+            {vendorStatus && <> <Badge tone={vendorStatus.tone}>{vendorStatus.label}</Badge></>}
           </>
         }
       />
       <ErrorBanner error={act.error} />
-      {sent && <Notice>{sent}</Notice>}
+      {justSent && <VendorEmailNotice po={p} />}
       {p.approval.note && p.status === 'DRAFT' && <Notice>Sent back: {p.approval.note}</Notice>}
       {p.numberBypass && (
         <Notice>
           Numbered without emailing the supplier — {p.numberBypass.reason} — {p.numberBypass.byName ?? 'an admin'}, {new Date(p.numberBypass.at).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' })}
         </Notice>
       )}
-      {p.vendorEmailFailed && (
+      {p.vendorEmailFailed && !justSent && (
         <Notice>
           The email to the supplier failed — resend it{p.can.sendToVendor ? ' with “Send to vendor again” below' : ''}.{!p.supplierEmail && ' Add the supplier’s email address first.'}
         </Notice>
@@ -876,26 +880,28 @@ export function PurchaseOrderScreen() {
       )}
 
       <div className="flex flex-wrap gap-2">
+        {p.can.sendToVendor && (
+          <Button
+            // The main next step on a committed PO that hasn't reached the supplier yet; a plain button once it has.
+            variant={vendorSent ? 'secondary' : 'primary'}
+            busy={act.busy}
+            onClick={() =>
+              void act.run(async () => {
+                setJustSent(false);
+                await api.purchaseOrders.sendToVendor(p.id);
+                setJustSent(true);
+              })
+            }
+          >
+            {vendorSent || p.vendorSentAt ? 'Send to vendor again' : 'Send to vendor'}
+          </Button>
+        )}
         {p.showPrices && <PdfButtons title={`PO ${printedPoNumber(p.poNumber)}`} fileName={file(false)} load={() => api.purchaseOrders.pdf(p.id)} label="PO PDF" />}
         <PdfButtons title={`Packing list ${printedPoNumber(p.poNumber)}`} fileName={file(true)} load={() => api.purchaseOrders.pdf(p.id, true)} label="Packing list" />
         {p.can.edit && (
           <ButtonLink href={paths.poEdit(p.id)} variant="secondary">
             Edit
           </ButtonLink>
-        )}
-        {p.can.sendToVendor && (
-          <Button
-            variant="secondary"
-            busy={act.busy}
-            onClick={() =>
-              void act.run(async () => {
-                const r = await api.purchaseOrders.sendToVendor(p.id);
-                setSent(r.state === 'HELD' ? 'The email to the vendor is waiting in “Emails to review”.' : r.state === 'SENT' ? 'Sent to the vendor.' : 'The email could not be sent — see Emails to review.');
-              })
-            }
-          >
-            {p.vendorSentAt ? 'Send to vendor again' : 'Send to vendor'}
-          </Button>
         )}
         {p.can.close && (
           <Button variant="ghost" busy={act.busy} onClick={() => void act.run(() => api.purchaseOrders.close(p.id))}>
@@ -1042,7 +1048,23 @@ export function PurchaseOrderScreen() {
           </div>
           <div>
             <dt className="text-sm text-muted">Vendor email</dt>
-            <dd className="text-ink">{p.vendorSentAt ? `Sent ${new Date(p.vendorSentAt).toLocaleDateString('en-CA')}` : p.emailVendor ? 'Will be emailed / waiting review' : 'Not emailed'}</dd>
+            <dd className="text-ink">
+              {p.vendorEmail?.state === 'SENT' ? (
+                `Sent${p.vendorEmail.to ? ` to ${p.vendorEmail.to}` : ''}${p.vendorEmail.at ? ` on ${new Date(p.vendorEmail.at).toLocaleDateString('en-CA')}` : ''}`
+              ) : p.vendorSentAt ? (
+                `Sent ${new Date(p.vendorSentAt).toLocaleDateString('en-CA')}`
+              ) : p.vendorEmail?.state === 'HELD' ? (
+                <Link href={paths.emails()} className="text-brand-ink underline">
+                  Waiting in Emails to review
+                </Link>
+              ) : p.vendorEmail?.state === 'FAILED' ? (
+                'Failed — send it again'
+              ) : p.emailVendor ? (
+                'Will be emailed when committed'
+              ) : (
+                'Not emailed'
+              )}
+            </dd>
           </div>
         </dl>
         {p.madeListId && (
@@ -1220,6 +1242,48 @@ function EtaCard({ po, onChanged }: { po: PoDetail; onChanged: (p: PoDetail) => 
 }
 
 /** When the vendor isn't arranging shipping: post the PO to Bowron's load board, and see where it is. */
+/** The supplier-email half of the PO's status, shown beside the PO status badge (only once the PO is committed). */
+function vendorEmailBadge(p: PoDetail): { label: string; tone: 'ok' | 'brand' | 'danger' | 'neutral' } | null {
+  if (p.status === 'DRAFT' || p.status === 'PENDING_APPROVAL' || p.status === 'CANCELLED') return null;
+  const st = p.vendorEmail?.state ?? (p.vendorSentAt ? 'SENT' : 'NONE');
+  if (st === 'SENT' || p.vendorSentAt) return { label: 'Sent to vendor', tone: 'ok' };
+  if (st === 'HELD') return { label: 'Waiting in Emails to review', tone: 'brand' };
+  if (st === 'FAILED') return { label: 'Vendor email failed', tone: 'danger' };
+  return p.status === 'ISSUED' ? { label: 'Not sent to vendor yet', tone: 'neutral' } : null;
+}
+
+/** Says plainly what "Send to vendor" just did: sent to whom, held in Emails to review, or failed. */
+function VendorEmailNotice({ po }: { po: PoDetail }) {
+  const v = po.vendorEmail;
+  if (!v || v.state === 'NONE') return null;
+  if (v.state === 'SENT')
+    return (
+      <Notice tone="ok">
+        Sent to {v.to ?? 'the vendor'}
+        {v.at ? ` on ${new Date(v.at).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' })}` : ''}.
+      </Notice>
+    );
+  if (v.state === 'HELD')
+    return (
+      <Notice tone="warn">
+        {v.to ? `The email to ${v.to} is waiting in ` : 'No email address on file for the vendor — the email is waiting in '}
+        <Link href={paths.emails()} className="text-brand-ink underline">
+          Emails to review
+        </Link>
+        {v.to ? '. Someone who reviews emails sends it from there.' : '. Add the address there (or on the vendor’s contact) and send it.'}
+      </Notice>
+    );
+  return (
+    <Notice tone="warn">
+      The email to {v.to ?? 'the vendor'} could not be sent. Check the address and press “Send to vendor again”, or see{' '}
+      <Link href={paths.emails()} className="text-brand-ink underline">
+        Emails to review
+      </Link>
+      .
+    </Notice>
+  );
+}
+
 function PoShippingCard({ po, onChanged }: { po: PoDetail; onChanged: () => void }) {
   const { api } = useAuthed();
   const sh = po.shipping;
@@ -1255,7 +1319,7 @@ function PoShippingCard({ po, onChanged }: { po: PoDetail; onChanged: () => void
             <TextField label="Deliver by" type="date" value={delivery} onChange={(e) => setDelivery(e.target.value)} />
           </div>
           <ErrorBanner error={post.error} />
-          <Button className="mt-2" busy={post.busy} onClick={() => void post.run()}>
+          <Button className="mt-2" variant="secondary" busy={post.busy} onClick={() => void post.run()}>
             Post to load board
           </Button>
         </>
