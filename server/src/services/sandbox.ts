@@ -20,7 +20,7 @@
 // Off (404) unless SANDBOX_MODE=on.
 
 import { randomBytes } from 'node:crypto';
-import { DEFAULT_AI_MODEL, type RequestCodeResult, type SandboxSignupInput, type TrialCreateInput } from '@supplyline/core/models';
+import type { RequestCodeResult, SandboxSignupInput, TrialCreateInput } from '@supplyline/core/models';
 import { initialsFromName, normalizeEmail } from '@supplyline/core/domain';
 import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
@@ -31,7 +31,7 @@ import { rateLimit } from '../lib/rate-limit';
 import { isSandboxTrial } from '../lib/trial';
 import { sendEmail } from '../integrations/email';
 import { storageFor, type StorageKind } from '../integrations/storage';
-import { saveAiSettings, saveToggles } from './ai';
+import { getAiSettings, saveAiSettings, saveToggles } from './ai';
 import { requestLoginCode, sendLoginCode, type ClientInfo } from './auth';
 import { orgSetupSchema, runOrgSetup, type OrgSetup } from './platform-setup';
 import { setTrialPoNumbering, startSampleData, stopSampleData, trialAuth } from './sandbox-sample';
@@ -217,11 +217,15 @@ export async function createSandboxTrial(
 
 /**
  * Voice on for a new trial, through the same settings and switches an admin uses (Admin › AI):
- * AI on with the default model and prices, no key of its own (the platform key is allowed, see
- * aiFallbackEnabled), and voice switched on for order lists for admins (the trial person).
+ * AI on and everything else as it is (the defaults; no model of its own, so it follows the
+ * default model), no key of its own (the platform key is allowed, see aiFallbackEnabled; its calls
+ * are costed with the platform's prices, see PLATFORM_AI_PRICES in ai.ts), and voice switched on
+ * for order lists for admins (the trial person).
  */
 async function turnOnTrialVoice(admin: AuthContext) {
-  await saveAiSettings(admin, { enabled: true, model: DEFAULT_AI_MODEL, monthlyCapCad: null, usdToCad: 1.37, priceInputUsdPerM: 3, priceOutputUsdPerM: 15, sttProvider: 'none' });
+  const s = await getAiSettings(admin);
+  const own = await db.aiConfig.findUnique({ where: { organizationId: admin.orgId }, select: { model: true } });
+  await saveAiSettings(admin, { enabled: true, model: own?.model ?? null, monthlyCapCad: s.monthlyCapCad, usdToCad: s.usdToCad, priceInputUsdPerM: s.priceInputUsdPerM, priceOutputUsdPerM: s.priceOutputUsdPerM, sttProvider: s.sttProvider });
   await saveToggles(admin, { toggles: [{ companyId: null, role: 'ADMIN', screen: 'order', enabled: true }] });
 }
 

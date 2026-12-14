@@ -229,6 +229,10 @@ site, and it is safe to break.
   (`TRIAL_AI_FALLBACK_CAP_CAD` in `server/src/services/sandbox.ts`), with AI on and voice switched on for
   order lists. This only works when sandbox-server has `PLATFORM_ANTHROPIC_API_KEY` set; without it the
   tour says "Voice ordering is switched off in this sandbox for now" and the voice step is optional.
+  Calls on the platform key are costed with the platform's own prices and model
+  (`PLATFORM_AI_PRICES` / `PLATFORM_USD_TO_CAD` in `server/src/services/ai.ts`), never with the prices
+  an admin sets under Admin › AI, so a trial admin can't lift the cap; update that table when Anthropic's
+  prices or `AI_MODELS` change.
   Device speech recognition (Chrome, Edge, Safari) needs no key; server speech-to-text still needs the
   organization's own OpenAI key (no platform fallback).
 - **Free trials:** "Try Bowron free for 7 days" on the sign-in screen opens `/try`. A trial is created

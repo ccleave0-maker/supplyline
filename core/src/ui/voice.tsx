@@ -1,13 +1,11 @@
 'use client';
 
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePlatform, type Listening, type Recording } from '@supplyline/platform';
-import { voiceCorrections } from '../domain/voice-memory';
+import { normalizeHeard, voiceCorrections } from '../domain/voice-memory';
 import { VOICE_MEMORY_PER_SAVE, type AiScreen, type AiStatus, type VoiceFillInput, type VoiceMemoryField, type VoiceResult, type VoiceSchema, type VoiceValue } from '../models';
-import { paths } from '../routes';
-import { Button, cx, ErrorBanner, TextArea } from './components';
+import { Button, cx, ErrorBanner, TextArea, TextField } from './components';
 import { useAction } from './hooks';
 import { useAuthed } from './session';
 import { applyScreenFields, scanScreenFields } from './screen-fields';
@@ -175,9 +173,7 @@ function VoicePanel({
         </form>
       )}
       <ErrorBanner error={run.error} />
-      <Link href={paths.voiceWords()} onClick={onClose} className="mt-1 inline-flex min-h-11 items-center text-sm font-semibold text-brand-ink hover:underline">
-        Teach a word: “when I say … I mean …” ›
-      </Link>
+      <TeachWord />
       {talk.phase === 'done' && result && (
         <div className="flex flex-col gap-1">
           <p className="text-sm text-muted">
@@ -206,6 +202,79 @@ function VoicePanel({
             </Button>
           </div>
         </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * "Teach a word" in the voice panel: a small form right here, so nothing on the screen behind it
+ * (a half-filled form, lines voice just added) is lost by going to another page. All words are on
+ * Account › My voice words.
+ */
+function TeachWord() {
+  const { api } = useAuthed();
+  const [open, setOpen] = useState(false);
+  const [say, setSay] = useState('');
+  const [mean, setMean] = useState('');
+  const [done, setDone] = useState('');
+  const sayRef = useRef<HTMLInputElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (open) sayRef.current?.focus();
+  }, [open]);
+  const close = () => {
+    setOpen(false);
+    toggleRef.current?.focus();
+  };
+  const teach = useAction(async () => {
+    const w = await api.ai.voiceMemory.add({ heard: say, meant: mean, field: 'any' });
+    setDone(`Saved: when you say “${w.heard}” you mean “${w.meant}”.`);
+    setSay('');
+    setMean('');
+    close();
+  });
+  return (
+    <div className="mt-1">
+      <p role="status" className="text-sm text-ok">
+        {done}
+      </p>
+      {!open ? (
+        <Button
+          ref={toggleRef}
+          variant="ghost"
+          className="min-h-11 px-0 text-sm font-semibold text-brand-ink hover:underline"
+          aria-expanded={false}
+          onClick={() => {
+            setDone('');
+            setOpen(true);
+          }}
+        >
+          Teach a word: “when I say … I mean …”
+        </Button>
+      ) : (
+        <form
+          aria-label="Teach a word"
+          className="flex flex-col gap-2 rounded-lg border border-line p-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void teach.run();
+          }}
+        >
+          <div className="grid gap-2 sm:grid-cols-2">
+            <TextField ref={sayRef} label="When I say" placeholder="the bridge job" maxLength={200} value={say} onChange={(e) => setSay(e.target.value)} />
+            <TextField label="I mean" placeholder="Riverside Bridge Abutments" maxLength={300} value={mean} onChange={(e) => setMean(e.target.value)} />
+          </div>
+          <ErrorBanner error={teach.error} />
+          <div className="flex gap-2">
+            <Button type="submit" variant="secondary" busy={teach.busy} disabled={!say.trim() || !mean.trim()}>
+              Save word
+            </Button>
+            <Button type="button" variant="ghost" onClick={close}>
+              Cancel
+            </Button>
+          </div>
+        </form>
       )}
     </div>
   );
@@ -346,18 +415,28 @@ export const str = (v: VoiceValue | undefined) => (v == null ? '' : String(v));
 // ---------------------------------------------------------------------------
 // Voice memory: learning from what the person corrects after a voice fill
 // ---------------------------------------------------------------------------
-export { tagVoiceRow, untagVoiceRows } from '../domain/voice-memory';
+export { tagVoiceChanges, tagVoiceRow, untagVoiceRows } from '../domain/voice-memory';
 
 /**
  * Sends the corrections on these rows (fields voice filled, then the person changed) to be
  * remembered for next time. Rows marked with tagVoiceRow only; fire and forget (never blocks a save).
+ * Each correction is sent once (it can be called as often as the screen likes: on every save, when
+ * the app goes to the background, when the page closes); `keepalive` lets it finish as the page closes.
  */
 export function useVoiceLearning(fields: Readonly<Record<string, VoiceMemoryField>>) {
   const { api } = useAuthed();
+  const sent = useRef(new Set<string>());
   return useCallback(
-    (rows: object[]) => {
-      const pairs = voiceCorrections(rows, fields, VOICE_MEMORY_PER_SAVE);
-      if (pairs.length) void api.ai.voiceMemory.learn(pairs).catch(() => undefined);
+    (rows: object[], opts: { keepalive?: boolean } = {}) => {
+      const key = (p: { heard: string; meant: string; field: string }) => `${p.field}|${normalizeHeard(p.heard)}|${p.meant.trim()}`;
+      const pairs = voiceCorrections(rows, fields, VOICE_MEMORY_PER_SAVE * 2)
+        .filter((p) => !sent.current.has(key(p)))
+        .slice(0, VOICE_MEMORY_PER_SAVE);
+      if (!pairs.length) return;
+      for (const p of pairs) sent.current.add(key(p));
+      void api.ai.voiceMemory.learn(pairs, opts).catch(() => {
+        for (const p of pairs) sent.current.delete(key(p)); // try again next time
+      });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [api],

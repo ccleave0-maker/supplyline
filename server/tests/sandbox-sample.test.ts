@@ -291,12 +291,14 @@ describe('sample data in a new trial', () => {
     expect([c.doneCount, c.sampleData]).toEqual([0, 'done']);
     expect(c.steps.filter((s) => s.sample).length).toBeGreaterThanOrEqual(12);
     const pointer = (key: string) => c.steps.find((s) => s.key === key)!.sample!;
-    // The ordering steps point at a new list for the sample job Riverside Bridge (2401).
+    // The ordering steps point at the sample job Riverside Bridge (2401): a new list to type an order,
+    // then that job's lists for voice (a draft from the step before can be used: no extra empty drafts).
     const job2401 = await db.site.findFirstOrThrow({ where: { organizationId: t.orgId, jobNumber: '2401' } });
-    for (const key of ['placeOrder', 'voiceOrder']) {
-      expect(pointer(key).link).toBe(`/orders/?siteId=${job2401.id}&new=1`);
-      expect(pointer(key).label).toMatch(/Riverside Bridge Abutments/);
-    }
+    expect(pointer('placeOrder').link).toBe(`/orders/?siteId=${job2401.id}&new=1`);
+    expect(pointer('voiceOrder').link).toBe(`/orders/?siteId=${job2401.id}`);
+    for (const key of ['placeOrder', 'voiceOrder']) expect(pointer(key).label).toMatch(/Riverside Bridge Abutments/);
+    // The step titles open Order lists, which makes no draft by itself.
+    for (const key of ['placeOrder', 'voiceOrder']) expect(c.steps.find((s) => s.key === key)!.link).toBe('/orders/');
 
     // Approve the sample invoice waiting for approval.
     const approveId = new URL(pointer('approve').link, 'http://x').searchParams.get('id')!;

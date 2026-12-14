@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { VOICE_MEMORY_FIELDS, type VoiceMemoryField, type VoiceMemoryInput, type VoiceMemoryView } from '../models';
 import { paths } from '../routes';
 import { Button, Card, Checkbox, ConfirmDialog, EmptyState, ErrorBanner, Notice, PageHeader, PageLoading, SelectField, TextField } from '../ui/components';
@@ -24,6 +24,13 @@ export function VoiceWordsScreen() {
   const [form, setForm] = useState<VoiceMemoryInput>(blank);
   const [confirmAll, setConfirmAll] = useState(false);
   const [msg, setMsg] = useState('');
+  // Keyboard / screen-reader focus after a word is deleted: the next word's Change button, or the list heading.
+  const listHeading = useRef<HTMLSpanElement>(null);
+  const focusAfterDelete = (nextId: string | null) =>
+    requestAnimationFrame(() => {
+      const next = nextId ? document.querySelector<HTMLElement>(`[data-word-change="${CSS.escape(nextId)}"]`) : null;
+      (next ?? listHeading.current)?.focus();
+    });
 
   const add = useAction(async () => {
     await api.ai.voiceMemory.add(form);
@@ -53,11 +60,10 @@ export function VoiceWordsScreen() {
         Only you see this list. Bowron keeps words, not your voice: no recordings are stored. It learns when you fix something voice filled in (for example
         “25 mil bar” → “25M rebar”), and from words you add here. Delete any of them, or all of them, at any time.
       </Notice>
-      {msg && (
-        <p role="status" className="text-ink">
-          {msg}
-        </p>
-      )}
+      {/* Always on the page, so screen readers announce each new message. */}
+      <p role="status" className={msg ? 'text-ink' : 'sr-only'}>
+        {msg}
+      </p>
       <ErrorBanner error={list.error} onRetry={list.reload} />
 
       <Card title="Learning">
@@ -91,13 +97,19 @@ export function VoiceWordsScreen() {
         </form>
       </Card>
 
-      <Card title={`What Bowron has learned (${words.length})`}>
+      <Card
+        title={
+          <span ref={listHeading} tabIndex={-1} className="rounded outline-none focus-visible:ring-2 focus-visible:ring-brand">
+            What Bowron has learned ({words.length})
+          </span>
+        }
+      >
         {words.length === 0 ? (
           <EmptyState title="Nothing yet">Use 🎤 Talk on an order list and fix anything it gets wrong, or add a word above.</EmptyState>
         ) : (
           <ul className="flex flex-col divide-y divide-line">
-            {words.map((w) => (
-              <WordRow key={w.id} word={w} onChanged={list.reload} />
+            {words.map((w, i) => (
+              <WordRow key={w.id} word={w} onChanged={list.reload} onDeleted={() => focusAfterDelete(words[i + 1]?.id ?? words[i - 1]?.id ?? null)} />
             ))}
           </ul>
         )}
@@ -125,9 +137,19 @@ export function VoiceWordsScreen() {
   );
 }
 
-function WordRow({ word, onChanged }: { word: VoiceMemoryView; onChanged: () => Promise<void> }) {
+function WordRow({ word, onChanged, onDeleted }: { word: VoiceMemoryView; onChanged: () => Promise<void>; onDeleted: () => void }) {
   const { api } = useAuthed();
   const [editing, setEditing] = useState<VoiceMemoryInput | null>(null);
+  // Focus follows the row: the first field when it opens for a change, its Change button after Save or Cancel.
+  const firstField = useRef<HTMLInputElement>(null);
+  const changeButton = useRef<HTMLButtonElement>(null);
+  const wasEditing = useRef(false);
+  const isEditing = editing !== null;
+  useEffect(() => {
+    if (isEditing) firstField.current?.focus();
+    else if (wasEditing.current) changeButton.current?.focus();
+    wasEditing.current = isEditing;
+  }, [isEditing]);
   const save = useAction(async () => {
     await api.ai.voiceMemory.update(word.id, editing!);
     setEditing(null);
@@ -136,13 +158,14 @@ function WordRow({ word, onChanged }: { word: VoiceMemoryView; onChanged: () => 
   const remove = useAction(async () => {
     await api.ai.voiceMemory.remove(word.id);
     await onChanged();
+    onDeleted();
   });
 
   if (editing)
     return (
       <li className="py-3">
         <div className="grid gap-3 sm:grid-cols-3">
-          <TextField label="When I say" maxLength={200} value={editing.heard} onChange={(e) => setEditing({ ...editing, heard: e.target.value })} />
+          <TextField ref={firstField} label="When I say" maxLength={200} value={editing.heard} onChange={(e) => setEditing({ ...editing, heard: e.target.value })} />
           <TextField label="I mean" maxLength={300} value={editing.meant} onChange={(e) => setEditing({ ...editing, meant: e.target.value })} />
           <SelectField label="For" value={editing.field} onChange={(e) => setEditing({ ...editing, field: e.target.value as VoiceMemoryField })} options={fieldOptions} />
         </div>
@@ -167,7 +190,7 @@ function WordRow({ word, onChanged }: { word: VoiceMemoryView; onChanged: () => 
         </span>
       </span>
       <span className="flex gap-2">
-        <Button variant="secondary" aria-label={`Change “${word.heard}”`} onClick={() => setEditing({ heard: word.heard, meant: word.meant, field: word.field })}>
+        <Button ref={changeButton} data-word-change={word.id} variant="secondary" aria-label={`Change “${word.heard}”`} onClick={() => setEditing({ heard: word.heard, meant: word.meant, field: word.field })}>
           Change
         </Button>
         <Button variant="dangerOutline" aria-label={`Delete “${word.heard}”`} busy={remove.busy} onClick={() => void remove.run()}>

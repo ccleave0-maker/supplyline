@@ -4,9 +4,11 @@
 // shorthand, trade names, job and vendor names, and the corrections they make. Two ways in:
 //  - learned: after a voice fill, the order list (and any screen using the shared voice fill)
 //    remembers what voice put in each text field; when the person saves, the fields they changed
-//    are sent here (POST /ai/voice-memory/learn) as "heard → meant" pairs. Trivial edits (case,
-//    spaces, numbers only) are ignored, at most VOICE_MEMORY_PER_SAVE per save, and nothing when
-//    the person switched "Learn from my corrections" off.
+//    are sent here (POST /ai/voice-memory/learn) as "heard → meant" pairs. Only a fix of a
+//    mis-heard word is learned (isLearnableVoiceFix: close to what voice wrote; not a change of
+//    mind, a new size or another unit code), at most VOICE_MEMORY_PER_SAVE per save, and nothing
+//    when the person switched "Learn from my corrections" off. When what voice wrote was the
+//    meaning of a learned word and the person changed it, that learned word is dropped instead.
 //  - taught: "My voice words" (account area): "When I say … I mean …".
 // Used by voiceFill (the person's top words go in the prompt) and by server transcription (the
 // words they mean, job and vendor names bias the recognition), see ai.ts.
@@ -15,10 +17,7 @@
 // (admins don't see anyone else's list). Rows go with the user (FK cascade, and deleteOwnAccount)
 // and with the organization (deleteOrganizationCompletely finds them by organizationId).
 
-import {
-  isTrivialVoiceEdit,
-  normalizeHeard,
-} from '@supplyline/core/domain';
+import { isLearnableVoiceFix, isSizeOnlyEdit, isTrivialVoiceEdit, normalizeHeard } from '@supplyline/core/domain';
 import {
   VOICE_MEMORY_MAX,
   VOICE_MEMORY_PER_SAVE,
@@ -60,17 +59,22 @@ export async function setVoiceMemoryLearn(auth: AuthContext, learn: boolean): Pr
   return { learn };
 }
 
+/** A meaning as stored: one line, single spaces (it goes to the AI as data, see voiceFill). */
+const cleanMeant = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, 300);
+
 const isUniqueClash = (e: unknown) => (e as { code?: string } | null)?.code === 'P2002';
 
 /** "When I say … I mean …": a new word, or a new meaning for one they already have. */
 export async function teachVoiceWord(auth: AuthContext, raw: z.input<typeof voiceMemoryInput>): Promise<VoiceMemoryView> {
   const input = voiceMemoryInput.parse(raw);
   const heard = normalizeHeard(input.heard);
+  const meant = cleanMeant(input.meant);
   if (!heard) throw badRequest('Enter what you say.');
+  if (!meant) throw badRequest('Enter what you mean.');
   const row = await db.voiceMemory.upsert({
     where: { userId_heard_field: { userId: auth.userId, heard, field: input.field } },
-    create: { ...mine(auth), heard, meant: input.meant, field: input.field, source: 'taught' },
-    update: { meant: input.meant, lastUsedAt: new Date() },
+    create: { ...mine(auth), heard, meant, field: input.field, source: 'taught' },
+    update: { meant, lastUsedAt: new Date() },
   });
   await prune(auth);
   return view(row);
@@ -79,11 +83,13 @@ export async function teachVoiceWord(auth: AuthContext, raw: z.input<typeof voic
 export async function updateVoiceWord(auth: AuthContext, id: string, raw: z.input<typeof voiceMemoryInput>): Promise<VoiceMemoryView> {
   const input = voiceMemoryInput.parse(raw);
   const heard = normalizeHeard(input.heard);
+  const meant = cleanMeant(input.meant);
   if (!heard) throw badRequest('Enter what you say.');
+  if (!meant) throw badRequest('Enter what you mean.');
   const found = await db.voiceMemory.findFirst({ where: { id, ...mine(auth) }, select: { id: true } });
   if (!found) throw notFound('Word');
   try {
-    return view(await db.voiceMemory.update({ where: { id }, data: { heard, meant: input.meant, field: input.field } }));
+    return view(await db.voiceMemory.update({ where: { id }, data: { heard, meant, field: input.field } }));
   } catch (e) {
     if (isUniqueClash(e)) throw conflict('You already have that word. Change that one instead.');
     throw e;
@@ -102,24 +108,47 @@ export async function deleteAllVoiceWords(auth: AuthContext): Promise<{ deleted:
 }
 
 /**
- * Corrections after a voice fill. Trivial edits are skipped, at most VOICE_MEMORY_PER_SAVE pairs
- * are kept per call, and nothing at all when the person switched learning off.
+ * Corrections after a voice fill: what voice put in a field, and what the person saved instead.
+ *  - When what voice wrote is the meaning of a word it learned from an earlier fix, and the person
+ *    changed it (not just its size), that word was wrong: it is deleted, and nothing new is learned
+ *    from the pair (what voice wrote came from the memory, not from what was said). Words the
+ *    person added themselves stay; they can change them on My voice words.
+ *  - Otherwise only a fix of a mis-heard word is learned (isLearnableVoiceFix), at most
+ *    VOICE_MEMORY_PER_SAVE per call.
+ * Nothing at all when the person switched learning off.
  */
-export async function learnVoiceCorrections(auth: AuthContext, input: VoiceMemoryLearnInput): Promise<{ learned: number; off: boolean }> {
+export async function learnVoiceCorrections(auth: AuthContext, input: VoiceMemoryLearnInput): Promise<{ learned: number; forgotten: number; off: boolean }> {
   const user = await db.user.findUniqueOrThrow({ where: { id: auth.userId }, select: { voiceMemoryLearn: true } });
-  if (!user.voiceMemoryLearn) return { learned: 0, off: true };
+  if (!user.voiceMemoryLearn) return { learned: 0, forgotten: 0, off: true };
+  const changed = input.pairs
+    .map((p) => ({ heard: normalizeHeard(p.heard), meant: cleanMeant(p.meant), field: p.field }))
+    .filter((p) => !isTrivialVoiceEdit(p.heard, p.meant) && (p.field === 'uom' || !isSizeOnlyEdit(p.heard, p.meant)))
+    .slice(0, VOICE_MEMORY_PER_SAVE * 2);
+  // Words whose meaning voice used here and the person then changed (units are chosen per order: never).
+  const known = changed.some((p) => p.field !== 'uom')
+    ? await db.voiceMemory.findMany({ where: { ...mine(auth), field: { not: 'uom' } }, select: { id: true, meant: true, field: true, source: true } })
+    : [];
+  const rejected = new Set<string>();
+  const fromMemory = new Set<number>();
+  changed.forEach((p, i) => {
+    if (p.field === 'uom') return;
+    for (const w of known)
+      if ((w.field === p.field || w.field === 'any') && normalizeHeard(w.meant) === p.heard) {
+        fromMemory.add(i);
+        if (w.source === 'correction') rejected.add(w.id);
+      }
+  });
+  if (rejected.size) await db.voiceMemory.deleteMany({ where: { id: { in: [...rejected] }, ...mine(auth) } });
+
   const seen = new Set<string>();
   const pairs: { heard: string; meant: string; field: VoiceMemoryField }[] = [];
-  for (const p of input.pairs) {
-    if (pairs.length >= VOICE_MEMORY_PER_SAVE) break;
-    const heard = normalizeHeard(p.heard);
-    const meant = p.meant.trim().replace(/\s+/g, ' ').slice(0, 300);
-    if (isTrivialVoiceEdit(heard, meant)) continue;
-    const key = `${p.field}|${heard}`;
-    if (seen.has(key)) continue;
+  changed.forEach((p, i) => {
+    if (pairs.length >= VOICE_MEMORY_PER_SAVE || fromMemory.has(i) || !isLearnableVoiceFix(p.heard, p.meant, p.field)) return;
+    const key = `${p.field}|${p.heard}`;
+    if (seen.has(key)) return;
     seen.add(key);
-    pairs.push({ heard, meant, field: p.field });
-  }
+    pairs.push(p);
+  });
   const now = new Date();
   for (const p of pairs)
     await db.voiceMemory.upsert({
@@ -128,7 +157,7 @@ export async function learnVoiceCorrections(auth: AuthContext, input: VoiceMemor
       update: { meant: p.meant, uses: { increment: 1 }, lastUsedAt: now },
     });
   if (pairs.length) await prune(auth);
-  return { learned: pairs.length, off: false };
+  return { learned: pairs.length, forgotten: rejected.size, off: false };
 }
 
 /** Keeps each person's list to VOICE_MEMORY_MAX words: the least recently used go. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isTrivialVoiceEdit, normalizeHeard, tagVoiceRow, untagVoiceRows, VOICE_TAG, voiceCorrections } from './voice-memory';
+import { isLearnableVoiceFix, isSizeOnlyEdit, isTrivialVoiceEdit, normalizeHeard, tagVoiceChanges, tagVoiceRow, untagVoiceRows, VOICE_TAG, voiceCorrections } from './voice-memory';
 
 const FIELDS = { description: 'description', uom: 'uom' } as const;
 const row = (description: string, quantity = '', uom = '') => ({ description, quantity, uom, costCode: '', orderedByInitials: 'TT', requiredOnSite: '' });
@@ -46,5 +46,49 @@ describe('voice memory', () => {
     // Nothing voice filled: nothing to learn (and the row is returned as it was).
     const plain = row('Typed');
     expect(tagVoiceRow(plain, { quantity: 3 }, FIELDS)).toBe(plain);
+  });
+
+  it('learns a fix of a mis-heard word, never a change of mind, a new size or another unit', () => {
+    // Fixes: a different spelling, or the same words with more detail.
+    expect(isLearnableVoiceFix('25 mil bar', '25M rebar', 'description')).toBe(true);
+    expect(isLearnableVoiceFix('fridge job', 'Bridge job', 'description')).toBe(true);
+    expect(isLearnableVoiceFix('sono tube', 'Sonotube', 'description')).toBe(true);
+    expect(isLearnableVoiceFix('geotextile', 'Geotextile fabric', 'description')).toBe(true);
+    // A different item: the person changed their mind.
+    expect(isLearnableVoiceFix('tie wire', 'Rebar chairs', 'description')).toBe(false);
+    expect(isLearnableVoiceFix('15M rebar', 'Rebar chairs', 'description')).toBe(false);
+    // Only a size or a length changed.
+    expect(isSizeOnlyEdit('20M rebar', '15M rebar')).toBe(true);
+    expect(isLearnableVoiceFix('20M rebar', '15M rebar', 'description')).toBe(false);
+    expect(isLearnableVoiceFix('25M rebar', '20M rebar', 'description')).toBe(false);
+    expect(isLearnableVoiceFix('Form ply 3/4', 'Form ply 5/8', 'description')).toBe(false);
+    expect(isLearnableVoiceFix('Pipe, 6 m', 'Pipe, 12 m', 'description')).toBe(false);
+    expect(isLearnableVoiceFix('Culvert', 'Culvert 600 mm', 'description')).toBe(false);
+    // Units: one unit code for another is a choice for that order; a word that isn't a unit is a fix.
+    expect(isLearnableVoiceFix('M', 'ROLL', 'uom')).toBe(false);
+    expect(isLearnableVoiceFix('EA', 'BUNDLE', 'uom')).toBe(false);
+    expect(isLearnableVoiceFix('STICKS', 'EA', 'uom')).toBe(true);
+  });
+
+  it('never sends a unit swap or a size-only edit', () => {
+    const r = tagVoiceRow(row('Geotextile', '50', 'M'), { description: 'Geotextile', uom: 'M' }, FIELDS);
+    expect(voiceCorrections([{ ...r, uom: 'ROLL' }], FIELDS)).toEqual([]);
+    const bar = tagVoiceRow(row('25M rebar', '10', 'EA'), { description: '25M rebar', uom: 'EA' }, FIELDS);
+    expect(voiceCorrections([{ ...bar, description: '20M rebar' }], FIELDS)).toEqual([]);
+  });
+
+  it('marks only what voice changed: a value it repeated stays the person’s own', () => {
+    // The person typed this row; voice changed only the quantity and repeated the description and unit.
+    const typed = row('Form ply 3/4', '5', 'SHEET');
+    const after = { ...typed, description: 'Form ply 3/4', quantity: '10', uom: 'SHEET' };
+    const tagged = tagVoiceChanges(typed, after, FIELDS);
+    expect(VOICE_TAG in tagged).toBe(false);
+    expect(voiceCorrections([{ ...tagged, description: 'Form ply 5/8 sanded' }], FIELDS)).toEqual([]);
+    // A field voice did change is marked; marks the row already had are kept.
+    const once = tagVoiceChanges(row('', ''), row('Tie wire', '5', 'ROLL'), FIELDS);
+    const twice = tagVoiceChanges(once, { ...once, uom: 'BOX' }, FIELDS);
+    expect((twice as Record<string, unknown>)[VOICE_TAG]).toEqual({ description: 'Tie wire', uom: 'BOX' });
+    const echoed = tagVoiceChanges(once, { ...once }, FIELDS);
+    expect((echoed as Record<string, unknown>)[VOICE_TAG]).toEqual({ description: 'Tie wire', uom: 'ROLL' });
   });
 });

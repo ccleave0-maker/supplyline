@@ -349,7 +349,8 @@ const ORDER_JOB = '2401';
 function orderPointers(job: { id: string; name: string }): Partial<Record<CourseStepKey, { label: string; link: string }>> {
   return {
     placeOrder: { label: `a new list for ${job.name} (job ${ORDER_JOB})`, link: paths.orderNew(job.id) },
-    voiceOrder: { label: `a new list for ${job.name}: tap 🎤 Talk on it`, link: paths.orderNew(job.id) },
+    // The job's lists, not a new one: a draft from the step before can be used (no extra empty drafts).
+    voiceOrder: { label: `the order lists for ${job.name}: open a draft (or start one) and tap 🎤 Talk`, link: paths.orders(job.id) },
   };
 }
 

@@ -267,7 +267,7 @@ export function createApi(opts: ApiClientOptions) {
   const base = opts.baseUrl.replace(/\/$/, '');
   const v = `/api/${API_VERSION}`;
 
-  async function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
+  async function request<T>(method: string, path: string, body?: unknown, query?: Query, init?: { keepalive?: boolean }): Promise<T> {
     const headers: Record<string, string> = {
       'X-Client-App': opts.clientApp,
       'X-Client-Version': opts.clientVersion,
@@ -287,7 +287,7 @@ export function createApi(opts: ApiClientOptions) {
     const cacheKey = method === 'GET' && shouldCache(path) ? offlineKey(token, `${unit ?? ''}|${url}`) : null;
     let res: Response;
     try {
-      res = await fetch(`${base}${v}${url}`, { method, headers, body: payload });
+      res = await fetch(`${base}${v}${url}`, { method, headers, body: payload, ...(init?.keepalive ? { keepalive: true } : {}) });
     } catch {
       // No connection: open the copy saved the last time this was seen (read-only).
       const saved = cacheKey ? readOffline(cacheKey) : null;
@@ -585,8 +585,9 @@ export function createApi(opts: ApiClientOptions) {
         remove: (id: string) => del<{ ok: true }>(`/ai/voice-memory/${enc(id)}`),
         removeAll: () => del<{ deleted: number }>('/ai/voice-memory'),
         setLearn: (learn: boolean) => put<{ learn: boolean }>('/ai/voice-memory/settings', { learn }),
-        /** What the person corrected after a voice fill (sent when they save) */
-        learn: (pairs: VoiceMemoryPair[]) => post<{ learned: number; off: boolean }>('/ai/voice-memory/learn', { pairs }),
+        /** What the person corrected after a voice fill. `keepalive`: still sent while the page closes. */
+        learn: (pairs: VoiceMemoryPair[], opts: { keepalive?: boolean } = {}) =>
+          request<{ learned: number; forgotten: number; off: boolean }>('POST', '/ai/voice-memory/learn', { pairs }, undefined, { keepalive: opts.keepalive }),
       },
     },
     purchaseOrders: {

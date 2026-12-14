@@ -71,14 +71,14 @@ const STEPS: Omit<CourseStep, 'done' | 'sample' | 'lookOnly' | 'optional' | 'not
   {
     key: 'placeOrder',
     title: 'Place an order',
-    what: 'Make an order list for a job: tap + New order list, pick the job, type what it needs (description, quantity, unit, date needed), then tap Finalize / Submit.',
-    link: paths.orderNew(),
+    what: 'Order lists opens: tap + New order list and pick the job (or use “Try it on” below, which opens a new list for a sample job). Type what it needs (description, quantity, unit, date needed), then tap Finalize / Submit.',
+    link: paths.orders(),
   },
   {
     key: 'voiceOrder',
     title: 'Place an order by voice',
-    what: 'On an order list, tap 🎤 Talk and say the items, e.g. “ten lengths of 25M rebar, six metres, needed Friday”. Check what it filled in, fix anything it got wrong, then save or submit. Bowron learns from what you fix.',
-    link: paths.orderNew(),
+    what: 'Order lists opens: open a draft list (or tap + New order list), tap 🎤 Talk and say the items, e.g. “ten lengths of 25M rebar, six metres, needed Friday”. Check what it filled in, fix anything it got wrong, then save or submit. Bowron learns from what you fix.',
+    link: paths.orders(),
   },
   {
     key: 'loadBoard',
