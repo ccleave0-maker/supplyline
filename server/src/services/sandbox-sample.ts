@@ -44,6 +44,7 @@ import { runAsSampleData } from '../lib/quiet';
 import { audit } from '../lib/audit';
 import { renderVendorInvoicePdf } from '../pdf/vendor-invoice-pdf';
 import { saveBudget } from './accounting';
+import { markPmWeeklySent } from './report-builder';
 import { apAction, decide, editApInvoice, getApInvoice } from './ap';
 import { createBol, issueBol, receiveBol } from './bols';
 import { postLoad } from './board';
@@ -520,6 +521,8 @@ class SampleBuilder {
         { costCode: '01-500', amount: 5_000 },
       ],
     };
+    // Making the trial person a PM must not set off the Sunday "Weekly update" emails today.
+    await this.step('pmWeekly:quiet', async () => (await markPmWeeklySent(this.orgId), true));
     for (const [jobNumber, rows] of Object.entries(budgets)) {
       const site = this.j(jobNumber);
       await this.step(`pm:${jobNumber}`, async () => (await updateSite(a, site.id, { projectManagerId: this.userId, clientName: jobNumber === '2401' ? 'Fraser Valley Regional District' : 'Maple Heights Developments Ltd.' }), true));

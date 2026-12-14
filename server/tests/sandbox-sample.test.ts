@@ -19,6 +19,7 @@ import { issuePo } from '../src/services/purchasing';
 import { listRepository } from '../src/services/repository';
 import { createSandboxTrial, deleteOrganizationCompletely } from '../src/services/sandbox';
 import { pickUpAtVendor } from '../src/services/po-bol';
+import { runPmWeekly } from '../src/services/report-builder';
 import { failSampleDataAtStepForTests, fillSampleData, retryStuckSampleData, SAMPLE_MAX_ATTEMPTS, sampleDataOf, sampleDataRun, setSampleDataMode, trialAuth } from '../src/services/sandbox-sample';
 import { createReceipt, saveStockCheck, stockCheckQueue } from '../src/services/yard';
 import { uid } from './helpers';
@@ -267,6 +268,16 @@ describe('sample data in a new trial', () => {
     // Delivery reminders: loads already due are marked; ones planned for later aren't.
     expect(await db.bolStop.count({ where: { bol: { organizationId: t.orgId }, plannedDate: { lte: today }, reminderSentAt: null } })).toBe(0);
     expect(await db.bolStop.count({ where: { bol: { organizationId: t.orgId }, plannedDate: { gt: today }, reminderSentAt: null } })).toBeGreaterThan(0);
+  });
+
+  it('making the trial person a PM sends no "Weekly update" today, even on the update day', async () => {
+    // Make today the organization's update day, from midnight, so the timer would send now if it could.
+    const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(new Intl.DateTimeFormat('en-CA', { timeZone: env().SCHEDULE_TIMEZONE, weekday: 'short' }).format(new Date()));
+    const org = await db.organization.findUniqueOrThrow({ where: { id: t.orgId }, select: { settings: true } });
+    await db.organization.update({ where: { id: t.orgId }, data: { settings: { ...(org.settings as object), pmWeekly: { enabled: true, weekday, hour: 0 } } } });
+    await runPmWeekly();
+    expect(await db.emailOutbox.count({ where: { organizationId: t.orgId, relatedType: 'pm_weekly' } })).toBe(0);
+    await db.organization.update({ where: { id: t.orgId }, data: { settings: org.settings as object } });
   });
 
   it('a second run changes nothing', async () => {
