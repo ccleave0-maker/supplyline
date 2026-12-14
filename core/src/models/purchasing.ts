@@ -44,6 +44,8 @@ export const poInput = z
     companyId: idSchema,
     /** Empty is allowed only when the organization gives PO numbers when the PO is emailed (or for a held draft) */
     poNumber: z.string().trim().max(40),
+    /** New PO, job-style numbers: the user kept the suggested number, so the next free one is given when it's saved (the suggestion may have been used meanwhile) */
+    poNumberAuto: z.boolean().optional(),
     vendorName: z.string().trim().min(1, 'Enter the vendor').max(120),
     /** The vendor's contact (for the email address); links the vendor to the contact */
     vendorContactId: idSchema.nullable().optional(),
@@ -157,6 +159,8 @@ export interface PoDetail extends PoSummary {
   showPrices: boolean;
   /** The organization gives PO numbers only when the PO is emailed to the supplier */
   holdUntilEmailed: boolean;
+  /** The organization's PO number style (job-style numbers follow the PO's job) */
+  numberStyle: PoNumberStyle;
   /** Where the PO is emailed: the PO's supplier contact, else the vendor's contact */
   supplierEmail: string | null;
   /** An admin issued it (and gave it its number) without emailing the supplier */

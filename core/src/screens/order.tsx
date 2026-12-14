@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
 import { formatCad, formatQty } from '../domain/inventory';
-import { displayPoNumber, formatLineNo } from '../domain/numbering';
+import { displayPoNumber, formatLineNo, poFileName, poRef } from '../domain/numbering';
 import { checkDraftRows } from '../domain/order-validation';
 import { canCancelLine, LINE_STATUS_LABELS, ORDER_STATUS_LABELS, type LineStatus } from '../domain/status';
 import { emptyDraftRow, isBlankRow, type DraftRow, type OrderDetail, type OrderEmailStatus, type OrderLineView, type RowErrors } from '../models';
@@ -547,8 +547,8 @@ function PoRefs({ line }: { line: { poNumbers: string[]; poLinks: { id: string; 
           <button
             type="button"
             className="text-xs text-muted underline"
-            aria-label={`Download PO ${p.poNumber}`}
-            onClick={async () => platform.files.saveFile(`PO-${p.poNumber}.pdf`, await api.purchaseOrders.pdf(p.id))}
+            aria-label={`Download ${poRef(p.poNumber)}`}
+            onClick={async () => platform.files.saveFile(poFileName(p.poNumber), await api.purchaseOrders.pdf(p.id))}
           >
             PDF
           </button>

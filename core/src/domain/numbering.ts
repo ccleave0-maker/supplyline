@@ -41,9 +41,10 @@ export const counterKeys = {
 
 /**
  * A PO that is waiting for its number (the organization gives numbers only when the PO is
- * emailed to the supplier) carries an internal placeholder starting with this. It is never shown.
+ * emailed to the supplier) carries an internal placeholder starting with this. It is never shown,
+ * and can't be typed as a PO number, so a real number (even one like "DRAFT-2") is never mistaken for it.
  */
-export const HELD_PO_PREFIX = 'DRAFT-';
+export const HELD_PO_PREFIX = '~HELD~';
 export const HELD_PO_LABEL = 'No number yet — given when emailed to the supplier';
 
 export function isHeldPoNumber(poNumber: string | null | undefined): boolean {
@@ -60,6 +61,16 @@ export function poRef(poNumber: string): string {
   return isHeldPoNumber(poNumber) ? `PO (${HELD_PO_LABEL.charAt(0).toLowerCase()}${HELD_PO_LABEL.slice(1)})` : `PO ${poNumber}`;
 }
 
+/** The PO number as printed on its PDFs (and their titles / file names): "DRAFT" while it waits for its number. */
+export function printedPoNumber(poNumber: string): string {
+  return isHeldPoNumber(poNumber) ? 'DRAFT' : poNumber;
+}
+
+/** The PDF file name for a PO or its packing list ("PO-26-BC265-PO0123.pdf", "Packing-list-DRAFT.pdf"). */
+export function poFileName(poNumber: string, packing = false): string {
+  return `${packing ? 'Packing-list' : 'PO'}-${printedPoNumber(poNumber).replace(/[^\w-]+/g, '-')}.pdf`;
+}
+
 /** Equipment POs have no job number; they use this in front of the shared count. */
 export const EQUIPMENT_PO_JOB = 'EQ';
 
@@ -73,4 +84,13 @@ export function formatJobPoNumber(jobNumber: string | null | undefined, count: n
 export function jobPoCount(poNumber: string): number | null {
   const m = /-PO(\d{1,9})$/i.exec(poNumber.trim());
   return m ? Number(m[1]) : null;
+}
+
+/**
+ * The same job-style PO with another job in front, keeping its shared count
+ * ("26-BC265-PO0123" moved to job 30-XY100 → "30-XY100-PO0123"). Null when it isn't a job-style number.
+ */
+export function withJobNumber(poNumber: string, jobNumber: string | null | undefined): string | null {
+  const count = jobPoCount(poNumber);
+  return count == null ? null : formatJobPoNumber(jobNumber, count);
 }

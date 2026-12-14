@@ -15,7 +15,7 @@ import { can } from '@supplyline/core/permissions';
 import type { Prisma } from '../generated/prisma/client';
 import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
-import { currentCounter, nextCounter, raiseCounter } from '../lib/counters';
+import { currentCounter, lockCounter, nextCounter, raiseCounter } from '../lib/counters';
 import { db, type Db, type Tx } from '../lib/db';
 import { badRequest, conflict, forbidden } from '../lib/errors';
 import { orgSettings } from './access-admin';
@@ -143,21 +143,29 @@ async function recordPoNumber(tx: Tx, ctx: PoNumberContext, s: PoNumbering, poNu
 /** An internal, never-shown number for a PO still waiting for its real one. */
 export const heldPoNumber = () => `${HELD_PO_PREFIX}${randomBytes(5).toString('hex').toUpperCase()}`;
 
+/** A problem with the PO number, shown on the PO # field. */
+export const poNumberFieldError = (msg: string) => badRequest(msg, { fields: { poNumber: msg } });
+
 /**
  * The number a PO is saved with — every place that creates or renumbers a PO goes through here.
  *  - Numbers held until emailed: a new PO gets a placeholder; a held PO keeps its placeholder.
+ *  - Job-style numbers where the user kept the suggestion (`auto`): the next free number is taken
+ *    now, so two people offered the same suggestion each get their own count.
  *  - Otherwise the typed number is checked (not empty, not reserved, not already used in the
  *    company, and in JOB style its count not used anywhere in the organization) and counted.
+ * The counter row is locked before anything is checked, so every save that gives out a number
+ * (typed, suggested or taken at issue) queues on it and two POs can never get the same count.
  */
-export async function poNumberForSave(tx: Tx, ctx: PoNumberContext, typed: string, current?: { id: string; poNumber: string }): Promise<string> {
+export async function poNumberForSave(tx: Tx, ctx: PoNumberContext, typed: string, current?: { id: string; poNumber: string }, opts: { auto?: boolean } = {}): Promise<string> {
   const s = await orgPoNumbering(ctx.organizationId);
   const wanted = typed.trim();
   if (current && isHeldPoNumber(current.poNumber) && (s.holdUntilEmailed || !wanted)) return current.poNumber;
   if (!current && s.holdUntilEmailed) return heldPoNumber();
   if (current && wanted.toLowerCase() === current.poNumber.toLowerCase()) return current.poNumber;
-  const field = (msg: string) => badRequest(msg, { fields: { poNumber: msg } });
-  if (!wanted) throw field('Enter the PO number');
-  if (isHeldPoNumber(wanted)) throw field(`PO numbers can’t start with ${HELD_PO_PREFIX} — that’s kept for POs still waiting for their number.`);
+  if (!current && opts.auto && s.style === 'JOB') return takeNextPoNumber(tx, ctx);
+  if (!wanted) throw poNumberFieldError('Enter the PO number');
+  if (isHeldPoNumber(wanted)) throw poNumberFieldError(`PO numbers can’t start with ${HELD_PO_PREFIX} — that’s kept for POs still waiting for their number.`);
+  await lockCounter(tx, counterKey(ctx, s));
   if (await numberTaken(tx, ctx.companyId, wanted, current?.id)) throw conflict(`PO ${wanted} already exists. Use the next number or open that PO.`);
   const count = s.style === 'JOB' ? jobPoCount(wanted) : null;
   if (count != null && (await countUsed(tx, ctx.organizationId, count, current?.id)))

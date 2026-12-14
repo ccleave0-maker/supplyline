@@ -24,3 +24,16 @@ export async function raiseCounter(tx: Tx | Db, key: string, value: number): Pro
   await tx.$executeRaw`INSERT INTO "Counter" ("key", "value") VALUES (${key}, ${value})
     ON CONFLICT ("key") DO UPDATE SET "value" = GREATEST("Counter"."value", ${value})`;
 }
+
+/**
+ * Locks a sequence's row until the transaction ends (making it at 0 if it's new) and returns its
+ * value. Everyone who checks-then-uses numbers from this sequence queues here first, so two saves
+ * can't both see a number as free.
+ */
+export async function lockCounter(tx: Tx, key: string): Promise<number> {
+  const rows = await tx.$queryRaw<{ value: number }[]>`
+    INSERT INTO "Counter" ("key", "value") VALUES (${key}, 0)
+    ON CONFLICT ("key") DO UPDATE SET "value" = "Counter"."value"
+    RETURNING "value"`;
+  return rows[0]!.value;
+}

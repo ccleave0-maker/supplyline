@@ -20,8 +20,8 @@ import { badRequest, conflict, notFound } from '../lib/errors';
 import { publish } from '../lib/events';
 import { assertCompanyAccessible, assertSiteVisible, siteWhereFor, yardsFor } from './access';
 import { lineFacts, lineFactsInclude, recomputeLines } from './line-status';
-import { orgPoNumbering, poNumberForSave } from './po-numbers';
-import { issueFromBuying, poNumberContext, purchasingOf } from './purchasing';
+import { orgPoNumbering, poNumberFieldError, poNumberForSave } from './po-numbers';
+import { issueFromBuying, poNumberContext, purchasingOf, requireSupplierEmail } from './purchasing';
 import { moveToTrash } from './trash';
 
 const n = (d: { toString(): string } | null | undefined) => (d == null ? 0 : Number(d));
@@ -234,10 +234,8 @@ export async function assignPo(auth: AuthContext, orderId: string, input: Assign
     if (!po) {
       if (hold) {
         // Numbers are given when the PO is emailed to the supplier, so a new PO needs the supplier's email.
-        const field = (msg: string) => badRequest(msg, { fields: { poNumber: msg } });
-        if (typed) throw field(`There’s no PO ${typed}. PO numbers are given when a PO is emailed to the supplier — leave PO # empty to start a new PO.`);
-        const contact = vendor.contactId ? await tx.contact.findUnique({ where: { id: vendor.contactId }, select: { email: true } }) : null;
-        if (!contact?.email) throw badRequest(`Enter the supplier’s email address first: PO numbers are given when the PO is emailed to the supplier. Link ${vendor.name} to a vendor contact with an email (Contacts, or pick it on a PO), then buy again.`);
+        if (typed) throw poNumberFieldError(`There’s no PO ${typed}. PO numbers are given when a PO is emailed to the supplier — leave PO # empty to start a new PO.`);
+        await requireSupplierEmail({ vendor: { name: vendor.name, contactId: vendor.contactId } }, tx);
       }
       const ctx = await poNumberContext(tx, { organizationId: auth.orgId, companyId: o.companyId, companySettings: company.settings, siteId: o.siteId });
       po = await tx.purchaseOrder.create({

@@ -4,8 +4,8 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { formatCad, formatQty, parseQty } from '../domain/inventory';
-import { displayPoNumber, HELD_PO_LABEL, poRef } from '../domain/numbering';
-import { LOAD_PRIORITIES, PO_SHIPPING_LABELS, PO_STATUS_LABELS, type PoDefaults, type PoDetail, type PoInput, type PoNumberSuggestion, type PoStatus, type PoSummary } from '../models';
+import { displayPoNumber, HELD_PO_LABEL, poFileName, poRef, printedPoNumber, withJobNumber } from '../domain/numbering';
+import { LOAD_PRIORITIES, PO_SHIPPING_LABELS, PO_STATUS_LABELS, type PoDefaults, type PoDetail, type PoInput, type PoNumberStyle, type PoNumberSuggestion, type PoStatus, type PoSummary } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
 import { Badge, Button, ButtonLink, Card, Checkbox, EmailLink, EmptyState, ErrorBanner, Notice, PageHeader, PageLoading, PhoneLink, SelectField, TextArea, TextField, cx } from '../ui/components';
@@ -214,6 +214,8 @@ export function PurchaseOrderEditScreen() {
   const [loadedHeld, setLoadedHeld] = useState(false);
   const [holdMode, setHoldMode] = useState(false);
   const [loadedTarget, setLoadedTarget] = useState<string | null>(null);
+  const [loadedNumber, setLoadedNumber] = useState('');
+  const [numberStyle, setNumberStyle] = useState<PoNumberStyle>('PREFIX');
   const held = id ? loadedHeld && holdMode : !!suggestion?.held;
   // Learned defaults: the carrier this vendor usually ships with, the yard you usually use, items ordered before.
   const [typing, setTyping] = useState('');
@@ -233,21 +235,16 @@ export function PurchaseOrderEditScreen() {
   const settings = useAsync(() => (companyId ? api.purchasing.get(companyId) : Promise.resolve(null)), [api, companyId]);
   const openLines = useAsync(() => (siteId && target === 'JOB' ? api.siteInventory(siteId) : Promise.resolve([])), [api, siteId, target]);
 
-  // Suggest the next number (again when the job / unit changes, unless you typed your own), and the company's "email the vendor" default.
+  // Editing a job-style PO and moving it to another job / unit: the job part follows, its count stays.
+  // Other styles (and committed POs, or ones still waiting for their number) keep their number.
   const targetKey = target === 'JOB' ? `J:${siteId}` : `E:${equipmentId}`;
+  const newJobNumber = target === 'JOB' ? jobs.data?.find((j) => j.id === siteId)?.jobNumber : null;
   useEffect(() => {
-    if (!companyId || numberTyped || committed) return;
-    // Editing: only when the job / unit changed from what the PO had (and it has a number, not one held until emailing).
-    if (id && (loadedTarget === null || loadedTarget === targetKey || loadedHeld)) return;
-    api.purchaseOrders
-      .nextNumber(companyId, target === 'JOB' ? { siteId: siteId || null } : { equipmentId: equipmentId || null })
-      .then((r) => {
-        setSuggestion(r);
-        if (!r.held) setPoNumber(r.poNumber);
-      })
-      .catch(() => undefined);
+    if (!id || numberStyle !== 'JOB' || numberTyped || committed || loadedHeld || loadedTarget === null) return;
+    if (targetKey === loadedTarget) setPoNumber(loadedNumber);
+    else if (newJobNumber !== undefined) setPoNumber(withJobNumber(loadedNumber, newJobNumber) ?? loadedNumber);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, companyId, id, targetKey, loadedTarget]);
+  }, [id, targetKey, newJobNumber, loadedTarget]);
   useEffect(() => {
     if (!id && settings.data) setEmailVendor(settings.data.emailVendorDefault);
   }, [id, settings.data]);
@@ -287,6 +284,8 @@ export function PurchaseOrderEditScreen() {
         setLoadedHeld(po.numberHeld);
         setHoldMode(po.holdUntilEmailed);
         setLoadedTarget(po.siteId ? `J:${po.siteId}` : `E:${po.equipmentId ?? ''}`);
+        setLoadedNumber(po.numberHeld ? '' : po.poNumber);
+        setNumberStyle(po.numberStyle);
         setVendorName(po.vendor.name);
         setVendorContactId(po.vendor.contactId ?? '');
         setOrderedDate(po.orderedDate ?? '');
@@ -316,6 +315,8 @@ export function PurchaseOrderEditScreen() {
   const buildInput = (): PoInput => ({
     companyId,
     poNumber: held ? '' : poNumber.trim(),
+    // Kept the job-style suggestion: the next free count is given when it's saved.
+    poNumberAuto: !id && !held && !numberTyped && suggestion?.style === 'JOB' && !!suggestion.poNumber && poNumber.trim() === suggestion.poNumber,
     vendorName: vendorName.trim(),
     vendorContactId: vendorContactId || null,
     siteId: target === 'JOB' ? siteId || null : null,
@@ -353,9 +354,32 @@ export function PurchaseOrderEditScreen() {
     }
     if (!id && suggested?.shipViaId && vendorName.trim()) feedback({ kind: 'PO_SHIP_VIA', contextKey: vendorName.trim().toLowerCase(), value: suggested.shipViaId, accepted: shipViaId === suggested.shipViaId, companyId });
     if (!id && suggested?.deliverToYardId) feedback({ kind: 'PO_YARD', contextKey: me.user.id, value: suggested.deliverToYardId, accepted: yardId === suggested.deliverToYardId, companyId });
-    if (issue) po = await api.purchaseOrders.issue(po.id, held || holdMode || emailVendor);
+    if (issue) po = await api.purchaseOrders.issue(po.id, held || emailVendor);
     router.replace(paths.po(po.id));
   });
+
+  // New PO: suggest the next number (again when the company or job / unit changes, and after a
+  // failed save, since someone may have used it meanwhile). Only a job / unit of the chosen company
+  // is sent; what you typed yourself is never replaced.
+  const siteOk = target === 'JOB' && !!siteId && !!jobs.data?.some((j) => j.id === siteId);
+  const unitOk = target === 'EQUIPMENT' && !!equipmentId && !!units.data?.some((u) => u.id === equipmentId);
+  const suggestFor = siteOk ? `J:${siteId}` : unitOk ? `E:${equipmentId}` : '';
+  useEffect(() => {
+    if (id || !companyId) return;
+    let live = true;
+    api.purchaseOrders
+      .nextNumber(companyId, siteOk ? { siteId } : unitOk ? { equipmentId } : {})
+      .then((r) => {
+        if (!live) return;
+        setSuggestion(r);
+        if (!r.held && !numberTyped) setPoNumber(r.poNumber);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, companyId, id, suggestFor, save.error]);
 
   // Read a quote (PDF / photo / handwritten / tender form) into lines: quantity, unit, description + part # only.
   const platform = usePlatform();
@@ -466,18 +490,39 @@ export function PurchaseOrderEditScreen() {
           {held ? (
             <TextField label="PO #" readOnly value={HELD_PO_LABEL} hint="The next number is given when the PO is committed and emailed to the supplier." />
           ) : (
-            <TextField
-              label="PO #"
-              required={!loadedHeld}
-              value={poNumber}
-              onChange={(e) => {
-                setPoNumber(e.target.value);
-                setNumberTyped(true);
-              }}
-              placeholder={loadedHeld ? 'Next number when committed' : undefined}
-              hint={suggestion?.note ?? (loadedHeld ? 'Leave empty and it gets the next number when it’s committed.' : 'Suggested next number — type over it if you need to.')}
-              error={err('poNumber')}
-            />
+            <div>
+              <TextField
+                label="PO #"
+                required={!loadedHeld}
+                value={poNumber}
+                onChange={(e) => {
+                  setPoNumber(e.target.value);
+                  setNumberTyped(true);
+                }}
+                placeholder={loadedHeld ? 'Next number when committed' : undefined}
+                hint={
+                  suggestion?.note ??
+                  (loadedHeld
+                    ? 'Leave empty and it gets the next number when it’s committed.'
+                    : !id && suggestion?.style === 'JOB'
+                      ? 'Suggested next number — if another PO takes it first, this one gets the next count. Type over it if you need to.'
+                      : 'Suggested next number — type over it if you need to.')
+                }
+                error={err('poNumber')}
+              />
+              {!id && suggestion?.poNumber && poNumber.trim() !== suggestion.poNumber && (
+                <button
+                  type="button"
+                  className="min-h-10 text-sm font-semibold text-brand-ink underline"
+                  onClick={() => {
+                    setPoNumber(suggestion.poNumber);
+                    setNumberTyped(false);
+                  }}
+                >
+                  Use the next number: {suggestion.poNumber}
+                </button>
+              )}
+            </div>
           )}
           <div>
             <TextField label="Vendor" required list="po-vendors" value={vendorName} onChange={(e) => setVendorName(e.target.value)} error={err('vendorName')} />
@@ -692,7 +737,7 @@ export function PurchaseOrderEditScreen() {
       <Card>
         <TextArea label="Notes on the PO (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} />
         <div className="mt-2">
-          {held || holdMode ? (
+          {held ? (
             <>
               <p className="text-sm text-muted">Committing gives the PO its number and emails it to the supplier straight away — the supplier’s email address is needed.</p>
               {!committed && !supplierEmail && <Notice>No supplier email yet: pick a vendor contact (or an “Ordered with” contact) that has an email address before committing.</Notice>}
@@ -749,7 +794,9 @@ export function PurchaseOrderScreen() {
   if (po.error) return <ErrorBanner error={po.error} onRetry={po.reload} />;
   const p = po.data;
   if (!p) return <PageLoading />;
-  const file = (packing: boolean) => `${packing ? 'Packing-list' : 'PO'}-${(p.numberHeld ? 'DRAFT' : p.poNumber).replace(/[^\w-]+/g, '-')}.pdf`;
+  const file = (packing: boolean) => poFileName(p.poNumber, packing);
+  // Numbers held until emailed and this PO is still waiting for its number: committing (or approving) emails it.
+  const byEmail = p.holdUntilEmailed && p.numberHeld;
   const lineCols = [
     { key: 'n', label: '#', width: 0.4 },
     { key: 'ref', label: 'Ref', width: 1.4 },
@@ -814,7 +861,7 @@ export function PurchaseOrderScreen() {
             {p.totals && `${formatCad(p.totals.subtotal)} before tax`}
             {p.approval.limit != null && ` — over the ${formatCad(p.approval.limit)} limit.`}
           </p>
-          {p.holdUntilEmailed && <p className="mb-2 text-sm text-muted">Approving gives the PO its number and emails it to the supplier{p.supplierEmail ? ` (${p.supplierEmail})` : ' — add the supplier’s email address first'}.</p>}
+          {byEmail && <p className="mb-2 text-sm text-muted">Approving gives the PO its number and emails it to the supplier{p.supplierEmail ? ` (${p.supplierEmail})` : ' — add the supplier’s email address first'}.</p>}
           <TextField label="Note (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
           <div className="mt-2 flex gap-2">
             <Button busy={act.busy} onClick={() => void act.run(() => api.purchaseOrders.decide(p.id, { approve: true, note: note || null }))}>
@@ -828,8 +875,8 @@ export function PurchaseOrderScreen() {
       )}
 
       <div className="flex flex-wrap gap-2">
-        {p.showPrices && <PdfButtons title={p.numberHeld ? 'PO (draft)' : `PO ${p.poNumber}`} fileName={file(false)} load={() => api.purchaseOrders.pdf(p.id)} label="PO PDF" />}
-        <PdfButtons title={p.numberHeld ? 'Packing list (draft)' : `Packing list ${p.poNumber}`} fileName={file(true)} load={() => api.purchaseOrders.pdf(p.id, true)} label="Packing list" />
+        {p.showPrices && <PdfButtons title={`PO ${printedPoNumber(p.poNumber)}`} fileName={file(false)} load={() => api.purchaseOrders.pdf(p.id)} label="PO PDF" />}
+        <PdfButtons title={`Packing list ${printedPoNumber(p.poNumber)}`} fileName={file(true)} load={() => api.purchaseOrders.pdf(p.id, true)} label="Packing list" />
         {p.can.edit && (
           <ButtonLink href={paths.poEdit(p.id)} variant="secondary">
             Edit
@@ -887,7 +934,7 @@ export function PurchaseOrderScreen() {
 
       {p.can.issue && (
         <Card title="Ready to commit?">
-          {p.holdUntilEmailed ? (
+          {byEmail ? (
             p.supplierEmail ? (
               <p className="text-ink">Committing gives the PO its number and emails it to the supplier ({p.supplierEmail}) straight away.</p>
             ) : (
@@ -905,8 +952,8 @@ export function PurchaseOrderScreen() {
           ) : (
             <Checkbox label="Email the PO to the vendor" checked={emailVendor ?? p.emailVendor} onChange={setEmailVendor} />
           )}
-          <Button className="mt-2" busy={act.busy} disabled={p.holdUntilEmailed && !p.supplierEmail} onClick={() => void act.run(() => api.purchaseOrders.issue(p.id, p.holdUntilEmailed || (emailVendor ?? p.emailVendor)))}>
-            {p.approval.required ? 'Send for approval' : p.holdUntilEmailed ? 'Commit and email PO' : 'Commit PO'}
+          <Button className="mt-2" busy={act.busy} disabled={byEmail && !p.supplierEmail} onClick={() => void act.run(() => api.purchaseOrders.issue(p.id, byEmail || (emailVendor ?? p.emailVendor)))}>
+            {p.approval.required ? 'Send for approval' : byEmail ? 'Commit and email PO' : 'Commit PO'}
           </Button>
           <p className="mt-2 text-sm text-muted">Committing emails the priced PO to the job’s PM and the packing list to the yard, and turns on the ETA chase-up. Pending POs stay quiet.</p>
         </Card>

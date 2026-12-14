@@ -107,7 +107,7 @@ describe('PO numbers held until the PO is emailed to the supplier', () => {
 
     const draft = await createPo(s.buyerA, s.input({ poNumber: 'TYPED-1' }));
     expect(draft.numberHeld).toBe(true);
-    expect(draft.poNumber).toMatch(/^DRAFT-/);
+    expect(draft.poNumber).toMatch(/^~HELD~/);
     expect((await getPoPdf(s.buyerA, draft.id, false)).fileName).toBe('PO-DRAFT.pdf');
     // Editing keeps it waiting for its number.
     expect((await updatePo(s.buyerA, draft.id, s.input({ poNumber: '2249-PO0999', notes: 'Edited' }))).numberHeld).toBe(true);
@@ -144,7 +144,7 @@ describe('PO numbers held until the PO is emailed to the supplier', () => {
     let po = await issuePo(s.buyerA, draft.id);
     expect([po.status, po.numberHeld]).toEqual(['PENDING_APPROVAL', true]);
     const note = await db.notification.findFirstOrThrow({ where: { userId: s.pmUser.id, type: 'po_approval' } });
-    expect(note.title).not.toMatch(/DRAFT-/);
+    expect(note.title).not.toMatch(/~HELD~/);
     po = await decideApproval(s.pm, po.id, { approve: true });
     expect([po.status, po.poNumber]).toEqual(['ISSUED', '2249-PO0042']);
     expect((await db.emailOutbox.findFirstOrThrow({ where: { relatedId: po.id, templateKey: 'PO_TO_VENDOR' } })).status).toBe('SENT');
@@ -186,5 +186,80 @@ describe('PO numbers held until the PO is emailed to the supplier', () => {
     expect([log.userId, log.after]).toEqual([s.admin.userId, { reason: 'Phoned the order in to the counter' }]);
     const row = await db.purchaseOrder.findUniqueOrThrow({ where: { id: po.id } });
     expect([row.numberBypassReason, row.numberBypassedById, !!row.numberBypassedAt]).toEqual(['Phoned the order in to the counter', s.admin.userId, true]);
+  });
+});
+
+describe('PO numbers: review fixes', () => {
+  it('two saves offered the same count at the same moment never both get it', async () => {
+    const s = await setup();
+    await savePoNumbering(s.admin, { style: 'JOB', nextCount: 124, holdUntilEmailed: false });
+    // Both buyers are offered count 0124, on jobs of different companies, and type it in.
+    const a = await suggestPoNumber(s.buyerA, s.a.id, { siteId: s.jobA.id });
+    const b = await suggestPoNumber(s.buyerB, s.b.id, { siteId: s.jobB.id });
+    expect([a.poNumber, b.poNumber]).toEqual(['2249-PO0124', '26-BC249-PO0124']);
+    const typed = await Promise.allSettled([
+      createPo(s.buyerA, s.input({ poNumber: a.poNumber })),
+      createPo(s.buyerB, s.input({ companyId: s.b.id, siteId: s.jobB.id, deliverToYardId: null, poNumber: b.poNumber })),
+    ]);
+    expect(typed.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect((typed.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason.message).toMatch(/already used/);
+
+    // Kept the suggestion (auto): each gets its own count, given at save time.
+    const next = await suggestPoNumber(s.buyerA, s.a.id, { siteId: s.jobA.id });
+    const kept = await Promise.all([
+      createPo(s.buyerA, s.input({ poNumber: next.poNumber, poNumberAuto: true })),
+      createPo(s.buyerB, s.input({ companyId: s.b.id, siteId: s.jobB.id, deliverToYardId: null, poNumber: next.poNumber, poNumberAuto: true })),
+      createPo(s.buyerA, s.input({ poNumber: next.poNumber, poNumberAuto: true })),
+    ]);
+    const counts = kept.map((p) => Number(p.poNumber.slice(-4))).sort();
+    expect(counts).toEqual([125, 126, 127]);
+    expect(kept.find((p) => p.companyId === s.b.id)!.poNumber).toMatch(/^26-BC249-PO012[5-7]$/);
+
+    // Prefix style ignores "auto": the number typed (or kept) is saved as it always was.
+    await savePoNumbering(s.admin, { style: 'PREFIX', nextCount: 200, holdUntilEmailed: false });
+    expect((await createPo(s.buyerA, s.input({ poNumber: 'AAA-5009', poNumberAuto: true }))).poNumber).toBe('AAA-5009');
+  });
+
+  it('a real number that happens to start with "Draft-" is never treated as waiting for its number', async () => {
+    const s = await setup();
+    const po = await createPo(s.buyerA, s.input({ poNumber: 'Draft-2' }));
+    expect([po.poNumber, po.numberHeld]).toEqual(['Draft-2', false]);
+    expect((await getPoPdf(s.buyerA, po.id, false)).fileName).toBe('PO-Draft-2.pdf');
+    expect((await issuePo(s.buyerA, po.id)).poNumber).toBe('Draft-2');
+    // The internal placeholder can't be typed.
+    await expect(createPo(s.buyerA, s.input({ poNumber: '~HELD~ABC' }))).rejects.toThrow(/can’t start with/);
+  });
+
+  it('turning hold on leaves POs that already have a number alone', async () => {
+    const s = await setup({ approvalLimit: 100 });
+    const plain = await createPo(s.buyerA, s.input({ vendorName: 'Nobody Supply', vendorContactId: null, poNumber: 'AAA-5005', emailVendor: false, lines: [{ description: 'Bolts', qty: 1, uom: 'EA', unitCost: 10 }] }));
+    const big = await createPo(s.buyerA, s.input({ vendorName: 'Nobody Supply', vendorContactId: null, poNumber: 'AAA-5006', emailVendor: false }));
+    expect((await issuePo(s.buyerA, big.id)).status).toBe('PENDING_APPROVAL');
+    await savePoNumbering(s.admin, { style: 'PREFIX', nextCount: 1, holdUntilEmailed: true });
+    // Nothing to bypass on a PO that already has its number.
+    expect((await getPo(s.admin, big.id)).can.issueWithoutEmail).toBe(false);
+    expect(await status(issuePoWithoutEmail(s.admin, big.id, 'Phoned the order in'))).toBe(409);
+    // No supplier email needed, and the "don't email the vendor" choice is kept.
+    const issued = await issuePo(s.buyerA, plain.id);
+    expect([issued.status, issued.poNumber, issued.emailVendor]).toEqual(['ISSUED', 'AAA-5005', false]);
+    const approved = await decideApproval(s.pm, big.id, { approve: true });
+    expect([approved.status, approved.poNumber, approved.emailVendor]).toEqual(['ISSUED', 'AAA-5006', false]);
+    expect(await db.emailOutbox.count({ where: { relatedId: { in: [plain.id, big.id] }, templateKey: 'PO_TO_VENDOR' } })).toBe(0);
+    // New POs wait for their number as usual.
+    const waiting = await createPo(s.buyerA, s.input({ poNumber: '' }));
+    expect(waiting.numberHeld).toBe(true);
+    expect((await getPo(s.admin, waiting.id)).can.issueWithoutEmail).toBe(true);
+  });
+
+  it('issuing without emailing is all or nothing: a PO already issued keeps its email choice and gets no bypass record', async () => {
+    const s = await setup();
+    await savePoNumbering(s.admin, { style: 'JOB', nextCount: 60, holdUntilEmailed: true });
+    const draft = await createPo(s.buyerA, s.input());
+    const issued = await issuePo(s.buyerA, draft.id);
+    expect([issued.poNumber, issued.emailVendor]).toEqual(['2249-PO0060', true]);
+    expect(await status(issuePoWithoutEmail(s.admin, draft.id, 'Phoned the order in'))).toBe(409);
+    const row = await db.purchaseOrder.findUniqueOrThrow({ where: { id: draft.id } });
+    expect([row.emailVendor, row.numberBypassReason]).toEqual([true, null]);
+    expect(await db.auditLog.count({ where: { entityId: draft.id, action: 'po.number_without_email' } })).toBe(0);
   });
 });

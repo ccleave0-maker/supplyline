@@ -26,7 +26,7 @@ import {
   type NicknameInput,
   type NicknameView,
 } from "@supplyline/core/models";
-import { poRef } from "@supplyline/core/domain";
+import { displayPoNumber, poRef } from "@supplyline/core/domain";
 import type { Prisma } from "../generated/prisma/client";
 import { audit } from "../lib/audit";
 import { isAdmin, requirePermission, type AuthContext } from "../lib/auth";
@@ -374,7 +374,7 @@ async function runLookup(auth: AuthContext, l: Lookup): Promise<unknown> {
         .slice(0, 40)
         .map((p) => ({
           id: p.id,
-          po: p.poNumber,
+          po: displayPoNumber(p.poNumber),
           vendor: p.vendorName,
           for: p.target,
           status: p.status,
@@ -564,6 +564,8 @@ async function doAction(
     const po = await createPo(auth, {
       companyId,
       poNumber,
+      // Job-style numbers: the next free count is taken when it's saved.
+      poNumberAuto: true,
       vendorName: p.vendorName,
       siteId: p.siteId ?? null,
       equipmentId: p.siteId ? null : (p.equipmentId ?? null),
@@ -593,7 +595,10 @@ async function doAction(
       emailVendor: p.emailVendor ?? undefined,
     });
     return {
-      message: `PO ${po.poNumber} is issued${p.emailVendor || po.holdUntilEmailed ? " and emailed to the vendor" : ""}.`,
+      message:
+        po.status === "PENDING_APPROVAL"
+          ? `${poRef(po.poNumber)} is waiting for approval${po.numberHeld ? " — it gets its number and is emailed to the vendor once it’s approved" : ""}.`
+          : `${poRef(po.poNumber)} is issued${po.emailVendor ? " and emailed to the vendor" : ""}.`,
       href: `/purchase-orders/view/?id=${encodeURIComponent(po.id)}`,
     };
   }

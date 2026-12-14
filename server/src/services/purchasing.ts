@@ -4,7 +4,7 @@
 // closing, and supplier follow-ups / yard "has it arrived?" prompts.
 
 import QRCode from 'qrcode';
-import { counterKeys, displayPoNumber, isHeldPoNumber, poRef, poTotals, qrPayload, taxProfile } from '@supplyline/core/domain';
+import { counterKeys, displayPoNumber, isHeldPoNumber, poFileName, poRef, poTotals, printedPoNumber, qrPayload, taxProfile } from '@supplyline/core/domain';
 import { formatListLabel } from '@supplyline/core/domain';
 import {
   DEFAULT_PURCHASING,
@@ -89,10 +89,25 @@ export async function suggestPoNumber(auth: AuthContext, companyId: string, targ
   return suggestPoNumberFor(ctx, { hasTarget: !!(target.siteId || target.equipmentId) });
 }
 
+/** Who a PO is emailed to: the PO's supplier contact (if any) and its vendor (with its contact, or just the contact's id). */
+export interface SupplierRef {
+  supplierContactId?: string | null;
+  vendor: { name: string; contactId?: string | null; contact?: { name: string; email: string | null } | null };
+}
+
 /** Where the PO goes by email: the PO's supplier contact, else the vendor's contact. */
-async function supplierEmailFor(po: Pick<PoFull, 'supplierContactId' | 'vendor'>): Promise<string | null> {
-  const supplier = po.supplierContactId ? await db.contact.findUnique({ where: { id: po.supplierContactId }, select: { email: true } }) : null;
-  return supplier?.email || po.vendor.contact?.email || null;
+export async function supplierEmailFor(po: SupplierRef, tx: Tx | typeof db = db): Promise<string | null> {
+  const email = async (id: string | null | undefined) => (id ? ((await tx.contact.findUnique({ where: { id }, select: { email: true } }))?.email ?? null) : null);
+  return (await email(po.supplierContactId)) || (po.vendor.contact !== undefined ? po.vendor.contact?.email : await email(po.vendor.contactId)) || null;
+}
+
+/** Numbers held until emailed: a PO can only get its number with a supplier email address to send it to. */
+export async function requireSupplierEmail(po: SupplierRef, tx: Tx | typeof db = db) {
+  if (await supplierEmailFor(po, tx)) return;
+  const who = po.vendor.contact ? `${po.vendor.contact.name} in Contacts` : `a vendor contact for ${po.vendor.name}`;
+  throw badRequest(
+    `Enter the supplier’s email address first: PO numbers are given when the PO is emailed to the supplier. Add an email to ${who} (or pick a supplier contact with an email on the PO), then try again.`,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -260,6 +275,7 @@ async function toDetail(auth: AuthContext, po: PoFull): Promise<PoDetail> {
     ...(await poExtras(po)),
     showPrices: show,
     holdUntilEmailed: numbering.holdUntilEmailed,
+    numberStyle: numbering.style,
     supplierEmail: await supplierEmailFor(po),
     numberBypass: po.numberBypassedAt ? { reason: po.numberBypassReason ?? '', byName: name(po.numberBypassedById), at: po.numberBypassedAt.toISOString() } : null,
     vendorEmailFailed: lastVendorEmail !== undefined && (lastVendorEmail?.status === 'FAILED' || (lastVendorEmail === null && numbering.holdUntilEmailed)),
@@ -276,7 +292,7 @@ async function toDetail(auth: AuthContext, po: PoFull): Promise<PoDetail> {
       cancel: work && (po.status === 'DRAFT' || po.status === 'PENDING_APPROVAL' || (po.status === 'ISSUED' && nothingReceived)),
       close: isAdmin(auth) && po.status === 'ISSUED',
       sendToVendor: work && po.status === 'ISSUED',
-      issueWithoutEmail: isAdmin(auth) && numbering.holdUntilEmailed && (po.status === 'DRAFT' || po.status === 'PENDING_APPROVAL') && po.lines.length > 0,
+      issueWithoutEmail: isAdmin(auth) && numbering.holdUntilEmailed && isHeldPoNumber(po.poNumber) && (po.status === 'DRAFT' || po.status === 'PENDING_APPROVAL') && po.lines.length > 0,
     },
   };
 }
@@ -436,7 +452,7 @@ export async function createPo(auth: AuthContext, input: PoInput) {
   const settings = purchasingOf(company.settings);
   const id = await db.$transaction(async (tx) => {
     const ctx = await poNumberContext(tx, { organizationId: auth.orgId, companyId: input.companyId, companySettings: company.settings, siteId: input.siteId });
-    const poNumber = await poNumberForSave(tx, ctx, input.poNumber);
+    const poNumber = await poNumberForSave(tx, ctx, input.poNumber, undefined, { auto: input.poNumberAuto });
     const vendor = await resolveVendor(tx, auth, input.companyId, input.vendorName, input.vendorContactId);
     const po = await tx.purchaseOrder.create({
       data: {
@@ -545,12 +561,12 @@ function checkIssuable(po: PoFull, fromBuying = false) {
   }
 }
 
-/** Numbers held until emailed: the PO can only be issued with a supplier email address to send it to. */
-async function requireSupplierEmail(po: PoFull) {
-  if (await supplierEmailFor(po)) return;
-  throw badRequest(
-    `Enter the supplier’s email address first: PO numbers are given when the PO is emailed to the supplier. Add an email to ${po.vendor.contact ? `${po.vendor.contact.name} in Contacts` : `a vendor contact for ${po.vendor.name}`} (or pick a supplier contact with an email on the PO), then issue it.`,
-  );
+/**
+ * Numbers held until emailed, and this PO is still waiting for its number: it gets it when it's
+ * emailed to the supplier. POs that already have a real number issue as they always did.
+ */
+async function getsNumberByEmail(po: { organizationId: string; poNumber: string }) {
+  return isHeldPoNumber(po.poNumber) && (await orgPoNumbering(po.organizationId)).holdUntilEmailed;
 }
 
 export async function issuePo(auth: AuthContext, id: string, opts: { emailVendor?: boolean; fromBuying?: boolean } = {}) {
@@ -559,10 +575,11 @@ export async function issuePo(auth: AuthContext, id: string, opts: { emailVendor
   if (po.status !== 'DRAFT') throw conflict('This PO has already been issued.');
   checkIssuable(po, opts.fromBuying);
   // Numbers held until emailed: issuing always emails the supplier (an admin can bypass with a reason).
-  const hold = (await orgPoNumbering(po.organizationId)).holdUntilEmailed;
-  if (hold) await requireSupplierEmail(po);
-  const emailVendor = hold ? true : opts.emailVendor;
-  if (emailVendor !== undefined) await db.purchaseOrder.update({ where: { id }, data: { emailVendor } });
+  const byEmail = await getsNumberByEmail(po);
+  if (byEmail) await requireSupplierEmail(po);
+  const emailVendor = byEmail ? true : opts.emailVendor;
+  // Only while it's still a draft (someone else may have just issued it).
+  if (emailVendor !== undefined) await db.purchaseOrder.updateMany({ where: { id, status: 'DRAFT' }, data: { emailVendor } });
   const limit = purchasingOf(po.company.settings).approvalLimit;
   const subtotal = totalsOf(po).subtotal;
   if (limit != null && subtotal > limit && !canApprove(auth, po)) {
@@ -587,13 +604,12 @@ export async function issuePoWithoutEmail(auth: AuthContext, id: string, reason:
   if (why.length < 5) throw badRequest('Give the reason (at least 5 characters).', { fields: { reason: 'Give the reason (at least 5 characters)' } });
   const po = await loadPo(auth, id);
   if (po.status !== 'DRAFT' && po.status !== 'PENDING_APPROVAL') throw conflict('This PO has already been issued.');
-  if (!(await orgPoNumbering(po.organizationId)).holdUntilEmailed) throw conflict('PO numbers aren’t held for emailing right now — commit the PO the usual way (untick “Email the PO to the vendor” if you don’t want it sent).');
+  if (!(await getsNumberByEmail(po))) throw conflict('This PO doesn’t wait for its number to be emailed — commit it the usual way (untick “Email the PO to the vendor” if you don’t want it sent).');
   checkIssuable(po);
   const limit = purchasingOf(po.company.settings).approvalLimit;
   const overLimit = limit != null && totalsOf(po).subtotal > limit;
   const now = new Date();
-  await db.purchaseOrder.update({ where: { id }, data: { emailVendor: false } });
-  await audit(db, auth, 'po.number_without_email', 'PurchaseOrder', id, { status: po.status }, { reason: why });
+  // Not emailing the supplier, the reason and the audit row are written with the issue itself (all or nothing).
   await finalizeIssue(auth, id, {
     ...(overLimit ? { approvedById: auth.userId, approvedAt: now } : {}),
     numberBypassReason: why,
@@ -660,9 +676,9 @@ export async function decideApproval(auth: AuthContext, id: string, input: PoApp
   if (!canApprove(auth, po)) throw forbidden('Only an admin or the job’s project manager can approve this PO.');
   if (input.approve) {
     // Numbers held until emailed: approving issues it, numbers it and emails the supplier straight away.
-    if ((await orgPoNumbering(po.organizationId)).holdUntilEmailed) {
+    if (await getsNumberByEmail(po)) {
       await requireSupplierEmail(po);
-      await db.purchaseOrder.update({ where: { id }, data: { emailVendor: true } });
+      await db.purchaseOrder.updateMany({ where: { id, status: 'PENDING_APPROVAL' }, data: { emailVendor: true } });
     }
     await audit(db, auth, 'po.approve', 'PurchaseOrder', id, null, input);
     const issuer = po.issuedById ? await db.user.findUnique({ where: { id: po.issuedById } }) : null;
@@ -697,6 +713,8 @@ async function finalizeIssue(auth: AuthContext, id: string, approval: IssueStamp
   await db.$transaction(async (tx) => {
     const locked = await tx.$queryRaw<{ status: string }[]>`SELECT "status"::text FROM "PurchaseOrder" WHERE "id" = ${id} FOR UPDATE`;
     if (!['DRAFT', 'PENDING_APPROVAL'].includes(locked[0]?.status ?? '')) throw conflict('This PO has already been issued.');
+    // An admin is numbering it without emailing the supplier: recorded here, with the issue, or not at all.
+    if (approval.numberBypassReason) await audit(tx, auth, 'po.number_without_email', 'PurchaseOrder', id, { status: locked[0]!.status }, { reason: approval.numberBypassReason });
     // Waiting for its number (held until emailed): take the next one now, atomically.
     const poNumber = isHeldPoNumber(po.poNumber)
       ? await takeNextPoNumber(tx, await poNumberContext(tx, { organizationId: po.organizationId, companyId: po.companyId, companySettings: po.company.settings, siteId: po.siteId }))
@@ -772,6 +790,7 @@ async function finalizeIssue(auth: AuthContext, id: string, approval: IssueStamp
         pstRate: t.pstRate,
         hstRate: t.hstRate,
         ...approval,
+        ...(approval.numberBypassReason ? { emailVendor: false } : {}),
       },
     });
     await recomputeLines(tx, orderLineIds);
@@ -787,7 +806,8 @@ async function finalizeIssue(auth: AuthContext, id: string, approval: IssueStamp
     }
   }
   if (po.site) publish(auth.orgId, { type: 'order.changed', orderId: madeOrderId ?? '', siteId: po.site.id, companyId: po.companyId });
-  await sendIssueEmails(auth, id);
+  // It got its number now because it's being emailed to the supplier (not an admin's bypass).
+  await sendIssueEmails(auth, id, { numberedForEmail: isHeldPoNumber(po.poNumber) && !approval.numberBypassReason });
 }
 
 // ---------------------------------------------------------------------------
@@ -798,7 +818,7 @@ async function pdfData(po: PoFull): Promise<PoPdfData> {
   const exemption = po.site ?? po.equipment;
   const issuer = po.issuedById ? await db.user.findUnique({ where: { id: po.issuedById }, select: { name: true } }) : null;
   // A PO still waiting for its number shows DRAFT, never the internal placeholder.
-  const poNumber = isHeldPoNumber(po.poNumber) ? 'DRAFT' : po.poNumber;
+  const poNumber = printedPoNumber(po.poNumber);
   return {
     poNumber,
     qr: await QRCode.toBuffer(qrPayload({ kind: 'PO', id: po.id, label: `PO ${poNumber}` }), { type: 'png', margin: 1, width: 260 }),
@@ -838,10 +858,8 @@ export async function getPoPdf(auth: AuthContext, id: string, packing: boolean) 
   const po = await loadPo(auth, id);
   if (!packing && !canSeePrices(auth, po)) throw forbidden('You can see the packing list for this PO, but not the prices.');
   const bytes = await withDocuments(await renderPoPdf(await pdfData(po), packing), po.id, packing);
-  return { bytes, fileName: pdfFileName(po.poNumber, packing) };
+  return { bytes, fileName: poFileName(po.poNumber, packing) };
 }
-
-const pdfFileName = (poNumber: string, packing: boolean) => `${packing ? 'Packing-list' : 'PO'}-${(isHeldPoNumber(poNumber) ? 'DRAFT' : poNumber).replace(/[^\w-]+/g, '-')}.pdf`;
 
 /** The priced PO (supplier and internal copies) carries its project documents at the end. */
 const withDocuments = async (bytes: Uint8Array | Buffer, poId: string, packing: boolean) => (packing ? new Uint8Array(bytes) : appendPoDocuments(new Uint8Array(bytes), poId));
@@ -853,7 +871,7 @@ async function filePdf(po: PoFull, userId: string, packing: boolean) {
     companyId: po.companyId,
     uploadedById: userId,
     kind: 'PO_PDF',
-    file: new File([new Uint8Array(bytes)], pdfFileName(po.poNumber, packing), { type: 'application/pdf' }),
+    file: new File([new Uint8Array(bytes)], poFileName(po.poNumber, packing), { type: 'application/pdf' }),
     maxBytes: 20 * 1_048_576,
   });
   return asset.id;
@@ -868,7 +886,11 @@ async function receiversFor(po: PoFull) {
   return [];
 }
 
-async function sendIssueEmails(auth: AuthContext, id: string) {
+/**
+ * The "PO cut" emails. `numberedForEmail`: the PO just got its number because it's being emailed
+ * to the supplier (numbers held until emailed) — that email goes straight out, and only with the PO attached.
+ */
+async function sendIssueEmails(auth: AuthContext, id: string, opts: { numberedForEmail?: boolean } = {}) {
   const po = await db.purchaseOrder.findUniqueOrThrow({ where: { id }, include: poInclude });
   let priced: string | null = null;
   let packing: string | null = null;
@@ -906,22 +928,30 @@ async function sendIssueEmails(auth: AuthContext, id: string) {
       relatedId: po.id,
       exceptUserId: auth.userId,
     });
-  // The vendor, if chosen. A failure here never undoes the issue: the PO shows "resend".
-  if (po.emailVendor) {
-    try {
-      await queueVendorEmail(auth, po, priced);
-    } catch (e) {
-      console.error('[po] vendor email failed', e);
-    }
+  // The vendor, if chosen.
+  if (!po.emailVendor) return;
+  if (!opts.numberedForEmail) {
+    await queueVendorEmail(auth, po, priced, false);
+    return;
+  }
+  // Numbered for emailing: a failure never undoes the issue, the PO shows "email to the supplier
+  // failed — resend". Without the PO PDF nothing is sent (the supplier would get an empty email).
+  if (!priced) return;
+  try {
+    await queueVendorEmail(auth, po, priced, true);
+  } catch (e) {
+    console.error('[po] vendor email failed', e);
   }
 }
 
-async function queueVendorEmail(auth: AuthContext, po: PoFull, pricedFileId: string | null) {
+/**
+ * `straightOut` (numbers held until emailed): the PO goes to the supplier now, never held for
+ * review, to the PO's supplier contact or else the vendor's contact — only when the PO PDF is attached.
+ */
+async function queueVendorEmail(auth: AuthContext, po: PoFull, pricedFileId: string | null, straightOut: boolean) {
   const exemption = po.site ?? po.equipment;
   const files = [pricedFileId, po.pstExempt || rates(po).pstExempt ? exemption?.pstExemptionFileId : null].filter((x): x is string => !!x);
-  // Numbers held until emailed: the PO goes to the supplier now (never held for review), to the
-  // PO's supplier contact or else the vendor's contact.
-  const hold = (await orgPoNumbering(po.organizationId)).holdUntilEmailed;
+  const hold = straightOut && !!pricedFileId;
   const email = hold ? await supplierEmailFor(po) : po.vendor.contact?.email;
   const r = await sendTemplated({
     organizationId: po.organizationId,
@@ -949,7 +979,7 @@ export async function sendPoToVendor(auth: AuthContext, id: string) {
   if (po.status !== 'ISSUED') throw conflict('Issue the PO first.');
   const priced = await filePdf(po, auth.userId, false);
   await db.purchaseOrder.update({ where: { id }, data: { emailVendor: true } });
-  const r = await queueVendorEmail(auth, po, priced);
+  const r = await queueVendorEmail(auth, po, priced, (await orgPoNumbering(po.organizationId)).holdUntilEmailed);
   await audit(db, auth, 'po.send_vendor', 'PurchaseOrder', id, null, { state: r.state });
   return { state: r.state, po: await getPo(auth, id) };
 }
