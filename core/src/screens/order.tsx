@@ -396,8 +396,8 @@ function SubmittedOrder({ order, onChanged, lastEmail }: { order: OrderDetail; o
             { key: 'po', label: 'PO #' },
             { key: 'vendor', label: 'Vendor', width: 1.3 },
             { key: 'eta', label: 'Vendor ETA' },
-            { key: 'unit', label: 'Unit cost', align: 'right' },
-            { key: 'ext', label: 'Extended', align: 'right' },
+            { key: 'unit', label: 'Unit cost (pre-tax)', align: 'right' },
+            { key: 'ext', label: 'Ordered value (pre-tax)', align: 'right' },
           ]}
           rows={order.lines.map((l) => ({ l: l.lineNo, desc: l.description, qty: l.quantity, uom: l.uom, cc: l.costCode, by: l.orderedByInitials, req: l.requiredOnSite, status: LINE_STATUS_LABELS[l.status], po: l.poNumbers.map(displayPoNumber).join(', '), vendor: l.vendorNames.join(', '), eta: l.vendorEta, unit: l.unitCost, ext: l.extendedCost }))}
         />
@@ -411,7 +411,7 @@ function SubmittedOrder({ order, onChanged, lastEmail }: { order: OrderDetail; o
 
       {wide ? <LinesTable order={order} onChanged={onChanged} /> : <LineCards order={order} onChanged={onChanged} />}
 
-      {anyCost && <p className="text-right text-lg font-bold text-ink">Total (CAD): {formatCad(total)}</p>}
+      {anyCost && <p className="text-right text-lg font-bold text-ink">Ordered value, pre-tax (CAD): {formatCad(total)}</p>}
       {order.notes && (
         <Card title="Notes">
           <p className="whitespace-pre-wrap text-ink">{order.notes}</p>
@@ -450,7 +450,7 @@ function CancelLine({ order, line, onChanged }: { order: OrderDetail; line: Orde
 }
 
 function LinesTable({ order, onChanged }: { order: OrderDetail; onChanged: (o: OrderDetail) => void }) {
-  const head = ['L#', 'Description', 'Qty', 'Unit', 'Cost code', 'By', 'Required', 'Status', 'Shipping', 'PO #', 'Vendor', 'Vendor ETA', 'Unit cost', 'Extended', ...order.customColumns.map((c) => c.name), ''];
+  const head = ['L#', 'Description', 'Qty', 'Unit', 'Cost code', 'By', 'Required', 'Status', 'Shipping', 'PO #', 'Vendor', 'Vendor ETA', 'Unit cost (pre-tax)', 'Ordered value (pre-tax)', ...order.customColumns.map((c) => c.name), ''];
   return (
     <div className="overflow-x-auto rounded-xl border border-line bg-surface">
       <table className="w-full text-left text-base">

@@ -509,7 +509,9 @@ export function ProcurementOrderScreen() {
       return next;
     });
   const selectedLines = order.lines.filter((l) => selected.has(l.id));
+  // Ordered value = what the site asked for at the buyer's unit cost, before tax. POs show their totals with tax.
   const total = order.lines.reduce((a, l) => a + (l.status === 'CANCELLED' ? 0 : (l.extendedCost ?? 0)), 0);
+  const onPos = order.lines.reduce((a, l) => a + l.pos.reduce((b, p) => b + (p.unitCost == null ? 0 : p.qty * p.unitCost), 0), 0);
 
   return (
     <div className="flex flex-col gap-4">
@@ -593,7 +595,7 @@ export function ProcurementOrderScreen() {
                   onChange={(e) => setSelected(e.target.checked ? new Set(live.map((l) => l.id)) : new Set())}
                 />
               </th>
-              {['L#', 'Description', 'Ordered', 'Yard', 'To buy', 'Status', 'PO / vendor / ETA', 'Unit cost', 'Extended'].map((h) => (
+              {['L#', 'Description', 'Ordered', 'Yard', 'To buy', 'Status', 'PO / vendor / ETA', 'Unit cost (pre-tax)', 'Ordered value (pre-tax)'].map((h) => (
                 <th key={h} className="px-2 py-2 font-semibold whitespace-nowrap">
                   {h}
                 </th>
@@ -662,7 +664,12 @@ export function ProcurementOrderScreen() {
           </tbody>
         </table>
       </div>
-      {total > 0 && <p className="text-right text-lg font-bold text-ink">Total (CAD): {formatCad(total)}</p>}
+      {(total > 0 || onPos > 0) && (
+        <div className="text-right text-ink">
+          {total > 0 && <p className="text-lg font-bold">Ordered value, pre-tax (CAD): {formatCad(total)}</p>}
+          {onPos > 0 && <p className="text-sm text-muted">On POs so far, pre-tax: {formatCad(onPos)} — the POs show their totals with tax.</p>}
+        </div>
+      )}
     </div>
   );
 }

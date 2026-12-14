@@ -90,13 +90,13 @@ export function formError(fields: Record<string, string>, message = 'Check the f
 
 /**
  * The short "what to fix" line for FormErrorSummary beside a form's buttons: names the fields with
- * problems (labels by field key; unknown keys count as "a line"). Null when the error marks no fields.
+ * problems (labels by field key; line keys count as "a line"). Null when the error marks no fields.
  */
 export function errorSummary(error: unknown, labels: Record<string, string>): string | null {
   const fields = (error as { fields?: Record<string, string> } | null)?.fields;
   const keys = fields ? Object.keys(fields) : [];
   if (!keys.length) return null;
-  const named = [...new Set(keys.map((k) => labels[k] ?? 'a line'))];
+  const named = [...new Set(keys.map((k) => labels[k] ?? (/^lines?[-.]/.test(k) || k.startsWith('qty-') || k.startsWith('cost-') ? 'a line' : 'the fields marked in red')))];
   const list = named.length === 1 ? named[0] : `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}`;
   return `Fix ${list} to save.`;
 }
