@@ -98,12 +98,12 @@ describe('sign-in emails are private to the person', () => {
       for (const id of hidden) expect(ids).not.toContain(id);
     }
 
-    // Not counted on the home screen or in the health checks.
+    // Not counted on the home screen or as emails to review; the health check gives only how many failed.
     expect(await countReview(admin)).toBe(0);
     env().EMAIL_PROVIDER = 'resend';
     env().RESEND_API_KEY = 'test-key';
     const checks = await runChecks(o.org.id);
-    expect(checks.find((c) => c.key === 'email')?.detail).toMatch(/No failures/);
+    expect(checks.find((c) => c.key === 'email')?.detail).toBe('2 sign-in email(s) failed to send in the last 24 hours, so people may not be able to sign in.');
     expect(checks.find((c) => c.key === 'work')?.detail).not.toMatch(/email/);
     env().EMAIL_PROVIDER = saved.EMAIL_PROVIDER;
 
@@ -114,6 +114,33 @@ describe('sign-in emails are private to the person', () => {
       await expect(discardOutbox(admin, id)).rejects.toThrow(/not found/i);
     }
     expect((await db.emailOutbox.findUniqueOrThrow({ where: { id: held.id } })).status).toBe('REVIEW');
+  });
+
+  it('health: failed sign-in emails are counted on their own, without subjects or bodies', async () => {
+    const { o, colleague } = await setup();
+    env().EMAIL_PROVIDER = 'resend';
+    env().RESEND_API_KEY = 'test-key';
+    const emailCheck = async () => (await runChecks(o.org.id)).find((c) => c.key === 'email')!;
+    expect(await emailCheck()).toMatchObject({ ok: true, detail: 'Sending with resend. No failures in 24 hours.' });
+
+    // A revoked key on a quiet day: the only emails sent are sign-in codes, and they all fail.
+    const base = { organizationId: o.org.id, fromName: 'Bowron', to: [colleague.email], cc: [], status: 'FAILED' as const, error: 'resend: 401 invalid key 778899' };
+    await db.emailOutbox.create({ data: { ...base, subject: 'Your Bowron sign-in code: 778899', bodyText: 'Your Bowron sign-in code is 778899', relatedType: LOGIN_CODE_EMAIL } });
+    await db.emailOutbox.create({ data: { ...base, subject: 'Your Bowron trial has ended', bodyText: 'x', relatedType: SIGNIN_HELP_EMAIL } });
+    // Older than a day: not counted.
+    await db.emailOutbox.create({ data: { ...base, subject: 'old', bodyText: 'x', relatedType: LOGIN_CODE_EMAIL, createdAt: new Date(Date.now() - 2 * 86_400_000) } });
+    let check = await emailCheck();
+    expect(check).toMatchObject({ ok: false, detail: '2 sign-in email(s) failed to send in the last 24 hours, so people may not be able to sign in.' });
+    expect(check.detail).not.toMatch(sixDigits);
+    expect(check.detail).not.toMatch(/sign-in code|trial/i);
+
+    // An ordinary failed email is reported as before, pointing to Emails to review, beside the sign-in count.
+    await db.emailOutbox.create({ data: { ...base, subject: 'PO 4401', bodyText: 'x', relatedType: null } });
+    check = await emailCheck();
+    expect(check).toMatchObject({
+      ok: false,
+      detail: '1 email(s) failed to send in the last 24 hours (Emails to review shows them). 2 sign-in email(s) failed to send in the last 24 hours, so people may not be able to sign in.',
+    });
   });
 
   it('sandbox: the same, with the [Sandbox] label kept on the masked copy', async () => {
