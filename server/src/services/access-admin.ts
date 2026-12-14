@@ -8,7 +8,8 @@ import { accessOf, requirePermission, type AuthContext } from '../lib/auth';
 import { db } from '../lib/db';
 import { badRequest, conflict, notFound } from '../lib/errors';
 
-async function orgSettings(orgId: string) {
+/** The organization's settings JSON (empty object when unset). */
+export async function orgSettings(orgId: string) {
   const o = await db.organization.findUniqueOrThrow({ where: { id: orgId }, select: { settings: true } });
   return (o.settings as Record<string, unknown> | null) ?? {};
 }

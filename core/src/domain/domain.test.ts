@@ -2,15 +2,35 @@ import { describe, expect, it } from 'vitest';
 import {
   brandTextColor,
   contrastRatio,
+  displayPoNumber,
+  formatJobPoNumber,
   formatLineNo,
   formatListLabel,
+  HELD_PO_LABEL,
   initialsFromName,
+  isHeldPoNumber,
+  jobPoCount,
+  poRef,
   normalizeEmail,
   parseLineNo,
   parseListLabel,
   readableTextOn,
 } from './index';
 import { can } from '../permissions';
+
+describe('PO numbers', () => {
+  it('job number (no spaces) + PO + the shared count padded to 4 digits; equipment uses EQ', () => {
+    expect(formatJobPoNumber('26-BC265', 123)).toBe('26-BC265-PO0123');
+    expect(formatJobPoNumber(' 26 BC 265 ', 7)).toBe('26BC265-PO0007');
+    expect(formatJobPoNumber(null, 12345)).toBe('EQ-PO12345');
+    expect([jobPoCount('26-BC265-PO0123'), jobPoCount('2249-po77'), jobPoCount('FCP-1001'), jobPoCount('PO0123')]).toEqual([123, 77, null, null]);
+  });
+  it('a PO waiting for its number never shows the placeholder', () => {
+    expect([isHeldPoNumber('DRAFT-1A2B3C'), isHeldPoNumber('FCP-1001'), isHeldPoNumber('')]).toEqual([true, false, false]);
+    expect(displayPoNumber('DRAFT-1A2B3C')).toBe(HELD_PO_LABEL);
+    expect([poRef('FCP-1001'), poRef('DRAFT-1A2B3C')]).toEqual(['PO FCP-1001', 'PO (no number yet — given when emailed to the supplier)']);
+  });
+});
 
 describe('list numbering', () => {
   it('formats job list labels with free-text job numbers', () => {

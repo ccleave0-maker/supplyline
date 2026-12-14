@@ -1,7 +1,7 @@
 // Procurement: what still needs buying, RFQs, assigning PO numbers / vendors /
 // ETAs / costs to lines, vendors, and company-wide custom columns.
 
-import { extendedCost, formatListLabel, qtyToProcure, type LineStatus } from '@supplyline/core/domain';
+import { extendedCost, formatListLabel, poRef, qtyToProcure, type LineStatus } from '@supplyline/core/domain';
 import type {
   AssignPoInput,
   CustomColumn,
@@ -20,7 +20,8 @@ import { badRequest, conflict, notFound } from '../lib/errors';
 import { publish } from '../lib/events';
 import { assertCompanyAccessible, assertSiteVisible, siteWhereFor, yardsFor } from './access';
 import { lineFacts, lineFactsInclude, recomputeLines } from './line-status';
-import { issueFromBuying, purchasingOf } from './purchasing';
+import { orgPoNumbering, poNumberForSave } from './po-numbers';
+import { issueFromBuying, poNumberContext, purchasingOf } from './purchasing';
 import { moveToTrash } from './trash';
 
 const n = (d: { toString(): string } | null | undefined) => (d == null ? 0 : Number(d));
@@ -170,6 +171,7 @@ export async function getProcurementOrder(auth: AuthContext, orderId: string): P
   const ids = new Set(columns.map((c) => c.id));
   return {
     orderId: o.id,
+    siteId: o.siteId,
     label: formatListLabel(full.site.jobNumber, o.listNo),
     siteName: full.site.name,
     companyId: o.companyId,
@@ -216,22 +218,33 @@ export async function assignPo(auth: AuthContext, orderId: string, input: Assign
 
   let createdPoId: string | null = null;
   const company = await db.company.findUniqueOrThrow({ where: { id: o.companyId } });
+  const hold = (await orgPoNumbering(auth.orgId)).holdUntilEmailed;
+  const typed = input.poNumber.trim();
   await db.$transaction(async (tx) => {
     // Vendors are matched by name (case-insensitive) within the company.
     let vendor = await tx.vendor.findFirst({ where: { companyId: o.companyId, name: { equals: input.vendorName, mode: 'insensitive' } } });
     vendor ??= await tx.vendor.create({ data: { companyId: o.companyId, name: input.vendorName } });
 
-    let po = await tx.purchaseOrder.findFirst({ where: { companyId: o.companyId, poNumber: { equals: input.poNumber, mode: 'insensitive' } } });
+    // An existing PO's number adds to that PO.
+    let po = typed ? await tx.purchaseOrder.findFirst({ where: { companyId: o.companyId, poNumber: { equals: typed, mode: 'insensitive' } } }) : null;
     if (po && po.vendorId !== vendor.id) {
       const other = await tx.vendor.findUniqueOrThrow({ where: { id: po.vendorId } });
       throw conflict(`PO ${po.poNumber} is already used for ${other.name}.`);
     }
     if (!po) {
+      if (hold) {
+        // Numbers are given when the PO is emailed to the supplier, so a new PO needs the supplier's email.
+        const field = (msg: string) => badRequest(msg, { fields: { poNumber: msg } });
+        if (typed) throw field(`There’s no PO ${typed}. PO numbers are given when a PO is emailed to the supplier — leave PO # empty to start a new PO.`);
+        const contact = vendor.contactId ? await tx.contact.findUnique({ where: { id: vendor.contactId }, select: { email: true } }) : null;
+        if (!contact?.email) throw badRequest(`Enter the supplier’s email address first: PO numbers are given when the PO is emailed to the supplier. Link ${vendor.name} to a vendor contact with an email (Contacts, or pick it on a PO), then buy again.`);
+      }
+      const ctx = await poNumberContext(tx, { organizationId: auth.orgId, companyId: o.companyId, companySettings: company.settings, siteId: o.siteId });
       po = await tx.purchaseOrder.create({
         data: {
           organizationId: auth.orgId,
           companyId: o.companyId,
-          poNumber: input.poNumber,
+          poNumber: await poNumberForSave(tx, ctx, typed),
           vendorId: vendor.id,
           deliverToYardId: input.yardId ?? (await yardsFor(auth, o.companyId))[0]?.id ?? null,
           createdById: auth.userId,
@@ -309,7 +322,7 @@ export async function removePoLine(auth: AuthContext, poLineId: string) {
   const raw = await db.purchaseOrderLine.findUniqueOrThrow({ where: { id: poLineId } });
   const po = await db.purchaseOrder.findUniqueOrThrow({ where: { id: pl.purchaseOrderId }, select: { poNumber: true } });
   await db.$transaction(async (tx) => {
-    await moveToTrash(tx, auth, 'PO_LINE', poLineId, `PO ${po.poNumber} – ${pl.orderLine.description}`, raw);
+    await moveToTrash(tx, auth, 'PO_LINE', poLineId, `${poRef(po.poNumber)} – ${pl.orderLine.description}`, raw);
     await tx.purchaseOrderLine.delete({ where: { id: poLineId } });
     await recomputeLines(tx, [pl.orderLineId]);
   });

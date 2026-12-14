@@ -2,7 +2,7 @@
 // company's look (background picture, fade, logo decal).
 
 import { can } from '@supplyline/core/permissions';
-import { formatListLabel } from '@supplyline/core/domain';
+import { formatListLabel, poRef } from '@supplyline/core/domain';
 import { paths } from '@supplyline/core/routes';
 import type { ActivityItem, AppearanceInput, DashboardTile, NotificationView, SearchHit } from '@supplyline/core/models';
 import { audit } from '../lib/audit';
@@ -171,7 +171,7 @@ export async function search(auth: AuthContext, q: string): Promise<SearchHit[]>
 
   if (can(auth, 'po:view')) {
     const pos = await db.purchaseOrder.findMany({ where: { companyId: { in: companies }, OR: [{ poNumber: ci }, { vendor: { name: ci } }] }, include: { vendor: { select: { name: true } } }, take: 8, orderBy: { createdAt: 'desc' } });
-    for (const p of pos) hits.push({ kind: 'PO', id: p.id, title: `PO ${p.poNumber}`, subtitle: `${p.vendor.name} · ${p.status.toLowerCase()}`, link: paths.po(p.id) });
+    for (const p of pos) hits.push({ kind: 'PO', id: p.id, title: poRef(p.poNumber), subtitle: `${p.vendor.name} · ${p.status.toLowerCase()}`, link: paths.po(p.id) });
   }
   const bolNo = /^(?:bol\s*#?\s*)?(\d+)$/i.exec(term);
   if (bolNo && can(auth, 'bol:view')) {

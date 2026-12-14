@@ -29,4 +29,48 @@ export const counterKeys = {
   jobList: (jobId: string) => `list:${jobId}`,
   companyOrder: (companyId: string) => `order:${companyId}`,
   companyBol: (companyId: string) => `bol:${companyId}`,
+  /** PO numbers, prefix + number style: one count per company */
+  companyPo: (companyId: string) => `po:${companyId}`,
+  /** PO numbers, job + PO + count style: one count shared by every company in the organization */
+  organizationPo: (organizationId: string) => `po-org:${organizationId}`,
 };
+
+// ---------------------------------------------------------------------------
+// PO numbers
+// ---------------------------------------------------------------------------
+
+/**
+ * A PO that is waiting for its number (the organization gives numbers only when the PO is
+ * emailed to the supplier) carries an internal placeholder starting with this. It is never shown.
+ */
+export const HELD_PO_PREFIX = 'DRAFT-';
+export const HELD_PO_LABEL = 'No number yet — given when emailed to the supplier';
+
+export function isHeldPoNumber(poNumber: string | null | undefined): boolean {
+  return !!poNumber && poNumber.toUpperCase().startsWith(HELD_PO_PREFIX);
+}
+
+/** The PO number as people should see it ("26-BC265-PO0123", or the "no number yet" note). */
+export function displayPoNumber(poNumber: string): string {
+  return isHeldPoNumber(poNumber) ? HELD_PO_LABEL : poNumber;
+}
+
+/** "PO 26-BC265-PO0123", or "PO (no number yet — given when emailed to the supplier)". */
+export function poRef(poNumber: string): string {
+  return isHeldPoNumber(poNumber) ? `PO (${HELD_PO_LABEL.charAt(0).toLowerCase()}${HELD_PO_LABEL.slice(1)})` : `PO ${poNumber}`;
+}
+
+/** Equipment POs have no job number; they use this in front of the shared count. */
+export const EQUIPMENT_PO_JOB = 'EQ';
+
+/** Job number (spaces removed) + "-PO" + the shared count padded to 4 digits: "26-BC265-PO0123". */
+export function formatJobPoNumber(jobNumber: string | null | undefined, count: number): string {
+  const job = (jobNumber ?? '').replace(/\s+/g, '') || EQUIPMENT_PO_JOB;
+  return `${job}-PO${String(count).padStart(4, '0')}`;
+}
+
+/** The shared count at the end of a job-style PO number ("26-BC265-PO0123" → 123), or null. */
+export function jobPoCount(poNumber: string): number | null {
+  const m = /-PO(\d{1,9})$/i.exec(poNumber.trim());
+  return m ? Number(m[1]) : null;
+}

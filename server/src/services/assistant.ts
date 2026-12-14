@@ -26,6 +26,7 @@ import {
   type NicknameInput,
   type NicknameView,
 } from "@supplyline/core/models";
+import { poRef } from "@supplyline/core/domain";
 import type { Prisma } from "../generated/prisma/client";
 import { audit } from "../lib/audit";
 import { isAdmin, requirePermission, type AuthContext } from "../lib/auth";
@@ -556,7 +557,10 @@ async function doAction(
       auth.companyId ||
       (await accessibleCompanyIds(auth))[0];
     if (!companyId) throw badRequest("Which company is it for?");
-    const { poNumber } = await suggestPoNumber(auth, companyId);
+    const { poNumber } = await suggestPoNumber(auth, companyId, {
+      siteId: p.siteId ?? null,
+      equipmentId: p.siteId ? null : (p.equipmentId ?? null),
+    });
     const po = await createPo(auth, {
       companyId,
       poNumber,
@@ -579,7 +583,7 @@ async function doAction(
       ? " PST exempt (from the job’s setting)."
       : "";
     return {
-      message: `Made draft PO ${po.poNumber} for ${p.vendorName} — ${p.lines.length} line(s).${pst} Check it and press Issue when ready.`,
+      message: `Made draft ${poRef(po.poNumber)} for ${p.vendorName} — ${p.lines.length} line(s).${pst} Check it and press Issue when ready.`,
       href: `/purchase-orders/edit/?id=${encodeURIComponent(po.id)}`,
     };
   }
@@ -589,7 +593,7 @@ async function doAction(
       emailVendor: p.emailVendor ?? undefined,
     });
     return {
-      message: `PO ${po.poNumber} is issued${p.emailVendor ? " and emailed to the vendor" : ""}.`,
+      message: `PO ${po.poNumber} is issued${p.emailVendor || po.holdUntilEmailed ? " and emailed to the vendor" : ""}.`,
       href: `/purchase-orders/view/?id=${encodeURIComponent(po.id)}`,
     };
   }
