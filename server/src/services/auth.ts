@@ -7,7 +7,7 @@ import { requirePermission, SESSION_DAYS, type AuthContext } from '../lib/auth';
 import { hashSecret, randomToken, safeEqual, sixDigitCode } from '../lib/crypto';
 import { devShowLoginCode, env, isSandbox } from '../lib/env';
 import { badRequest, conflict, tooMany, unauthorized } from '../lib/errors';
-import { LOGIN_CODE_EMAIL, logCodeCheck, logCodeRequest, SIGNIN_HELP_EMAIL, signInCounts, type CodeRequestOutcome } from '../lib/signin-log';
+import { CODE_MASK, LOGIN_CODE_EMAIL, logCodeCheck, logCodeRequest, PRIVATE_EMAIL_KINDS, redactCodes, SIGNIN_HELP_EMAIL, signInCounts, type CodeRequestOutcome } from '../lib/signin-log';
 import { sandboxTrialEnded, TRIAL_ENDED_MESSAGE } from '../lib/trial';
 import { sendEmail } from '../integrations/email';
 import { buildMe } from './me';
@@ -106,26 +106,47 @@ export async function sendLoginCode(email: string, organizationId: string | null
     },
   });
 
+  // The person gets the code; EmailOutbox keeps the same email with the code masked, so nobody
+  // (an admin, a data export, a database copy) can read it there. Nothing resends from the copy.
   const sent = await sendEmail(
-    {
-      fromName: env().EMAIL_FROM_NAME,
-      to: [email],
-      subject: `Your Bowron sign-in code: ${code}`,
-      text:
-        `Your Bowron sign-in code is ${code}\n\n` +
-        `It expires in ${CODE_TTL_MINUTES} minutes. If you didn't try to sign in, you can ignore this email.`,
-    },
-    { organizationId, relatedType: LOGIN_CODE_EMAIL },
+    { fromName: env().EMAIL_FROM_NAME, to: [email], ...loginCodeEmail(code) },
+    { organizationId, relatedType: LOGIN_CODE_EMAIL, stored: loginCodeEmail(CODE_MASK) },
   );
   logCodeRequest(email, await deliveryOutcome(sent, 'sent'));
 
   return devShowLoginCode() ? { ok: true, devCode: code } : { ok: true };
 }
 
+/** The sign-in code email's subject and text. */
+function loginCodeEmail(code: string) {
+  return {
+    subject: `Your Bowron sign-in code: ${code}`,
+    text: `Your Bowron sign-in code is ${code}\n\nIt expires in ${CODE_TTL_MINUTES} minutes. If you didn't try to sign in, you can ignore this email.`,
+  };
+}
+
 /** Masks every email address in a provider's error, and anything that looks like a sign-in code. */
 function safeError(error: string | null): string | null {
   if (!error) return null;
-  return error.replace(/[^\s<>"'(),;:]+@[^\s<>"'(),;:]+/g, (m) => maskEmail(m)).replace(/\b\d{6}\b/g, '******').slice(0, 500);
+  return redactCodes(error.replace(/[^\s<>"'(),;:]+@[^\s<>"'(),;:]+/g, (m) => maskEmail(m))).slice(0, 500);
+}
+
+/**
+ * Masks the code in sign-in code emails kept before codes stopped being kept (and in any an older
+ * copy of the server still writes during an update). Runs when the server starts and daily; safe to
+ * run any number of times, and touches only those emails' text. Returns how many emails it changed.
+ */
+export async function redactStoredSignInCodes(): Promise<number> {
+  // Postgres's word boundaries (\m \M), the same as redactCodes' \b\d{6}\b.
+  const code = '\\m[0-9]{6}\\M';
+  return db.$executeRaw`
+    UPDATE "EmailOutbox" SET
+      subject = regexp_replace(subject, ${code}, ${CODE_MASK}, 'g'),
+      "bodyText" = regexp_replace("bodyText", ${code}, ${CODE_MASK}, 'g'),
+      "bodyHtml" = regexp_replace("bodyHtml", ${code}, ${CODE_MASK}, 'g'),
+      error = regexp_replace(error, ${code}, ${CODE_MASK}, 'g')
+    WHERE "relatedType" = ${LOGIN_CODE_EMAIL}
+      AND (subject ~ ${code} OR "bodyText" ~ ${code} OR "bodyHtml" ~ ${code} OR error ~ ${code})`;
 }
 
 const EMAIL_STATUS: Record<string, SignInEmailItem['status']> = { SENT: 'sent', FAILED: 'failed', REVIEW: 'held', QUEUED: 'held', DISCARDED: 'not sent' };
@@ -138,7 +159,7 @@ const EMAIL_STATUS: Record<string, SignInEmailItem['status']> = { SENT: 'sent', 
 export async function listSignInEmails(auth: AuthContext): Promise<SignInEmailsView> {
   requirePermission(auth, 'platform:manage');
   const rows = await db.emailOutbox.findMany({
-    where: { relatedType: { in: [LOGIN_CODE_EMAIL, SIGNIN_HELP_EMAIL] } },
+    where: { relatedType: { in: PRIVATE_EMAIL_KINDS } },
     orderBy: { createdAt: 'desc' },
     take: 100,
     select: { id: true, createdAt: true, to: true, status: true, error: true, relatedType: true, templateKey: true },

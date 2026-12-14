@@ -26,6 +26,15 @@ export async function register() {
     setTimeout(retry, 6 * 60_000);
     setInterval(retry, 15 * 60_000).unref();
   }
+  // Live and sandbox: mask the code in sign-in emails kept by older versions (a one-time clean-up,
+  // repeated daily for any an older copy of the server wrote while this one was starting).
+  const { redactStoredSignInCodes } = await import('./src/services/auth');
+  const redact = () =>
+    redactStoredSignInCodes()
+      .then((n) => n && console.log(`[auth] masked the code in ${n} stored sign-in email(s)`))
+      .catch((e) => console.error('[auth] masking stored sign-in codes failed', e));
+  setTimeout(redact, 20_000);
+  setInterval(redact, 24 * 60 * 60_000).unref();
   if (env().DELIVERY_REMINDERS === 'off') return;
   const { sendDeliveryReminders } = await import('./src/services/schedule');
   const { runPoFollowUps } = await import('./src/services/purchasing');

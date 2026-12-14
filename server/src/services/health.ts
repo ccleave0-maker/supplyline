@@ -10,6 +10,7 @@ import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
 import { db } from '../lib/db';
 import { env } from '../lib/env';
+import { ORG_EMAIL_WHERE, PRIVATE_EMAIL_KINDS } from '../lib/signin-log';
 import { accountingOf } from './ap';
 import { folderStatus } from './ap-folders';
 import { filingOf } from './filing';
@@ -59,11 +60,18 @@ export async function runChecks(orgId: string): Promise<HealthResult[]> {
     }),
     timed('email', 'Email sending', async () => {
       const e = env();
-      const failed = await db.emailOutbox.count({ where: { organizationId: orgId, status: 'FAILED', createdAt: { gte: day } } });
+      const recentFailed = { organizationId: orgId, status: 'FAILED' as const, createdAt: { gte: day } };
+      const failed = await db.emailOutbox.count({ where: { AND: [recentFailed, ORG_EMAIL_WHERE] } });
+      // Sign-in emails are private, so only their count is reported (the platform owner's Sign-in emails list has the rest).
+      const signInFailed = await db.emailOutbox.count({ where: { ...recentFailed, relatedType: { in: PRIVATE_EMAIL_KINDS } } });
       if (e.EMAIL_PROVIDER === 'console') return { ok: true, warn: true, detail: 'Emails aren’t being sent yet: they are only logged on the server (test mode). Ask whoever set up Bowron to connect an email service.' };
       if (e.EMAIL_PROVIDER === 'smtp' && (!e.SMTP_USER || !e.SMTP_PASSWORD)) return { ok: false, detail: 'SMTP is chosen but SMTP_USER / SMTP_PASSWORD are not set in the server settings.' };
       if (e.EMAIL_PROVIDER === 'resend' && !e.RESEND_API_KEY) return { ok: false, detail: 'Resend is chosen but RESEND_API_KEY is not set.' };
-      if (failed) return { ok: false, detail: `${failed} email(s) failed to send in the last 24 hours (Emails to review shows them).` };
+      const problems = [
+        failed && `${failed} email(s) failed to send in the last 24 hours (Emails to review shows them).`,
+        signInFailed && `${signInFailed} sign-in email(s) failed to send in the last 24 hours, so people may not be able to sign in.`,
+      ].filter(Boolean);
+      if (problems.length) return { ok: false, detail: problems.join(' ') };
       return { ok: true, detail: `Sending with ${e.EMAIL_PROVIDER}. No failures in 24 hours.` };
     }),
     timed('storage', 'File storage', async () => {
@@ -120,7 +128,7 @@ export async function runChecks(orgId: string): Promise<HealthResult[]> {
       return p ? { ok: false, detail: p } : { ok: true, detail: 'Inbox folders reachable.' };
     }),
     timed('work', 'Stuck work', async () => {
-      const held = await db.emailOutbox.count({ where: { organizationId: orgId, status: 'REVIEW', createdAt: { lt: new Date(Date.now() - 2 * 86_400_000) } } });
+      const held = await db.emailOutbox.count({ where: { AND: [{ organizationId: orgId, status: 'REVIEW', createdAt: { lt: new Date(Date.now() - 2 * 86_400_000) } }, ORG_EMAIL_WHERE] } });
       const apOld = await db.apInvoice.count({ where: { organizationId: orgId, status: { in: ['RECEIVED', 'NEEDS_REVIEW'] }, createdAt: { lt: new Date(Date.now() - 7 * 86_400_000) } } });
       const notes = [held && `${held} email(s) waiting for review over 2 days`, apOld && `${apOld} vendor invoice(s) not looked at in a week`].filter(Boolean);
       return notes.length ? { ok: true, warn: true, detail: `${notes.join('; ')}.` } : { ok: true, detail: 'Nothing waiting too long.' };

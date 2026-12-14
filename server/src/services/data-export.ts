@@ -6,6 +6,7 @@ import JSZip from 'jszip';
 import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
 import { db } from '../lib/db';
+import { ORG_EMAIL_WHERE } from '../lib/signin-log';
 import { readFileAsset } from './files';
 
 /** Files beyond this total are listed instead of included (the ZIP is built in memory). */
@@ -55,7 +56,8 @@ const TABLES: [model: string, where: Where, omit?: string[]][] = [
   ['sitePost', bySite],
   ['emailTemplate', byCompany],
   ['siteNotifyRule', bySite],
-  ['emailOutbox', byOrg],
+  // Never anyone's sign-in emails (a code in one could still be valid).
+  ['emailOutbox', (org) => ({ AND: [{ organizationId: org }, ORG_EMAIL_WHERE] })],
   ['auditLog', byOrg],
   ['exportMapping', byOrg],
   ['rental', byOrg],

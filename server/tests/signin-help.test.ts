@@ -301,7 +301,7 @@ describe('platform: sign-in emails', () => {
       expect(text).not.toContain('123456');
       expect(text).not.toMatch(/subject|bodyText|bodyHtml|sign-in code is/i);
       const byId = new Map((body.emails as { id: string }[]).map((e) => [e.id, e]));
-      expect(byId.get(failed.id)).toEqual({ id: failed.id, createdAt: failed.createdAt.toISOString(), to: maskEmail(someone.email), kind: 'code', status: 'failed', error: `resend: Resend 422: ${maskEmail(someone.email)} is not valid (code ******)` });
+      expect(byId.get(failed.id)).toEqual({ id: failed.id, createdAt: failed.createdAt.toISOString(), to: maskEmail(someone.email), kind: 'code', status: 'failed', error: `resend: Resend 422: ${maskEmail(someone.email)} is not valid (code ••••••)` });
       const mine = (body.emails as { to: string; kind: string; status: string }[]).filter((e) => e.to === maskEmail(stranger));
       expect(mine).toContainEqual(expect.objectContaining({ kind: 'no-trial', status: 'sent', error: null }));
       expect(body.emails.length).toBeLessThanOrEqual(100);

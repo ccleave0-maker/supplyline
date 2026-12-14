@@ -187,7 +187,7 @@ describe('sandbox switch off (the live site)', () => {
     await expect(verifyLoginCode(stranger, '123456', client)).rejects.toThrow("This email hasn't been invited to Bowron. Ask your administrator for an invite.");
     expect(await db.organization.count()).toBe(orgsBefore);
     expect(await db.platformSetting.findUnique({ where: { key: pendingSignupKey(stranger) } })).not.toBeNull();
-    // Someone with an account: the same code email as always, to their organization's outbox.
+    // Someone with an account: the same code email as always, kept with the code masked.
     const o = await org();
     const { user } = await makeUser(o.org.id, ['SITE'], o.a.id);
     const r = await requestLoginCode(user.email, client);
@@ -198,8 +198,8 @@ describe('sandbox switch off (the live site)', () => {
       relatedType: 'login',
       status: 'SENT',
       to: [user.email],
-      subject: `Your Bowron sign-in code: ${r.devCode}`,
-      bodyText: `Your Bowron sign-in code is ${r.devCode}\n\nIt expires in 10 minutes. If you didn't try to sign in, you can ignore this email.`,
+      subject: 'Your Bowron sign-in code: ••••••',
+      bodyText: `Your Bowron sign-in code is ••••••\n\nIt expires in 10 minutes. If you didn't try to sign in, you can ignore this email.`,
     });
     expect((await verifyLoginCode(user.email, r.devCode!, client)).me.user.id).toBe(user.id);
     // A deactivated account: nothing sent, as before.
