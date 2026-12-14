@@ -47,6 +47,14 @@ export function AccountScreen() {
       </Card>
 
       <MfaCard />
+      <Card title="My voice words">
+        <p className="text-sm text-muted">What voice has learned about how you talk — your shorthand, job and supplier names, and the fixes you make — so it gets your orders right. Only you see it; no recordings are kept.</p>
+        <div className="mt-2">
+          <ButtonLink href={paths.voiceWords()} variant="secondary">
+            My voice words
+          </ButtonLink>
+        </div>
+      </Card>
       <NicknamesCard />
       <Card title="My menu">
         <p className="text-sm text-muted">Put the menu in the order you like, or hide what you don't use.</p>

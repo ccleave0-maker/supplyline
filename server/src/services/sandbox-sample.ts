@@ -335,8 +335,22 @@ export async function setTrialPoNumbering(auth: AuthContext) {
  */
 export async function samplePointers(orgId: string): Promise<Partial<Record<CourseStepKey, { label: string; link: string }>>> {
   const row = await db.platformSetting.findUnique({ where: { key: ledgerKey(orgId) } });
-  const p = (row?.value as { pointers?: Record<string, { label: string; link: string }> } | null)?.pointers ?? {};
-  return p as Partial<Record<CourseStepKey, { label: string; link: string }>>;
+  const p = { ...((row?.value as { pointers?: Record<string, { label: string; link: string }> } | null)?.pointers ?? {}) } as Partial<Record<CourseStepKey, { label: string; link: string }>>;
+  // Trials whose sample data was made before the ordering steps: point at the sample job all the same.
+  if (row && (!p.placeOrder || !p.voiceOrder)) {
+    const job = await db.site.findFirst({ where: { organizationId: orgId, type: 'JOB', jobNumber: ORDER_JOB }, select: { id: true, name: true } });
+    if (job) for (const [k, v] of Object.entries(orderPointers(job)) as [CourseStepKey, { label: string; link: string }][]) p[k] ??= v;
+  }
+  return p;
+}
+
+/** The sample job the ordering steps point at. */
+const ORDER_JOB = '2401';
+function orderPointers(job: { id: string; name: string }): Partial<Record<CourseStepKey, { label: string; link: string }>> {
+  return {
+    placeOrder: { label: `a new list for ${job.name} (job ${ORDER_JOB})`, link: paths.orderNew(job.id) },
+    voiceOrder: { label: `a new list for ${job.name}: tap 🎤 Talk on it`, link: paths.orderNew(job.id) },
+  };
 }
 
 // ───────────────────────── The sample data ─────────────────────────
@@ -1248,6 +1262,7 @@ class SampleBuilder {
 
     // Pointers for the guided course ("try it on this one").
     const label = async (poId: string) => `PO ${await this.poLabel(poId)}`;
+    for (const [key, v] of Object.entries(orderPointers(this.j(ORDER_JOB)))) this.point(key as CourseStepKey, v.label, v.link);
     this.point('loadBoard', 'the load board (today’s emergency: shackles for Harbour Seawall)', paths.loadBoard());
     this.point('poShip', `${await label(P13)} (draft, ship direct)`, paths.po(P13));
     this.point('poYard', `${await label(P14)} (draft, to the yard)`, paths.po(P14));

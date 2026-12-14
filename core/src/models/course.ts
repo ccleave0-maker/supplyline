@@ -1,11 +1,13 @@
-// Guided course (sandbox copy of Bowron only): a hands-on tour of the main flow, from the
-// load board and purchase orders through the yard, BOLs and the job, to the vendor's invoice,
+// Guided course (sandbox copy of Bowron only): a hands-on tour of the main flow, from
+// placing an order (typed, then by voice), the load board and purchase orders through the yard, BOLs and the job, to the vendor's invoice,
 // then a look at the repository, the PM view and an order sheet. Steps tick themselves off
 // from real data (or, for the look-only ones, when the screen has been opened).
 
 import { z } from 'zod';
 
 export const COURSE_STEP_KEYS = [
+  'placeOrder',
+  'voiceOrder',
   'loadBoard',
   'poShip',
   'poYard',
@@ -52,14 +54,23 @@ export interface CourseStep {
   sample: { label: string; link: string } | null;
   /** Only asks you to look at a screen */
   lookOnly: boolean;
+  /**
+   * Not needed to finish the course (e.g. ordering by voice when voice isn't available in this
+   * sandbox): left out of doneCount / total and never the next step.
+   */
+  optional: boolean;
+  /** A plain note shown with the step (why it's optional), or null */
+  note: string | null;
   done: boolean;
 }
 
 export interface CourseView {
   steps: CourseStep[];
+  /** Done steps, not counting optional ones */
   doneCount: number;
+  /** Steps needed to finish (optional ones left out) */
   total: number;
-  /** First step not done yet (null when the course is finished) */
+  /** First step not done yet, skipping optional ones (null when the course is finished) */
   nextKey: CourseStepKey | null;
   /**
    * The trial's sample data: 'seeding' while it's being set up (nothing ticks yet),

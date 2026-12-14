@@ -5,6 +5,19 @@ where to find it, and any setting you need to choose.
 
 ## 14 December 2026
 
+### Voice remembers how each person talks
+- **What:** voice can't be trained on someone's voice, but it now learns each person's **words**:
+  their shorthand, trade names, job and supplier names, and the fixes they make. When voice fills in an
+  order list and the person changes a description or unit before leaving the list (submitted or not),
+  Bowron remembers "when they say X they mean Y" and uses it in their next voice fills. Server
+  speech-to-text (OpenAI) is also given their usual words and the job and supplier names.
+- **Where:** Account › **My voice words** (also "Teach a word" in the voice panel): see what was learned,
+  change or delete a word, delete them all, add one ("When I say … I mean …"), and switch off
+  "Learn from my corrections".
+- **Privacy:** only words are kept, never recordings. Each list is private to its person (admins don't
+  see it). Words go with the person's account and with the organization.
+- **Default:** learning is on for everyone. Nothing to set up.
+
 ### PO numbers in the Sage format (PR #26)
 - **What:** PO numbers can follow Sage's pattern: job number + `-PO` + 4 digits, no spaces
   (for example `26-BC265-PO0123`). The 4-digit count is **one climbing count shared by every company

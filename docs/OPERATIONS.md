@@ -221,9 +221,16 @@ site, and it is safe to break.
   admins instead, with a note saying who it would have gone to. See
   `server/src/integrations/email/index.ts` (`sandboxReroute`).
 - Its own `AUTH_SECRET` and `ENCRYPTION_KEY`: sign-ins and stored keys don't carry over.
-- Guided tour on Home (12 steps). Steps that ask the person to do something tick when they do it;
-  "have a look" steps (repository, PM view, order sheet) tick when the page is opened. Each step
-  links to a sample record to try it on (`server/src/services/course.ts`).
+- Guided tour on Home (14 steps, starting with placing an order and placing one by voice). Steps that
+  ask the person to do something tick when they do it; "have a look" steps (repository, PM view, order
+  sheet) tick when the page is opened. Each step links to a sample record to try it on
+  (`server/src/services/course.ts`).
+- **Voice in trials:** each new trial may use the platform owner's Claude key, capped at 3 CAD a month
+  (`TRIAL_AI_FALLBACK_CAP_CAD` in `server/src/services/sandbox.ts`), with AI on and voice switched on for
+  order lists. This only works when sandbox-server has `PLATFORM_ANTHROPIC_API_KEY` set; without it the
+  tour says "Voice ordering is switched off in this sandbox for now" and the voice step is optional.
+  Device speech recognition (Chrome, Edge, Safari) needs no key; server speech-to-text still needs the
+  organization's own OpenAI key (no platform fallback).
 - **Free trials:** "Try Bowron free for 7 days" on the sign-in screen opens `/try`. A trial is created
   only after the person enters the code emailed to them; they become admin of their own organization
   filled with made-up companies, a yard, jobs and suppliers. The platform owner can also start a trial

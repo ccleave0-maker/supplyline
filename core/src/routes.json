@@ -89,6 +89,7 @@
   {"path": "/legal/terms", "screen": "TermsScreen"},
   {"path": "/admin/access", "screen": "AccessAdminScreen"},
   {"path": "/account/menu", "screen": "MyMenuScreen"},
+  {"path": "/account/voice-words", "screen": "VoiceWordsScreen"},
   {"path": "/purchase-orders/carriers", "screen": "ShipViaScreen"},
   {"path": "/repository", "screen": "RepositoryScreen"},
   {"path": "/sites/costs", "screen": "JobCostsScreen"},

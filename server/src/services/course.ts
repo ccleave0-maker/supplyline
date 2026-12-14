@@ -9,15 +9,17 @@ import { siteWhereFor } from './access';
 import { apInvoiceWhere } from './ap';
 import { bolWhereFor } from './bols';
 import { poWhere } from './purchasing';
+import { voiceAccess } from './ai';
 import { retrySampleDataIfStuck, sampleDataOf, samplePointers } from './sandbox-sample';
 import { yardReceiptWhere } from './yard';
 
 // ---------------------------------------------------------------------------
 // Guided course (sandbox copy of Bowron only)
 //
-// Twelve steps. Nine are hands-on and tick themselves off from real records in the
+// Fourteen steps. Eleven are hands-on and tick themselves off from real records in the
 // person's organization, limited to what they can see: each one reuses the
-// where-builder (and permission) of the screen that lists those records. Three only ask
+// where-builder (and permission) of the screen that lists those records (the first two, placing
+// an order and placing one by voice, count only what the person did themselves). Three only ask
 // the person to look at a screen; those tick when the screen is opened (markCourseSeen,
 // POST /sandbox/course/seen), remembered per person in Organization.settings.courseSeen.
 //
@@ -31,6 +33,13 @@ import { yardReceiptWhere } from './yard';
 // still count for the steps that took their place (order → orderSheet, po → poYard,
 // send → poShip, invoice → approve), so progress they had already earned isn't lost.
 // "The action" is the timestamp of the thing the step asks for, not when the record was made:
+//   placeOrder – an order list this person submitted (OrderForm.submittedAt, submittedById; not
+//                the ones Bowron makes from a PO)
+//   voiceOrder – this person filled an order list in by voice (an AiRequestLog for the 'order'
+//                screen with what they said, no error), and an order list they can see was saved
+//                afterwards (OrderForm.updatedAt: the draft autosaves once voice has filled it in).
+//                Optional when voice isn't available to them (e.g. this sandbox has no Claude key):
+//                it says why, and the course can be finished without it.
 //   loadBoard  – a load posted on the load board: a PO posted for pickup, or a new load
 //                ("New load available"); both are BOLs with a title (BillOfLading.createdAt)
 //   poShip     – a ship-direct PO committed or sent to the vendor (PurchaseOrder.issuedAt /
@@ -55,7 +64,22 @@ import { yardReceiptWhere } from './yard';
 /** Trials made before the sample-data marker: records made within this long of the organization's creation are sample data. */
 export const SAMPLE_GRACE_MS = 60_000;
 
-const STEPS: Omit<CourseStep, 'done' | 'sample' | 'lookOnly'>[] = [
+/** Shown on the voice step when this sandbox has no Claude key: the step is optional then. */
+export const VOICE_OFF_NOTE = 'Voice ordering is switched off in this sandbox for now — you can still type the order.';
+
+const STEPS: Omit<CourseStep, 'done' | 'sample' | 'lookOnly' | 'optional' | 'note'>[] = [
+  {
+    key: 'placeOrder',
+    title: 'Place an order',
+    what: 'Make an order list for a job: tap + New order list, pick the job, type what it needs (description, quantity, unit, date needed), then tap Finalize / Submit.',
+    link: paths.orderNew(),
+  },
+  {
+    key: 'voiceOrder',
+    title: 'Place an order by voice',
+    what: 'On an order list, tap 🎤 Talk and say the items, e.g. “ten lengths of 25M rebar, six metres, needed Friday”. Check what it filled in, fix anything it got wrong, then save or submit. Bowron learns from what you fix.',
+    link: paths.orderNew(),
+  },
   {
     key: 'loadBoard',
     title: 'Post a load on the load board',
@@ -172,18 +196,23 @@ export async function getCourse(auth: AuthContext): Promise<CourseView> {
   const seen = seenOf(org.settings, auth.userId);
 
   const done = firstRun ? null : await actionsDone(auth, when, !marker);
+  // Voice needs Claude: when this person can't use it on order lists, the voice step is optional and says why.
+  const voice = await voiceAccess(auth, 'order');
+  const voiceNote = voice.ok ? null : voice.noKey ? VOICE_OFF_NOTE : `Voice ordering isn’t available to you right now (${(voice.reason ?? '').replace(/\.$/, '')}) — you can still type the order.`;
   const steps: CourseStep[] = STEPS.map((s) => {
     const lookOnly = LOOK.has(s.key);
     const at = seen[s.key];
     const looked = !!at && Date.parse(at) > since.getTime() && !inWindow(Date.parse(at));
     const ok = !firstRun && (lookOnly ? looked || !!done?.[s.key] : !!done?.[s.key]);
-    return { ...s, lookOnly, sample: pointers[s.key] ?? null, done: ok };
+    const optional = s.key === 'voiceOrder' && !voice.ok;
+    return { ...s, lookOnly, optional, note: optional ? voiceNote : null, sample: pointers[s.key] ?? null, done: ok };
   });
+  const needed = steps.filter((s) => !s.optional);
   return {
     steps,
-    doneCount: steps.filter((s) => s.done).length,
-    total: steps.length,
-    nextKey: steps.find((s) => !s.done)?.key ?? null,
+    doneCount: needed.filter((s) => s.done).length,
+    total: needed.length,
+    nextKey: needed.find((s) => !s.done)?.key ?? null,
     sampleData: marker?.state ?? null,
   };
 }
@@ -226,7 +255,19 @@ async function actionsDone(auth: AuthContext, when: When, legacy: boolean): Prom
       }
     : { order: no, po: no, send: no, invoice: no };
 
-  const [loadBoard, poShip, poYard, yard, ship, site, stockCheck, approve, reject, order, po, send, invoice] = await Promise.all([
+  const [placeOrder, voiceOrder, loadBoard, poShip, poYard, yard, ship, site, stockCheck, approve, reject, order, po, send, invoice] = await Promise.all([
+    can(auth, 'order:view') ? found(db.orderForm.findFirst({ where: { AND: [{ organizationId: auth.orgId, submittedById: auth.userId, sourcePurchaseOrderId: null }, when('submittedAt')] }, select })) : no,
+    (async () => {
+      // The person's own voice fill on an order list (with what they said; the spreadsheet import has none) …
+      const fill = await db.aiRequestLog.findFirst({
+        where: { AND: [{ organizationId: auth.orgId, userId: auth.userId, screen: 'order', kind: 'VOICE', transcript: { not: null }, error: null }, when('createdAt')] },
+        orderBy: { createdAt: 'asc' },
+        select: { createdAt: true },
+      });
+      if (!fill) return false;
+      // … then an order list saved after it (the draft autosaves once voice has filled it in).
+      return found(db.orderForm.findFirst({ where: { organizationId: auth.orgId, site: sites, updatedAt: { gte: fill.createdAt } }, select }));
+    })(),
     bols ? found(db.billOfLading.findFirst({ where: { AND: [bols, { direction: 'OUTBOUND', title: { not: null } }, when('createdAt')] }, select })) : no,
     found(db.purchaseOrder.findFirst({ where: { AND: [pos, { shipDirect: true }, sent] }, select })),
     found(db.purchaseOrder.findFirst({ where: { AND: [pos, { deliverToYardId: { not: null } }, sent] }, select })),
@@ -248,5 +289,5 @@ async function actionsDone(auth: AuthContext, when: When, legacy: boolean): Prom
     old.send,
     old.invoice,
   ]);
-  return { loadBoard, poShip: poShip || send, poYard: poYard || po, yard, ship, site, stockCheck, approve: approve || invoice, reject, orderSheet: order };
+  return { placeOrder, voiceOrder, loadBoard, poShip: poShip || send, poYard: poYard || po, yard, ship, site, stockCheck, approve: approve || invoice, reject, orderSheet: order };
 }

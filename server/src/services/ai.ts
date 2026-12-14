@@ -33,6 +33,7 @@ import { claudeToolCall, transcribeAudio, type ClaudeContent } from '../integrat
 import { sendEmail } from '../integrations/email';
 import { accessibleCompanyIds } from './access';
 import { todayLocal } from './project';
+import { markWordsUsed, promptWords, transcriptionHints } from './voice-memory';
 
 const n = (d: { toString(): string } | null | undefined) => (d == null ? 0 : Number(d));
 const monthOf = (d = new Date()) => todayLocal(d).slice(0, 7);
@@ -267,6 +268,17 @@ async function resolveAccess(auth: AuthContext, screen: AiScreen, companyId: str
   return { ok: false as const, reason: 'No Claude API key yet. An admin can add one under Admin › AI.' };
 }
 
+/**
+ * Can this person use voice on this screen right now? (The guided course asks about order lists.)
+ * `noKey`: there's no Claude key at all — no organization key, and no platform key on this server.
+ */
+export async function voiceAccess(auth: AuthContext, screen: AiScreen): Promise<{ ok: boolean; reason: string | null; noKey: boolean }> {
+  const a = await resolveAccess(auth, screen, auth.companyId);
+  if (a.ok) return { ok: true, reason: null, noKey: false };
+  const c = await config(auth.orgId);
+  return { ok: false, reason: a.reason, noKey: !c.apiKeyEncrypted && !env().PLATFORM_ANTHROPIC_API_KEY };
+}
+
 export async function aiStatus(auth: AuthContext): Promise<AiStatus> {
   const c = await config(auth.orgId);
   const screens: AiScreen[] = [];
@@ -420,6 +432,9 @@ export async function voiceFill(auth: AuthContext, input: VoiceFillInput): Promi
       required: ['set', 'rowOps', 'summary', 'question'],
     },
   };
+  // The person's own words (voice memory) and the nicknames they and everyone use, kept small.
+  const words = await promptWords(auth);
+  const nicknames = await nicknameLines(auth);
   const describe = (f: { key: string; label: string; type: string; options?: { value: string; label: string }[]; hint?: string }) =>
     `- ${f.key} (${f.label}; ${f.type}${f.options ? `; one of: ${f.options.slice(0, 80).map((o) => (o.value === o.label ? o.value : `${o.value}=${o.label}`)).join(', ')}` : ''}${f.hint ? `; ${f.hint}` : ''})`;
   const system = [
@@ -429,7 +444,13 @@ export async function voiceFill(auth: AuthContext, input: VoiceFillInput): Promi
     'Dates are YYYY-MM-DD (resolve "tomorrow", "next Friday" from today). For choice fields use the given values exactly.',
     'Lines / rows are numbered from 1 when people speak ("line 3" = index 2). "Same as last time" means copy the matching past item.',
     'You never save or submit — the person reviews your changes.',
-  ].join('\n');
+    words.length
+      ? `This person's words (learned from their own corrections and what they taught Bowron) — use them when they fit:\n${words.map((w) => `- when they say "${w.heard}" they mean "${w.meant}"${w.field === 'any' ? '' : ` (${w.field})`}`).join('\n')}`
+      : '',
+    nicknames.length ? `Nicknames (phrase → what it means):\n${nicknames.join('\n')}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
   const user = [
     `Screen: ${schema.title}`,
     schema.fields.length ? `Fields:\n${schema.fields.map(describe).join('\n')}` : '',
@@ -453,7 +474,23 @@ export async function voiceFill(auth: AuthContext, input: VoiceFillInput): Promi
     .map((o) => ({ ...o, values: o.values ? Object.fromEntries(Object.entries(o.values).filter(([k]) => rowAllowed.has(k))) : undefined }));
   const summary = out.summary?.trim() || 'Nothing to change.';
   await db.aiRequestLog.update({ where: { id: r.logId }, data: { summary } });
+  // Words that helped this time move up the person's list (only those the answer actually used).
+  await markWordsUsed(words, input.transcript, { set, rowOps }).catch(() => 0);
   return { heard: input.transcript, summary, set, rowOps, navigate: null, question: out.question ?? null };
+}
+
+/** Nicknames for the voice prompt: everyone's and the person's own, at most 100 and ~2,000 characters. */
+async function nicknameLines(auth: AuthContext): Promise<string[]> {
+  const rows = await db.nickname.findMany({ where: { organizationId: auth.orgId, OR: [{ userId: null }, { userId: auth.userId }] }, orderBy: { createdAt: 'desc' }, take: 100, select: { phrase: true, kind: true, targetLabel: true } });
+  const out: string[] = [];
+  let used = 0;
+  for (const n of rows) {
+    const line = `- "${n.phrase}" → ${n.kind} ${n.targetLabel}`;
+    if (used + line.length > 2000) break;
+    used += line.length;
+    out.push(line);
+  }
+  return out;
 }
 
 /** "Open job 2249", "new BOL", "receive PO 1042"… → which screen to open. */
@@ -541,7 +578,9 @@ export async function transcribe(auth: AuthContext, file: File): Promise<{ text:
   if (c.sttProvider !== 'openai' || !c.sttKeyEncrypted) throw conflict('Speech-to-text isn’t set up. An admin can add it under Admin › AI, or type / use Windows key + H.');
   const access = await resolveAccess(auth, 'navigate', auth.companyId);
   if (!access.ok && access.reason !== 'Voice is turned off for this screen.') throw conflict(access.reason);
-  const text = await transcribeAudio(decrypt(c.sttKeyEncrypted), file, file.name || 'speech.webm');
+  // Bias recognition towards the words this person means and the organization's job and vendor names.
+  const hints = await transcriptionHints(auth).catch(() => '');
+  const text = await transcribeAudio(decrypt(c.sttKeyEncrypted), file, file.name || 'speech.webm', hints || undefined);
   return { text };
 }
 

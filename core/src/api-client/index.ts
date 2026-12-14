@@ -1,4 +1,8 @@
 import type {
+  VoiceMemoryInput,
+  VoiceMemoryList,
+  VoiceMemoryPair,
+  VoiceMemoryView,
   ApiMeta,
   CourseLookKey,
   CourseView,
@@ -573,6 +577,17 @@ export function createApi(opts: ApiClientOptions) {
       transcribe: (audio: Blob) => upload<{ text: string }>('/ai/transcribe', audio, 'speech.webm'),
       readQuote: (file: Blob, fileName: string, companyId?: string) => upload<QuoteScanResult>(`/ai/quote${companyId ? `?companyId=${enc(companyId)}` : ''}`, file, fileName),
       readInvoice: (file: Blob, fileName: string, companyId?: string) => upload<InvoiceScanResult>(`/ai/invoice${companyId ? `?companyId=${enc(companyId)}` : ''}`, file, fileName),
+      /** "My voice words": the signed-in person's own list (nobody else's) */
+      voiceMemory: {
+        list: () => get<VoiceMemoryList>('/ai/voice-memory'),
+        add: (input: VoiceMemoryInput) => post<VoiceMemoryView>('/ai/voice-memory', input),
+        update: (id: string, input: VoiceMemoryInput) => patch<VoiceMemoryView>(`/ai/voice-memory/${enc(id)}`, input),
+        remove: (id: string) => del<{ ok: true }>(`/ai/voice-memory/${enc(id)}`),
+        removeAll: () => del<{ deleted: number }>('/ai/voice-memory'),
+        setLearn: (learn: boolean) => put<{ learn: boolean }>('/ai/voice-memory/settings', { learn }),
+        /** What the person corrected after a voice fill (sent when they save) */
+        learn: (pairs: VoiceMemoryPair[]) => post<{ learned: number; off: boolean }>('/ai/voice-memory/learn', { pairs }),
+      },
     },
     purchaseOrders: {
       list: (f: { show?: 'open' | 'drafts' | 'approval' | 'overdue' | 'all'; q?: string; siteId?: string; equipmentId?: string; companyId?: string | null } = {}) =>

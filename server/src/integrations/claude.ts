@@ -67,13 +67,24 @@ async function realToolCall(c: ClaudeToolCall): Promise<ClaudeReply> {
   throw new Error('Claude did not return the expected answer. Try again, or pick another model under Admin › AI.');
 }
 
-/** Whisper (OpenAI) speech-to-text, for devices that can't do it themselves. */
-async function realTranscribe(apiKey: string, audio: Blob, fileName: string): Promise<string> {
+/** Always in the speech-to-text prompt: the trade words most often misheard. */
+export const TRANSCRIBE_BASE_PROMPT = 'Construction materials: rebar, 20M, 15M, tie wire, form ply, pipe pile, H-pile, culvert, geotextile, BOL, PO, yard, job number.';
+/** Whisper reads only about 224 tokens of prompt: the whole prompt stays under this many characters. */
+export const TRANSCRIBE_PROMPT_MAX_CHARS = 800;
+
+/** The prompt sent with a recording: the trade words, then this person's words and names (cut to fit). */
+export function transcribePrompt(hints?: string): string {
+  const extra = hints?.replace(/\s+/g, ' ').trim();
+  return (extra ? `${TRANSCRIBE_BASE_PROMPT} Names and words: ${extra}.` : TRANSCRIBE_BASE_PROMPT).slice(0, TRANSCRIBE_PROMPT_MAX_CHARS);
+}
+
+/** Whisper (OpenAI) speech-to-text, for devices that can't do it themselves. `hints` bias it towards these words. */
+async function realTranscribe(apiKey: string, audio: Blob, fileName: string, hints?: string): Promise<string> {
   const form = new FormData();
   form.append('file', audio, fileName);
   form.append('model', 'whisper-1');
   form.append('language', 'en');
-  form.append('prompt', 'Construction materials: rebar, 20M, 15M, tie wire, form ply, pipe pile, H-pile, culvert, geotextile, BOL, PO, yard, job number.');
+  form.append('prompt', transcribePrompt(hints));
   const res = await fetch('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: `Bearer ${apiKey}` }, body: form });
   if (!res.ok) throw new Error(`Speech-to-text failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
   const body = (await res.json()) as { text?: string };
@@ -84,7 +95,7 @@ let toolCall = realToolCall;
 let transcribeImpl = realTranscribe;
 
 export const claudeToolCall = (c: ClaudeToolCall) => toolCall(c);
-export const transcribeAudio = (apiKey: string, audio: Blob, fileName: string) => transcribeImpl(apiKey, audio, fileName);
+export const transcribeAudio = (apiKey: string, audio: Blob, fileName: string, hints?: string) => transcribeImpl(apiKey, audio, fileName, hints);
 
 /** Tests only: answer Claude calls without the network. */
 export function setClaudeForTests(fn: typeof realToolCall | null, transcribe?: typeof realTranscribe | null) {

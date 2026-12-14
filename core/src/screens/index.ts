@@ -8,6 +8,7 @@ export { ContactsScreen, ContactEditScreen } from './contacts';
 export { CompaniesScreen, CompanyEditScreen } from './companies';
 export { UsersScreen, InviteUserScreen, UserEditScreen } from './users';
 export { AccountScreen } from './account';
+export { VoiceWordsScreen } from './voice-words';
 export { MoreScreen } from './more';
 export { PlatformScreen } from './platform';
 export { OrdersScreen } from './orders';

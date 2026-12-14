@@ -13,7 +13,9 @@ import { env } from '../src/lib/env';
 import { resetRateLimits } from '../src/lib/rate-limit';
 import { sendEmail } from '../src/integrations/email';
 import { setClaudeForTests } from '../src/integrations/claude';
-import { saveAiSettings } from '../src/services/ai';
+import { aiStatus, saveAiSettings, voiceFill } from '../src/services/ai';
+import { getCourse, VOICE_OFF_NOTE } from '../src/services/course';
+import { trialAuth } from '../src/services/sandbox-sample';
 import { receiveInvoice, saveAccountingSettings } from '../src/services/ap';
 import { recordArPayment, saveArInvoice, saveCustomer, sendArInvoice } from '../src/services/accounting';
 import { requestLoginCode, verifyLoginCode } from '../src/services/auth';
@@ -44,6 +46,7 @@ import {
   pendingSignupKey,
   SIGNUPS_PER_IP_PER_HOUR,
   TRIALS_FULL_MESSAGE,
+  TRIAL_AI_FALLBACK_CAP_CAD,
 } from '../src/services/sandbox';
 import { setSampleDataMode } from '../src/services/sandbox-sample';
 import { createInvite } from '../src/services/users';
@@ -291,6 +294,40 @@ describe('trial sign-up', () => {
     // Order and yard emails for the made-up companies go to the person trying Bowron only.
     const recipients = await db.companyEmailRecipient.findMany({ where: { company: { organizationId: o.id } } });
     expect(new Set(recipients.map((r) => r.email))).toEqual(new Set([e]));
+  });
+
+  it('a new trial is ready for voice: the platform key allowed with a 3 CAD monthly cap, AI on, order lists switched on for its admin', async () => {
+    const t = await trial({ name: 'Val Voice', email: email() });
+    const o = await db.organization.findUniqueOrThrow({ where: { id: t.organizationId } });
+    expect(TRIAL_AI_FALLBACK_CAP_CAD).toBe(3);
+    expect([o.aiFallbackEnabled, Number(o.aiFallbackMonthlyCapCad)]).toEqual([true, 3]);
+    const cfg = await db.aiConfig.findUniqueOrThrow({ where: { organizationId: t.organizationId } });
+    expect([cfg.enabled, cfg.apiKeyEncrypted, cfg.sttProvider]).toEqual([true, null, null]);
+    expect(await db.aiToggle.findMany({ where: { organizationId: t.organizationId }, select: { companyId: true, role: true, screen: true, enabled: true } })).toEqual([{ companyId: null, role: 'ADMIN', screen: 'order', enabled: true }]);
+    const auth = await trialAuth(t.organizationId, t.userId);
+
+    // This sandbox server has no platform key: voice is off, and the course says so (the step is optional).
+    const before = env().PLATFORM_ANTHROPIC_API_KEY;
+    expect(before).toBeFalsy();
+    expect((await aiStatus(auth)).available).toBe(false);
+    const step = (await getCourse(auth)).steps.find((x) => x.key === 'voiceOrder')!;
+    expect(step).toMatchObject({ optional: true, note: VOICE_OFF_NOTE });
+
+    // With the platform key on the server, voice works on order lists, on that key (never a real call here).
+    try {
+      env().PLATFORM_ANTHROPIC_API_KEY = 'sk-ant-platform-key-for-tests-0000000000';
+      const status = await aiStatus(auth);
+      expect(status.available).toBe(true);
+      expect(status.screens).toContain('order');
+      expect((await getCourse(auth)).steps.find((x) => x.key === 'voiceOrder')).toMatchObject({ optional: false, note: null });
+      const keys: string[] = [];
+      setClaudeForTests(async (c) => (keys.push(c.apiKey), { input: { set: {}, rowOps: [], summary: 'ok', question: null }, inputTokens: 10, outputTokens: 5 }));
+      await voiceFill(auth, { transcript: 'ten 25M rebar', schema: { screen: 'order', title: 'Order list', fields: [], rows: null }, current: { values: {}, rows: [] } });
+      expect(keys).toEqual(['sk-ant-platform-key-for-tests-0000000000']);
+      expect((await db.aiRequestLog.findFirstOrThrow({ where: { organizationId: t.organizationId } })).usedPlatformKey).toBe(true);
+    } finally {
+      env().PLATFORM_ANTHROPIC_API_KEY = before;
+    }
   });
 
   it('answers an existing account exactly like a new email, and only signs them in', async () => {

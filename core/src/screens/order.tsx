@@ -8,7 +8,7 @@ import { formatCad, formatQty } from '../domain/inventory';
 import { displayPoNumber, formatLineNo, poFileName, poRef } from '../domain/numbering';
 import { checkDraftRows, describeRowErrors } from '../domain/order-validation';
 import { canCancelLine, LINE_STATUS_LABELS, ORDER_STATUS_LABELS, type LineStatus } from '../domain/status';
-import { emptyDraftRow, isBlankRow, type DraftRow, type OrderDetail, type OrderEmailStatus, type OrderLineView, type RowErrors } from '../models';
+import { emptyDraftRow, isBlankRow, type DraftRow, type OrderDetail, type OrderEmailStatus, type OrderLineView, type RowErrors, type VoiceMemoryField } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
 import { Badge, Button, ButtonLink, Card, ConfirmDialog, ErrorBanner, focusFirstError, FormErrorSummary, Notice, PageHeader, PageLoading, TextArea, TextField, cx } from '../ui/components';
@@ -17,7 +17,7 @@ import { DraftGrid, withTrailingBlank } from '../ui/order-grid';
 import { useAuthed, useLive } from '../ui/session';
 import { useItemSuggestions } from '../ui/suggest';
 import { DropZone } from '../ui/drop-zone';
-import { applyRowOps, str, VoiceButton } from '../ui/voice';
+import { applyRowOps, str, tagVoiceRow, untagVoiceRows, useVoiceLearning, VoiceButton } from '../ui/voice';
 import { ExportButtons } from '../ui/export';
 import { useCourseSeen } from './course';
 import { ShipmentList } from './schedule';
@@ -78,6 +78,9 @@ export function OrderScreen() {
   );
 }
 
+/** Order-list text fields voice can learn the person's words for (what they say → what they mean). */
+const ORDER_VOICE_FIELDS: Record<string, VoiceMemoryField> = { description: 'description', uom: 'uom' };
+
 function PdfButtons({ order }: { order: OrderDetail }) {
   const { api } = useAuthed();
   const platform = usePlatform();
@@ -134,7 +137,23 @@ function DraftEditor({
   const lineCount = rows.filter((r) => !isBlankRow(r)).length;
   const errors = showErrors ? { ...serverErrors, ...check.errors } : {};
 
-  const toSave = useCallback(() => ({ rows: rows.slice(0, -1), notes: notes.trim() || null }), [rows, notes]);
+  // Rows keep a note of what voice filled in (in memory only, never saved).
+  const toSave = useCallback(() => ({ rows: untagVoiceRows(rows.slice(0, -1)), notes: notes.trim() || null }), [rows, notes]);
+
+  // Voice memory: when the person leaves the draft (submitted, or gone elsewhere), the fields voice
+  // filled in that they then changed are remembered, so voice gets their words right next time.
+  // Not for a deleted draft. (Only learning from what's left at the end skips the in-between typing.)
+  const learnVoice = useVoiceLearning(ORDER_VOICE_FIELDS);
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  const skipLearning = useRef(false);
+  useEffect(() => {
+    skipLearning.current = false;
+    return () => {
+      if (!skipLearning.current) learnVoice(rowsRef.current);
+      skipLearning.current = true;
+    };
+  }, [learnVoice]);
 
   const flush = useCallback(async () => {
     setSaveState('saving');
@@ -179,6 +198,7 @@ function DraftEditor({
 
   const remove = useAction(async () => {
     await api.orders.remove(order.id);
+    skipLearning.current = true;
     router.replace(paths.orders(order.siteId));
   });
 
@@ -242,7 +262,12 @@ function DraftEditor({
               });
               if (r.set.notes !== undefined) setNotes(str(r.set.notes));
               const base = rows.slice(0, -1).filter((x) => !isBlankRow(x));
-              setRows(withTrailingBlank(applyRowOps(base, r.rowOps, (row, v) => ({ ...row, ...map(v) }), (v) => ({ ...emptyDraftRow(initials), ...map(v) })), initials));
+              // Each row notes what voice put in it, so a later fix can be learned (voice memory).
+              const voiced = (row: DraftRow, v: Record<string, string | number | boolean | null>) => {
+                const m = map(v);
+                return tagVoiceRow({ ...row, ...m }, m, ORDER_VOICE_FIELDS);
+              };
+              setRows(withTrailingBlank(applyRowOps(base, r.rowOps, voiced, (v) => voiced(emptyDraftRow(initials), v)), initials));
               setDirty(true);
             },
             snapshot: () => ({ rows, notes }),

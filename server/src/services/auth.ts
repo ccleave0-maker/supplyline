@@ -218,6 +218,8 @@ export async function deleteOwnAccount(auth: AuthContext): Promise<void> {
     await tx.siteMembership.deleteMany({ where: { userId: auth.userId } });
     await tx.deviceRegistration.deleteMany({ where: { userId: auth.userId } });
     await tx.mailboxConnection.deleteMany({ where: { userId: auth.userId } });
+    // Their own words for voice are personal: they go with the account.
+    await tx.voiceMemory.deleteMany({ where: { userId: auth.userId } });
     await tx.loginCode.deleteMany({ where: { email: auth.email } });
     await audit(tx, auth, 'user.deleted_self', 'User', auth.userId);
   });
