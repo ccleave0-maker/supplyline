@@ -7,10 +7,10 @@ import { paths } from '../routes';
  */
 type AreaPreset = { id: string; name: string; icon: string; items: string[] }[];
 export const DEFAULT_AREAS: AreaPreset = [
-  { id: 'project', name: 'Project', icon: '🏗', items: [paths.orders(), paths.procurement(), paths.compliance(), paths.sites(), paths.meetings(), paths.actionItems()] },
+  { id: 'project', name: 'Project', icon: '🏗', items: [paths.myJobs(), paths.orders(), paths.procurement(), paths.compliance(), paths.sites(), paths.meetings(), paths.actionItems()] },
   { id: 'yard', name: 'Yard', icon: '🏭', items: [paths.yard(), paths.bols(), paths.loadBoard(), paths.loadBuilder(), paths.schedule(), paths.equipment(), paths.locations()] },
   { id: 'hq', name: 'HQ', icon: '🏢', items: [paths.reports(), paths.reportBuilder(), paths.activity(), paths.contacts(), paths.emails()] },
-  { id: 'procurement', name: 'Procurement', icon: '🛒', items: [paths.pos(), paths.ap(), paths.ar()] },
+  { id: 'procurement', name: 'Procurement', icon: '🛒', items: [paths.pos(), paths.repository(), paths.ap(), paths.ar()] },
   { id: 'admin', name: 'Admin', icon: '⚙', items: [] },
 ];
 
@@ -20,7 +20,7 @@ export const DEFAULT_AREAS: AreaPreset = [
  */
 export const SUGGESTED_AREAS: AreaPreset = DEFAULT_AREAS.map((a) => {
   const moved = [paths.procurement(), paths.emails()];
-  if (a.id === 'procurement') return { ...a, items: [paths.procurement(), paths.pos(), paths.emails(), paths.ap(), paths.ar()] };
+  if (a.id === 'procurement') return { ...a, items: [paths.procurement(), paths.pos(), paths.repository(), paths.emails(), paths.ap(), paths.ar()] };
   return { ...a, items: a.items.filter((h) => !moved.includes(h)) };
 });
 const isAdminHref = (href: string) => href.startsWith('/admin') || href.startsWith('/platform') || href.startsWith('/account/billing');

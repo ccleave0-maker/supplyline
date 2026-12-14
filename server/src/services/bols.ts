@@ -721,7 +721,8 @@ export async function receiveBol(auth: AuthContext, id: string, input: ReceiveBo
             finalSiteId: l.sourceLot.finalSiteId,
             locationId: stop.locationId,
             equipmentId: l.sourceLot.equipmentId,
-            purchaseOrderLineId: l.sourceLot.purchaseOrderLineId,
+            // Keeps the PO line it came from (resolved on the BOL line, e.g. from a yard receipt), so later legs still link to the PO.
+            purchaseOrderLineId: l.purchaseOrderLineId ?? l.sourceLot.purchaseOrderLineId,
             status: l.sourceLot.finalSiteId ? lotStatusAt(stop.location, l.sourceLot.finalSiteId) : 'IN_STOCK',
             source: b.direction === 'RETURN' ? 'RETURN' : 'TRANSFER',
             siteReceiptLineId: rl.id,

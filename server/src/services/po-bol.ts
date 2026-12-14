@@ -168,12 +168,46 @@ export async function shipDirectFromPo(auth: AuthContext, poId: string): Promise
 // ---------------------------------------------------------------------------
 // The PO on Bowron's own load board (when the vendor isn't arranging shipping)
 // ---------------------------------------------------------------------------
-/** Where the PO's material goes: its delivery yard, else the job's ship-to (or the job). */
-async function destinationOf(po: { deliverToYardId: string | null; shipToLocationId: string | null; siteId: string | null }) {
-  if (po.deliverToYardId) return db.shippingLocation.findFirst({ where: { siteId: po.deliverToYardId }, select: { id: true, businessName: true } });
-  if (po.shipToLocationId) return db.shippingLocation.findUnique({ where: { id: po.shipToLocationId }, select: { id: true, businessName: true } });
-  if (po.siteId) return db.shippingLocation.findFirst({ where: { siteId: po.siteId }, select: { id: true, businessName: true } });
+type DestinationPo = { deliverToYardId: string | null; shipToLocationId: string | null; siteId: string | null };
+/** The rule for where a PO's material goes: its delivery yard, else the job's ship-to location, else the job. */
+function destinationRule(po: DestinationPo): { siteId: string } | { locationId: string } | null {
+  if (po.deliverToYardId) return { siteId: po.deliverToYardId };
+  if (po.shipToLocationId) return { locationId: po.shipToLocationId };
+  if (po.siteId) return { siteId: po.siteId };
   return null;
+}
+
+/** Where the PO's material goes: its delivery yard, else the job's ship-to (or the job). */
+export async function destinationOf(po: DestinationPo) {
+  const rule = destinationRule(po);
+  if (!rule) return null;
+  if ('locationId' in rule) return db.shippingLocation.findUnique({ where: { id: rule.locationId }, select: { id: true, businessName: true } });
+  return db.shippingLocation.findFirst({ where: { siteId: rule.siteId }, select: { id: true, businessName: true } });
+}
+
+export interface PoDestination {
+  id: string;
+  businessName: string;
+  address: string | null;
+  kind: 'YARD' | 'SHIP_TO' | 'JOB';
+}
+
+/** destinationOf for many POs at once (same rule), keyed by PO id, with the address. */
+export async function destinationsOf<P extends DestinationPo & { id: string }>(pos: P[]): Promise<Map<string, PoDestination>> {
+  const rules = pos.map((p) => [p, destinationRule(p)] as const);
+  const siteIds = [...new Set(rules.flatMap(([, r]) => (r && 'siteId' in r ? [r.siteId] : [])))];
+  const locIds = [...new Set(rules.flatMap(([, r]) => (r && 'locationId' in r ? [r.locationId] : [])))];
+  const select = { id: true, siteId: true, businessName: true, address: true, city: true, province: true } as const;
+  const locs = siteIds.length || locIds.length ? await db.shippingLocation.findMany({ where: { OR: [{ siteId: { in: siteIds } }, { id: { in: locIds } }] }, select }) : [];
+  const out = new Map<string, PoDestination>();
+  for (const [p, r] of rules) {
+    if (!r) continue;
+    const loc = 'locationId' in r ? locs.find((l) => l.id === r.locationId) : locs.find((l) => l.siteId === r.siteId);
+    if (!loc) continue;
+    const kind = p.deliverToYardId ? 'YARD' : 'locationId' in r ? 'SHIP_TO' : 'JOB';
+    out.set(p.id, { id: loc.id, businessName: loc.businessName, address: [loc.address, loc.city, loc.province].filter(Boolean).join(', ') || null, kind });
+  }
+  return out;
 }
 
 /** The loads made for a PO, and where it stands: on the load board, shipped, delivered. */

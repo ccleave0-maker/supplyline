@@ -116,6 +116,14 @@ import type {
   PoApprovalInput,
   PoDashboard,
   PoDetail,
+  CostCodeUpdateInput,
+  JobCostsView,
+  MissingInvoiceInput,
+  MissingInvoiceResult,
+  MyJob,
+  RepositoryQuery,
+  RepositoryResult,
+  UnmatchedInvoice,
   PoNumbering,
   PoNumberingView,
   PoNumberSuggestion,
@@ -825,7 +833,20 @@ export function createApi(opts: ApiClientOptions) {
       list: (companyId: string, siteId?: string) => get<CostCodeItem[]>(`/companies/${enc(companyId)}/cost-codes`, { siteId }),
       create: (companyId: string, input: CostCodeInput) => post<CostCodeItem>(`/companies/${enc(companyId)}/cost-codes`, input),
       remove: (companyId: string, id: string) => del<{ ok: true }>(`/companies/${enc(companyId)}/cost-codes/${enc(id)}`),
+      /** Change a code's description or category */
+      update: (companyId: string, id: string, input: CostCodeUpdateInput) => patch<CostCodeItem>(`/companies/${enc(companyId)}/cost-codes/${enc(id)}`, input),
     },
+    /** Order & invoice repository (company-wide, or one job with siteId) */
+    repository: {
+      list: (f: RepositoryQuery = {}) => get<RepositoryResult>('/repository', { ...f, status: f.status?.join(',') || undefined } as Query),
+      unmatched: (f: { companyId?: string | null; q?: string } = {}) => get<UnmatchedInvoice[]>('/repository/unmatched', f),
+      /** "Missing invoice": email the vendor asking for it */
+      requestInvoice: (poId: string, input: MissingInvoiceInput = {}) => post<MissingInvoiceResult>(`/purchase-orders/${enc(poId)}/request-invoice`, input),
+    },
+    /** PM view of a job: "Job costs & materials" */
+    jobCosts: (siteId: string) => get<JobCostsView>(`/sites/${enc(siteId)}/job-costs`),
+    /** Jobs I'm the project manager of */
+    myJobs: () => get<MyJob[]>('/me/jobs'),
     yard: {
       stockChecks: () => get<StockCheckOrder[]>('/yard/stock-check'),
       stockCheck: (orderId: string) => get<StockCheckOrder>(`/yard/stock-check/${enc(orderId)}`),

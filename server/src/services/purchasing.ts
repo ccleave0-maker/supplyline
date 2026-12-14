@@ -4,7 +4,7 @@
 // closing, and supplier follow-ups / yard "has it arrived?" prompts.
 
 import QRCode from 'qrcode';
-import { counterKeys, displayPoNumber, isHeldPoNumber, poFileName, poRef, poTotals, printedPoNumber, qrPayload, taxProfile } from '@supplyline/core/domain';
+import { counterKeys, displayPoNumber, isHeldPoNumber, poFileName, poRef, poTotals, printedPoNumber, qrPayload, sameVendor, taxProfile } from '@supplyline/core/domain';
 import { formatListLabel } from '@supplyline/core/domain';
 import {
   DEFAULT_PURCHASING,
@@ -110,6 +110,52 @@ export async function requireSupplierEmail(po: SupplierRef, tx: Tx | typeof db =
   );
 }
 
+/** A contact that may get invoice emails: an org-wide Contact with “Send invoice rejections to this person” ticked. */
+export interface ApContactRef {
+  id: string;
+  name: string;
+  businessName: string | null;
+  email: string | null;
+}
+
+/** The vendor's accounts contact: one of `apContacts` that is the vendor's own contact, or has the vendor's name. */
+export function vendorApContact(apContacts: ApContactRef[], vendor: { name: string | null | undefined; contactId?: string | null }): ApContactRef | null {
+  return apContacts.find((c) => (vendor.contactId && c.id === vendor.contactId) || sameVendor(c.businessName ?? c.name, vendor.name ?? null)) ?? null;
+}
+
+/** Accounts contacts in the organization (load once, then pick per vendor with vendorApContact). */
+export const apContactsOf = (organizationId: string, tx: Tx | typeof db = db): Promise<ApContactRef[]> =>
+  tx.contact.findMany({ where: { organizationId, active: true, isApContact: true }, select: { id: true, name: true, businessName: true, email: true } });
+
+export type InvoiceContactVia = 'AP_CONTACT' | 'SUPPLIER_CONTACT' | 'VENDOR_CONTACT';
+export interface InvoiceContact {
+  email: string;
+  name: string | null;
+  via: InvoiceContactVia;
+}
+
+/**
+ * Who at the vendor gets invoice questions (a missing-invoice request, a rejection letter): the
+ * vendor's accounts contact, else the PO's supplier contact, else the vendor's contact — the first
+ * of them with an email address. null when none has one (hold the email for review).
+ */
+export async function supplierInvoiceContactFor(
+  p: { organizationId: string; supplierContactId?: string | null; vendor: { name: string | null; contactId?: string | null } | null; vendorName?: string | null },
+  tx: Tx | typeof db = db,
+  apContacts?: ApContactRef[],
+): Promise<InvoiceContact | null> {
+  const vendor = p.vendor ?? { name: p.vendorName ?? null, contactId: null };
+  const ap = vendorApContact(apContacts ?? (await apContactsOf(p.organizationId, tx)), vendor);
+  if (ap?.email) return { email: ap.email, name: ap.name, via: 'AP_CONTACT' };
+  const ids = [p.supplierContactId, vendor.contactId].filter((x): x is string => !!x);
+  const people = ids.length ? await tx.contact.findMany({ where: { id: { in: ids }, organizationId: p.organizationId }, select: { id: true, name: true, email: true } }) : [];
+  const supplier = people.find((c) => c.id === p.supplierContactId);
+  if (supplier?.email) return { email: supplier.email, name: supplier.name, via: 'SUPPLIER_CONTACT' };
+  const own = people.find((c) => c.id === vendor.contactId);
+  if (own?.email) return { email: own.email, name: own.name, via: 'VENDOR_CONTACT' };
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Loading and views
 // ---------------------------------------------------------------------------
@@ -145,17 +191,33 @@ async function loadPo(auth: AuthContext, id: string): Promise<PoFull> {
   return po;
 }
 
-const targetLabel = (po: Pick<PoFull, 'site' | 'equipment'>) =>
+/** "JOB#2249 Job A" or "Unit EX-101 · 320 excavator". */
+export const targetLabel = (po: { site: { jobNumber: string; name: string } | null; equipment: { unitNumber: string; description: string } | null }) =>
   po.site ? `JOB#${po.site.jobNumber} ${po.site.name}` : po.equipment ? `Unit ${po.equipment.unitNumber} · ${po.equipment.description}` : '—';
 
+type Dec = { toString(): string } | null;
+/** What working out a PO's tax and totals needs (a full PO, or a narrow select of one). */
+export interface TaxedPo {
+  status: string;
+  taxProvince: string | null;
+  pstExempt: boolean;
+  gstRate: Dec;
+  pstRate: Dec;
+  hstRate: Dec;
+  site: { province: string | null; pstExempt: boolean } | null;
+  equipment: { pstExempt: boolean } | null;
+  deliverTo: { province: string | null } | null;
+  lines: { qty: { toString(): string }; unitCost: Dec }[];
+}
+
 /** Tax: the job's province and exemption; equipment uses its own exemption and the delivery province. */
-function liveTax(po: Pick<PoFull, 'site' | 'equipment' | 'deliverTo'>) {
+function liveTax(po: Pick<TaxedPo, 'site' | 'equipment' | 'deliverTo'>) {
   if (po.site) return { ...taxProfile(po.site.province, po.site.pstExempt), pstExempt: po.site.pstExempt };
   const exempt = po.equipment?.pstExempt ?? false;
   return { ...taxProfile(po.deliverTo?.province ?? 'BC', exempt), pstExempt: exempt };
 }
 
-function rates(po: PoFull) {
+function rates(po: Omit<TaxedPo, 'lines'>) {
   if (po.status === 'DRAFT' || po.status === 'PENDING_APPROVAL' || po.gstRate == null) {
     const t = liveTax(po);
     return { province: t.province, gstRate: t.gstRate, pstRate: t.pstRate, hstRate: t.hstRate, pstExempt: t.pstExempt, label: t.label };
@@ -172,14 +234,16 @@ function receivedState(po: PoFull): PoSummary['received'] {
   return got.some(([r]) => r > 0) ? 'PART' : 'NONE';
 }
 
-function canSeePrices(auth: AuthContext, po: Pick<PoFull, 'company' | 'site'>) {
+/** Who may see a PO's prices: procurement, the company's price roles, and the job's PM. */
+export function canSeePrices(auth: AuthContext, po: { company: { settings: unknown }; site: { projectManagerId: string | null } | null }) {
   return can(auth, 'procurement:work') || auth.roles.some((r) => priceRolesOf(po.company.settings).includes(r)) || po.site?.projectManagerId === auth.userId;
 }
 function canApprove(auth: AuthContext, po: Pick<PoFull, 'site'>) {
   return isAdmin(auth) || (!!po.site && po.site.projectManagerId === auth.userId);
 }
 
-function totalsOf(po: PoFull) {
+/** The PO's subtotal, taxes and total (rates fixed when it was issued; live from the job before that). */
+export function totalsOf(po: TaxedPo) {
   const r = rates(po);
   return poTotals(po.lines.map((l) => ({ qty: n(l.qty), unitCost: l.unitCost == null ? null : n(l.unitCost) })), r);
 }

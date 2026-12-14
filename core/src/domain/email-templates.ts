@@ -111,6 +111,16 @@ export const EMAIL_TEMPLATES: EmailTemplateDef[] = [
     vars: ['invoiceNumber', 'total', 'poRef', 'reason', 'vendorContact', 'senderName', 'companyName'],
   },
   {
+    key: 'AP_MISSING_INVOICE',
+    label: 'Invoice request – to the vendor (missing invoice)',
+    audience: 'The vendor’s accounts contact, else the PO’s supplier contact, else the vendor contact',
+    mode: 'AUTO',
+    subject: 'Invoice request – PO {{poNumber}} – {{companyName}}',
+    body:
+      'Hello {{vendorContact}},\n\nWe have not yet received your invoice for purchase order {{poNumber}} ({{target}}), for {{amount}}.\n{{note}}\n\nCould you please send the invoice, or let us know when we can expect it? If it has already been sent, a copy to this address would be appreciated.\n\nThank you,\n{{senderName}}\n{{companyName}}',
+    vars: ['poNumber', 'target', 'amount', 'vendorName', 'vendorContact', 'note', 'senderName', 'companyName', 'link'],
+  },
+  {
     key: 'AR_INVOICE',
     label: 'Our invoice to a customer',
     audience: 'Customer',

@@ -42,7 +42,8 @@ const money = (x: number) => x.toLocaleString('en-CA', { style: 'currency', curr
 // ---------------------------------------------------------------------------
 // Subcontractor holdback (project area)
 // ---------------------------------------------------------------------------
-async function jobGuard(auth: AuthContext, siteId: string, edit: boolean) {
+/** A job's money and materials: admins, procurement / PO viewers, AP and the job's PM (edit: budget editors, AP and the PM). */
+export async function jobGuard(auth: AuthContext, siteId: string, edit: boolean) {
   const site = await assertSiteVisible(auth, siteId);
   if (site.type !== 'JOB') throw badRequest('This is for jobs / projects.');
   const allowed = edit ? can(auth, 'budget:edit') || can(auth, 'ap:work') || site.projectManagerId === auth.userId : can(auth, 'po:view') || can(auth, 'ap:work') || site.projectManagerId === auth.userId;

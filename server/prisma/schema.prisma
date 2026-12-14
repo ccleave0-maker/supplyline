@@ -584,6 +584,8 @@ model CostCode {
   code        String
   description String?
   active      Boolean @default(true)
+  /// Groups codes for the order & invoice repository ("Concrete", "Rebar"…); none = "Uncategorised"
+  category    String?
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
   site    Site?   @relation(fields: [siteId], references: [id], onDelete: Cascade)
@@ -1410,6 +1412,8 @@ model EmailOutbox {
   sentAt            DateTime?
 
   @@index([status, createdAt])
+  /// Emails about one record (e.g. "invoice requested" on a PO in the repository)
+  @@index([relatedType, relatedId])
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Feed, notifications, audit â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€

@@ -66,6 +66,8 @@ export interface Me {
   isolateUnits?: boolean;
   /** Authenticator app (two-step sign-in) */
   mfa?: import('./security').MfaStatus;
+  /** The project manager of at least one job (shows “My jobs”) */
+  managesJobs?: boolean;
 }
 
 export interface AuthResult {
