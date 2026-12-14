@@ -15,9 +15,9 @@
     "@capacitor/core": "^8.7.1",
     "@supplyline/core": "workspace:*",
     "@supplyline/platform": "workspace:*",
-    "next": "16.4.6",
-    "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.7.1",
