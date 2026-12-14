@@ -73,7 +73,11 @@ export async function restoreDeleted(auth: AuthContext, id: string) {
       case 'CUSTOM_COLUMN': {
         const { values, ...col } = s;
         await tx.customColumn.create({ data: col as never });
-        if (Array.isArray(values) && values.length) await tx.customValue.createMany({ data: values as never });
+        // Values typed on order lines that have since been removed can't come back: skip them.
+        const all = (Array.isArray(values) ? values : []) as { orderLineId: string }[];
+        const lines = all.length ? new Set((await tx.orderLine.findMany({ where: { id: { in: [...new Set(all.map((v) => v.orderLineId))] } }, select: { id: true } })).map((l) => l.id)) : new Set<string>();
+        const kept = all.filter((v) => lines.has(v.orderLineId));
+        if (kept.length) await tx.customValue.createMany({ data: kept as never });
         break;
       }
       case 'CONTACT': {
