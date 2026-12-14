@@ -127,6 +127,28 @@ export interface ApInvoiceLineView {
   poLineLabel: string | null;
 }
 
+export type RejectionRecipientSource = 'AP_CONTACT' | 'PO_SUPPLIER' | 'VENDOR_CONTACT';
+export const REJECTION_RECIPIENT_LABELS: Record<RejectionRecipientSource, string> = {
+  AP_CONTACT: 'the vendor’s accounts contact',
+  PO_SUPPLIER: 'the PO’s “Ordered with” contact',
+  VENDOR_CONTACT: 'the vendor’s contact',
+};
+export interface RejectionRecipient {
+  name: string;
+  email: string;
+  source: RejectionRecipientSource;
+}
+
+/**
+ * The rejection letter to the vendor: SENT (to / at), HELD in Emails to review, NO_EMAIL (held: no
+ * supplier email address on file), FAILED, HANDLED outside Bowron (mailed / by hand), or NONE yet.
+ */
+export interface RejectionLetterState {
+  state: 'SENT' | 'HELD' | 'NO_EMAIL' | 'FAILED' | 'HANDLED' | 'NONE';
+  to: string | null;
+  at: string | null;
+}
+
 export interface ApInvoiceDetail extends ApInvoiceSummary {
   /** Receiving reports for its PO (yard and site receipts) — check them before approving */
   receivingReports: { id: string; label: string; url: string; at: string }[];
@@ -150,6 +172,12 @@ export interface ApInvoiceDetail extends ApInvoiceSummary {
   rejectionSentAt: string | null;
   /** Who rejections go to at this vendor (from Contacts) */
   vendorApContact: { id: string; name: string; email: string | null } | null;
+  /** Where the rejection letter goes: the vendor's accounts contact, else the PO's "Ordered with" contact, else the vendor's contact */
+  rejectionRecipient: RejectionRecipient | null;
+  /** The vendor's own contact (to add a missing email address) */
+  vendorContactId: string | null;
+  /** What happened to the rejection letter (rejected invoices only) */
+  rejectionLetter: RejectionLetterState | null;
   holdReason: string | null;
   paidAt: string | null;
   paymentRef: string | null;

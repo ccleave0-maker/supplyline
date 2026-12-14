@@ -95,10 +95,18 @@ export interface SupplierRef {
   vendor: { name: string; contactId?: string | null; contact?: { name: string; email: string | null } | null };
 }
 
+/** Who at the supplier gets emails about a PO: the PO's supplier contact, else the vendor's contact (the first with an email). */
+export async function supplierContactFor(po: SupplierRef, tx: Tx | typeof db = db): Promise<{ name: string; email: string } | null> {
+  const contact = async (id: string | null | undefined) => (id ? await tx.contact.findUnique({ where: { id }, select: { name: true, email: true } }) : null);
+  const supplier = await contact(po.supplierContactId);
+  if (supplier?.email) return { name: supplier.name, email: supplier.email };
+  const vendor = po.vendor.contact !== undefined ? po.vendor.contact : await contact(po.vendor.contactId);
+  return vendor?.email ? { name: vendor.name, email: vendor.email } : null;
+}
+
 /** Where the PO goes by email: the PO's supplier contact, else the vendor's contact. */
 export async function supplierEmailFor(po: SupplierRef, tx: Tx | typeof db = db): Promise<string | null> {
-  const email = async (id: string | null | undefined) => (id ? ((await tx.contact.findUnique({ where: { id }, select: { email: true } }))?.email ?? null) : null);
-  return (await email(po.supplierContactId)) || (po.vendor.contact !== undefined ? po.vendor.contact?.email : await email(po.vendor.contactId)) || null;
+  return (await supplierContactFor(po, tx))?.email ?? null;
 }
 
 /** Numbers held until emailed: a PO can only get its number with a supplier email address to send it to. */

@@ -103,12 +103,12 @@ export const EMAIL_TEMPLATES: EmailTemplateDef[] = [
   },
   {
     key: 'AP_REJECTION',
-    label: 'Invoice rejected – to the vendor',
-    audience: 'The vendor’s accounts contact (Contacts › “Send invoice rejections to this person”)',
-    mode: 'REVIEW',
+    label: 'Invoice rejected – letter to the vendor',
+    audience: 'The vendor’s accounts contact (Contacts › “Send invoice rejections to this person”), else the PO’s “Ordered with” contact, else the vendor’s contact. With no email address it waits in Emails to review.',
+    mode: 'AUTO',
     subject: 'Invoice {{invoiceNumber}} returned – {{companyName}}',
-    body: 'Hello {{vendorContact}},\n\nWe are returning invoice {{invoiceNumber}} ({{total}}){{poRef}} for the following reason:\n\n{{reason}}\n\nPlease send a revised invoice or credit note that refers to invoice {{invoiceNumber}}.\n\nThank you,\n{{senderName}}\n{{companyName}}',
-    vars: ['invoiceNumber', 'total', 'poRef', 'reason', 'vendorContact', 'senderName', 'companyName'],
+    body: 'Hello {{vendorContact}},\n\nWe are returning invoice {{invoiceNumber}} ({{total}}){{poRef}} for the following reason:\n\n{{reason}}\n\nOur letter and a copy of the invoice are attached. Please send a corrected invoice or a credit note that refers to invoice {{invoiceNumber}}.\n\nThank you,\n{{senderName}}\n{{companyName}}',
+    vars: ['invoiceNumber', 'invoiceDate', 'total', 'poRef', 'poNumber', 'job', 'reason', 'vendorContact', 'senderName', 'companyName'],
   },
   {
     key: 'AR_INVOICE',

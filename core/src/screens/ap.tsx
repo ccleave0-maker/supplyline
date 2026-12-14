@@ -5,7 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
 import { formatCad } from '../domain/inventory';
-import { AP_STATUS_LABELS, type ApInvoiceDetail, type ApStatus, type ApInvoiceSummary } from '../models';
+import { AP_STATUS_LABELS, REJECTION_RECIPIENT_LABELS, type ApInvoiceDetail, type ApStatus, type ApInvoiceSummary } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
 import { Badge, Button, ButtonLink, Card, cx, EmptyState, ErrorBanner, FilterTabs, Notice, PageHeader, PageLoading, SelectField, TextArea, TextField } from '../ui/components';
@@ -501,17 +501,17 @@ export function ApInvoiceScreen() {
         )}
       </Card>
 
+      {inv.rejectionLetter && <RejectionLetterCard inv={inv} />}
+
       {inv.can.sendRejection && (
-        <Card title="Send the rejection to the vendor" className="border-danger">
-          {inv.rejectionSentTo ? (
-            <p className="text-ink">
-              {inv.rejectionSentAt ? 'Sent' : 'Waiting in Emails to review'} — {inv.rejectionSentTo}
-            </p>
-          ) : (
-            <p className="text-ink">{inv.vendorApContact ? `Goes to ${inv.vendorApContact.name}${inv.vendorApContact.email ? ` (${inv.vendorApContact.email})` : ' — no email on file'}.` : 'No accounts contact for this vendor yet. Add one in Contacts (tick “Send invoice rejections to this person”), or type an email.'}</p>
-          )}
+        <Card title={inv.rejectionLetter?.state === 'SENT' || inv.rejectionLetter?.state === 'HANDLED' ? 'Send the rejection letter again' : 'Send the rejection letter'}>
+          <p className="text-ink">
+            {inv.rejectionRecipient
+              ? `Goes to ${inv.rejectionRecipient.name} (${inv.rejectionRecipient.email}), ${REJECTION_RECIPIENT_LABELS[inv.rejectionRecipient.source]}, with the letter and a copy of the invoice attached.`
+              : 'No email address for this vendor yet. Add one in Contacts (tick “Send invoice rejections to this person” for the accounts contact), or type an email.'}
+          </p>
           <div className="mt-2 flex flex-wrap items-end gap-2">
-            <TextField label="Send to (optional)" type="email" value={rejectTo} onChange={(e) => setRejectTo(e.target.value)} placeholder={inv.vendorApContact?.email ?? 'accounts@vendor.com'} />
+            <TextField label="Send to (optional)" type="email" value={rejectTo} onChange={(e) => setRejectTo(e.target.value)} placeholder={inv.rejectionRecipient?.email ?? 'accounts@vendor.com'} />
             <Button busy={act.busy} onClick={() => void act.run(() => api.ap.sendRejection(inv.id, { to: rejectTo.trim() || null }))}>
               Send rejection
             </Button>
@@ -568,6 +568,64 @@ export function ApInvoiceScreen() {
 
       {inv.can.edit && <EditDetails key={`${inv.id}-${inv.issues.length}-${inv.status}`} inv={inv} onSaved={setInv} />}
     </div>
+  );
+}
+
+/** Where the rejection letter is: sent (to whom, when), waiting in Emails to review, or no supplier email yet. */
+function RejectionLetterCard({ inv }: { inv: ApInvoiceDetail }) {
+  const r = inv.rejectionLetter!;
+  const when = r.at ? new Date(r.at).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' }) : null;
+  const fixHref = inv.vendorContactId ? paths.contactEdit(inv.vendorContactId) : paths.contactNew();
+  return (
+    <Card title="Rejection letter to the vendor" className={r.state === 'NO_EMAIL' || r.state === 'FAILED' ? 'border-danger' : undefined}>
+      {r.state === 'SENT' && (
+        <p role="status" className="text-ink">
+          <span aria-hidden="true" className="font-bold text-ok">
+            ✓{' '}
+          </span>
+          Rejection letter sent to {r.to ?? 'the vendor'}
+          {when && ` on ${when}`}.
+        </p>
+      )}
+      {r.state === 'HANDLED' && (
+        <p className="text-ink">
+          {r.to ?? 'Handled outside Bowron'}
+          {when && ` — ${when}`}.
+        </p>
+      )}
+      {r.state === 'HELD' && (
+        <p className="text-ink">
+          Waiting in{' '}
+          <Link href={paths.emails()} className="font-semibold text-brand-ink underline">
+            Emails to review
+          </Link>
+          {r.to && ` — to ${r.to}`}. It goes out when someone sends it from there.
+        </p>
+      )}
+      {r.state === 'NO_EMAIL' && (
+        <p className="text-ink">
+          No supplier email — the letter is waiting in{' '}
+          <Link href={paths.emails()} className="font-semibold text-brand-ink underline">
+            Emails to review
+          </Link>
+          .{' '}
+          <Link href={fixHref} className="font-semibold text-brand-ink underline">
+            {inv.vendorContactId ? 'Add the supplier’s email' : 'Add the supplier in Contacts'}
+          </Link>
+          , then send it from Emails to review (or type an address below).
+        </p>
+      )}
+      {r.state === 'FAILED' && (
+        <p className="text-danger">
+          The rejection letter could not be sent{r.to && ` to ${r.to}`}. Check the address and send it again below, or from{' '}
+          <Link href={paths.emails()} className="font-semibold underline">
+            Emails to review
+          </Link>
+          .
+        </p>
+      )}
+      {r.state === 'NONE' && <p className="text-ink">The rejection letter hasn’t been sent yet. Send it below.</p>}
+    </Card>
   );
 }
 

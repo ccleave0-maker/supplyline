@@ -122,6 +122,7 @@ const RELATED_LINKS: Record<string, (id: string) => string> = {
   purchase_order: (id) => `/purchase-orders/view/?id=${encodeURIComponent(id)}`,
   order: (id) => `/orders/view/?id=${encodeURIComponent(id)}`,
   bol: (id) => `/bols/view/?id=${encodeURIComponent(id)}`,
+  ap_invoice: (id) => `/ap/view/?id=${encodeURIComponent(id)}`,
 };
 
 async function toItem(r: Awaited<ReturnType<typeof db.emailOutbox.findFirstOrThrow>>): Promise<OutboxItem> {
@@ -197,6 +198,11 @@ export async function sendOutbox(auth: AuthContext, id: string, edits?: OutboxEd
   await audit(db, auth, 'email.send_reviewed', 'EmailOutbox', id, null, { ok, subject: r.subject });
   // Sending a PO to the vendor marks it as sent.
   if (ok && r.templateKey === 'PO_TO_VENDOR' && r.relatedId) await db.purchaseOrder.updateMany({ where: { id: r.relatedId }, data: { vendorSentAt: new Date() } });
+  // Sending a held rejection letter marks the invoice's rejection as sent (to whoever it finally went to).
+  if (ok && r.templateKey === 'AP_REJECTION' && r.relatedType === 'ap_invoice' && r.relatedId) {
+    const sent = await db.emailOutbox.findUniqueOrThrow({ where: { id }, select: { status: true, to: true } });
+    if (sent.status === 'SENT') await db.apInvoice.updateMany({ where: { id: r.relatedId, organizationId: r.organizationId ?? undefined }, data: { rejectionSentAt: new Date(), rejectionSentTo: sent.to.join(', ') } });
+  }
   return toItem(await db.emailOutbox.findUniqueOrThrow({ where: { id } }));
 }
 
