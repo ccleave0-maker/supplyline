@@ -45,6 +45,8 @@ const schema = z.object({
   VAPID_SUBJECT: z.string().default('mailto:support@example.com'),
   /** Sandbox copy of Bowron: trial sign-ups, guided course, emails only to sandbox users */
   SANDBOX_MODE: z.enum(['on', 'off']).default('off'),
+  /** A maintenance task to run once at start: <task>:<mode>:<token> (src/services/ops-tasks.ts, docs/OPERATIONS.md). Unset = none. */
+  OPS_TASK: z.string().optional(),
 });
 
 export type Env = z.infer<typeof schema>;

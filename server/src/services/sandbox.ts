@@ -31,6 +31,7 @@ import { logCodeRequest, SIGNIN_HELP_EMAIL, type CodeRequestOutcome } from '../l
 import { isSandboxTrial, TRIAL_ENDED_MESSAGE } from '../lib/trial';
 import { recordEmail, sendEmail, sendRecordedEmail } from '../integrations/email';
 import { storageFor, type StorageKind } from '../integrations/storage';
+import { deleteRowsInFkOrder, q, readCatalog } from '../lib/table-rows';
 import { deliveryOutcome, MAX_CODES_PER_15_MIN, recentSignInEmails, requestLoginCode, sendLoginCode, type ClientInfo } from './auth';
 import { orgSetupSchema, runOrgSetup, type OrgSetup } from './platform-setup';
 import { setTrialPoNumbering, startSampleData, stopSampleData, trialAuth } from './sandbox-sample';
@@ -425,9 +426,10 @@ export async function cleanupExpiredSandboxTrials(opts: { now?: Date; onlyIds?: 
 //  3. Check: if anything found carries another organization's id, or a row outside the
 //     set points at a row inside it (a nullable foreign key from elsewhere), stop and
 //     change nothing — that would mean touching another organization.
-//  4. Delete, in one transaction: clear the optional links between the rows found (this
-//     breaks reference loops such as site → file → rental → site), then delete table by
-//     table, children before parents. Things keyed by text rather than foreign keys go
+//  4. Delete, in one transaction: link-table rows hanging off the rows found, then clear the
+//     optional links between the rows found (this breaks reference loops such as site → file →
+//     rental → site) and delete table by table, children before parents (deleteRowsInFkOrder in
+//     lib/table-rows.ts, also used by the clear-records task). Things keyed by text rather than foreign keys go
 //     too: sign-in codes, org-less outbox emails and pending sign-ups for its people's
 //     (and invitees') emails, number counters (company / job / organization id), platform
 //     settings whose key names the organization (e.g. pmWeekly:<orgId>, sandbox-sample:<orgId>). Stored files are removed from
@@ -437,59 +439,8 @@ export async function cleanupExpiredSandboxTrials(opts: { now?: Date; onlyIds?: 
 // distinct error for everyone, with the organization / person of its first occurrence, so
 // those links are cleared instead.
 
-const q = (ident: string) => `"${ident.replace(/"/g, '""')}"`;
 /** Rows shared across organizations: unlinked (organizationId / userId set to NULL), never deleted. */
 const SHARED_TABLES = new Set(['ErrorEvent']);
-
-interface ForeignKey {
-  child: string;
-  column: string;
-  parent: string;
-  parentColumn: string;
-  nullable: boolean;
-}
-interface TableInfo {
-  /** Column name → SQL type */
-  columns: Map<string, string>;
-  hasId: boolean;
-}
-
-async function readCatalog(tx: Tx) {
-  const cols = await tx.$queryRawUnsafe<{ table: string; column: string; type: string }[]>(
-    `SELECT c.relname AS "table", a.attname AS "column", format_type(a.atttypid, a.atttypmod) AS "type"
-       FROM pg_attribute a
-       JOIN pg_class c ON c.oid = a.attrelid
-       JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped`,
-  );
-  const tables = new Map<string, TableInfo>();
-  for (const r of cols) {
-    if (r.table === '_prisma_migrations') continue;
-    const t = tables.get(r.table) ?? { columns: new Map(), hasId: false };
-    t.columns.set(r.column, r.type);
-    if (r.column === 'id') t.hasId = true;
-    tables.set(r.table, t);
-  }
-  const fkRows = await tx.$queryRawUnsafe<{ child: string; parent: string; columns: string[]; parentColumns: string[]; nullable: boolean[] }[]>(
-    `SELECT c.relname AS child, p.relname AS parent,
-            array(SELECT a.attname::text FROM unnest(k.conkey) WITH ORDINALITY u(n, i) JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.n ORDER BY u.i) AS columns,
-            array(SELECT a.attname::text FROM unnest(k.confkey) WITH ORDINALITY u(n, i) JOIN pg_attribute a ON a.attrelid = k.confrelid AND a.attnum = u.n ORDER BY u.i) AS "parentColumns",
-            array(SELECT NOT a.attnotnull FROM unnest(k.conkey) WITH ORDINALITY u(n, i) JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.n ORDER BY u.i) AS nullable
-       FROM pg_constraint k
-       JOIN pg_class c ON c.oid = k.conrelid
-       JOIN pg_namespace n ON n.oid = c.relnamespace
-       JOIN pg_class p ON p.oid = k.confrelid
-      WHERE k.contype = 'f' AND n.nspname = current_schema()`,
-  );
-  const fks: ForeignKey[] = fkRows.map((f) => {
-    // Every relation in this schema is a single column pointing at an "id". Anything else
-    // would need more care than this routine takes, so it refuses instead of guessing.
-    if (f.columns.length !== 1 || f.parentColumns[0] !== 'id') throw new Error(`Can't delete safely: foreign key ${f.child}(${f.columns.join(',')}) → ${f.parent}(${f.parentColumns.join(',')}) isn't a plain id link`);
-    return { child: f.child, column: f.columns[0]!, parent: f.parent, parentColumn: 'id', nullable: f.nullable[0]! };
-  });
-  for (const f of fks) if (!tables.get(f.parent)?.hasId) throw new Error(`Can't delete safely: ${f.parent} is referenced but has no id column`);
-  return { tables, fks };
-}
 
 /** What deleteOrganizationCompletely removed, per table (shared rows it only unlinked: "<table> (unlinked, kept)"). */
 export type DeleteReport = Record<string, number>;
@@ -576,16 +527,8 @@ export async function deleteOrganizationCompletely(orgId: string): Promise<Delet
       const keyIds = [orgId, ...idsOf('Company'), ...idsOf('Site')];
       files.push(...(await tx.fileAsset.findMany({ where: { organizationId: orgId }, select: { provider: true, storageKey: true } })).map((f) => ({ provider: f.provider as StorageKind, storageKey: f.storageKey })));
 
-      // 4. Clear optional links between rows that are going anyway (breaks loops).
-      for (const f of fks) {
-        if (!f.nullable || !tables.get(f.child)!.hasId) continue;
-        const ids = idsOf(f.child);
-        if (!ids.length) continue;
-        await tx.$executeRawUnsafe(`UPDATE ${q(f.child)} SET ${q(f.column)} = NULL WHERE id = ANY($1::${idType(f.child)}[]) AND ${q(f.column)} IS NOT NULL`, ids);
-      }
-
       const out: DeleteReport = {};
-      // Join tables without an id column (nothing points at them): every row that hangs off a row we're deleting.
+      // 4. Join tables without an id column (nothing points at them): every row that hangs off a row we're deleting.
       for (const [t, info] of tables) {
         if (info.hasId) continue;
         const links = fks.filter((f) => f.child === t && idsOf(f.parent).length);
@@ -597,18 +540,10 @@ export async function deleteOrganizationCompletely(orgId: string): Promise<Delet
         if (n) out[t] = n;
       }
 
-      // Children before parents (only NOT NULL links are left; a loop among them is refused).
-      const pending = new Set([...found.keys()].filter((t) => found.get(t)!.size));
-      while (pending.size) {
-        const ready = [...pending].filter((t) => !fks.some((f) => !f.nullable && f.parent === t && f.child !== t && pending.has(f.child)));
-        if (!ready.length) throw new Error(`Can't delete safely: required links loop between ${[...pending].join(', ')}`);
-        for (const t of ready) {
-          const n = await tx.$executeRawUnsafe(`DELETE FROM ${q(t)} WHERE id = ANY($1::${idType(t)}[])`, idsOf(t));
-          if (n !== found.get(t)!.size) throw new Error(`Deleting ${t}: expected ${found.get(t)!.size} row(s), deleted ${n}`);
-          out[t] = (out[t] ?? 0) + n;
-          pending.delete(t);
-        }
-      }
+      // 5. Clear the optional links between rows that are going anyway (breaks loops), then delete
+      //    children before parents (lib/table-rows.ts, shared with the clear-records task).
+      const deleted = await deleteRowsInFkOrder(tx, { tables, fks }, new Map([...found].map(([t, ids]) => [t, [...ids]])));
+      for (const [t, n] of Object.entries(deleted)) out[t] = (out[t] ?? 0) + n;
 
       if (emails.length) {
         const codes = await tx.loginCode.deleteMany({ where: { email: { in: emails } } });
