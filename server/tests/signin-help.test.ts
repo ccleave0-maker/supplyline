@@ -8,7 +8,7 @@ import { env } from '../src/lib/env';
 import { resetRateLimits } from '../src/lib/rate-limit';
 import { resetSignInCounts, signInCounts, SIGNIN_HELP_EMAIL } from '../src/lib/signin-log';
 import { MAX_CODES_PER_15_MIN, requestLoginCode, verifyLoginCode } from '../src/services/auth';
-import { pendingSignupKey, SIGNUP_EMAILS_PER_DAY, SIGNUPS_PER_IP_PER_HOUR, TOO_MANY_SIGNUPS_MESSAGE } from '../src/services/sandbox';
+import { pendingSignupKey, SIGNIN_HELP_EMAILS_PER_DAY, SIGNIN_HELP_PER_IP_PER_HOUR, SIGNUP_EMAILS_PER_DAY, SIGNUPS_PER_IP_PER_HOUR } from '../src/services/sandbox';
 import { client, makeOrg, makeUser, uid } from './helpers';
 
 const setSandbox = (on: boolean) => {
@@ -42,6 +42,15 @@ afterAll(async () => {
   await db.platformSetting.deleteMany({ where: { key: { in: all.map(pendingSignupKey) } } });
   await db.$disconnect();
 });
+
+/** "Try Bowron free" through its route, from a different IP unless one is given. */
+const signup = (email: string, ip?: string) => {
+  used.add(email);
+  return signupRoute(
+    new Request('http://x/api/v1/sandbox/signup', { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': from(ip).ip }, body: JSON.stringify({ name: 'Late Larry', email }) }),
+    { params: Promise.resolve({}) },
+  );
+};
 
 let ipSeq = 0;
 /** A different IP each call (so only the per-address limit applies), unless one is given. */
@@ -79,24 +88,46 @@ describe('sandbox: sign-in with an email that has no trial', () => {
     for (let i = 0; i < MAX_CODES_PER_15_MIN + 2; i++) expect(await requestLoginCode(e, from())).toStrictEqual({ ok: true });
     expect(await helpEmails(e)).toHaveLength(MAX_CODES_PER_15_MIN);
     expect(logs.filter((l) => l === `[auth] code request ${maskEmail(e)} -> rate-limited`)).toHaveLength(2);
-    // The same limit as codes: signing up with that address now is refused too.
-    used.add(e);
-    const res = await signupRoute(
-      new Request('http://x/api/v1/sandbox/signup', { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': from().ip }, body: JSON.stringify({ name: 'Late Larry', email: e }) }),
-      { params: Promise.resolve({}) },
-    );
-    expect(res.status).toBe(429);
-    expect((await res.json()).error.message).toBe(TOO_MANY_SIGNUPS_MESSAGE);
-    expect(await db.loginCode.count({ where: { email: e } })).toBe(0);
+    // The notes never stop that address from starting the trial they point to: its sign-up code still goes.
+    const res = await signup(e);
+    expect(res.status).toBe(200);
+    expect(await db.loginCode.count({ where: { email: e } })).toBe(1);
   });
 
-  it('counts against the per-IP sign-up limit', async () => {
+  it('at most the per-address limit, even when many requests come in at once from different IPs', async () => {
+    setSandbox(true);
+    const e = address();
+    const answers = await Promise.all(Array.from({ length: 30 }, () => requestLoginCode(e, from())));
+    for (const a of answers) expect(a).toStrictEqual({ ok: true });
+    expect(await helpEmails(e)).toHaveLength(MAX_CODES_PER_15_MIN);
+  });
+
+  it('has its own per-IP limit, which never uses up the sign-ups from that IP', async () => {
     setSandbox(true);
     const ip = `203.0.113.${Math.floor(Math.random() * 250)}`;
-    const addresses = Array.from({ length: SIGNUPS_PER_IP_PER_HOUR + 2 }, address);
+    const addresses = Array.from({ length: SIGNIN_HELP_PER_IP_PER_HOUR + 2 }, address);
     for (const e of addresses) expect(await requestLoginCode(e, from(ip))).toStrictEqual({ ok: true });
     const sent = await db.emailOutbox.count({ where: { relatedType: SIGNIN_HELP_EMAIL, to: { hasSome: addresses } } });
-    expect(sent).toBe(SIGNUPS_PER_IP_PER_HOUR);
+    expect(sent).toBe(SIGNIN_HELP_PER_IP_PER_HOUR);
+    // Someone (or their office) who pressed "Sign in" a few times can still start a trial from there.
+    for (let i = 0; i < SIGNUPS_PER_IP_PER_HOUR; i++) expect((await signup(address(), ip)).status).toBe(200);
+  });
+
+  it('the daily cap on notes holds when requests for many addresses come in at once', async () => {
+    setSandbox(true);
+    const today = await db.emailOutbox.count({ where: { relatedType: SIGNIN_HELP_EMAIL, createdAt: { gt: new Date(Date.now() - 86_400_000) } } });
+    const room = 1;
+    const fillers = Array.from({ length: Math.max(0, SIGNIN_HELP_EMAILS_PER_DAY - today - room) }, () => ({ fromName: 'Bowron', to: [address()], cc: [], subject: 'filler', bodyText: 'filler', relatedType: SIGNIN_HELP_EMAIL, status: 'SENT' as const }));
+    await db.emailOutbox.createMany({ data: fillers });
+    const addresses = Array.from({ length: 10 }, address);
+    try {
+      await Promise.all(addresses.map((e) => requestLoginCode(e, from())));
+      expect(await db.emailOutbox.count({ where: { relatedType: SIGNIN_HELP_EMAIL, to: { hasSome: addresses } } })).toBe(room);
+      expect(logs.filter((l) => l.endsWith('-> rate-limited'))).toHaveLength(addresses.length - room);
+    } finally {
+      // Room for the notes the later tests send.
+      await db.emailOutbox.deleteMany({ where: { relatedType: SIGNIN_HELP_EMAIL, to: { hasSome: [...fillers.flatMap((f) => f.to), ...addresses] } } });
+    }
   });
 
   it('counts against the sandbox-wide daily cap on emails to people not in the sandbox', async () => {
@@ -154,11 +185,49 @@ describe('sandbox: sign-in after the trial has ended', () => {
     expect(`${m!.subject}\n${m!.bodyText}`).not.toMatch(sixDigits);
     expect(logs).toContain(`[auth] code request ${maskEmail(user.email)} -> trial-ended`);
 
+    // A code asked for before the end and entered after it: refused, and logged as refused, not "ok".
+    expect(logs.filter((l) => l.includes('code check'))).toEqual([]);
+    setSandbox(false);
+    await db.organization.update({ where: { id: o.org.id }, data: { trialEndsAt: new Date(Date.now() + 60_000) } });
+    const before = await requestLoginCode(user.email, from());
+    setSandbox(true);
+    await db.organization.update({ where: { id: o.org.id }, data: { trialEndsAt: new Date(Date.now() - 60_000) } });
+    await expect(verifyLoginCode(user.email, before.devCode!, from())).rejects.toThrow(/trial has ended/);
+    expect(logs).toContain(`[auth] code check ${maskEmail(user.email)} -> refused-trial-ended`);
+    expect(logs).not.toContain(`[auth] code check ${maskEmail(user.email)} -> ok`);
+
     // The live site has no sandbox trials; its sign-in code path is unchanged.
     setSandbox(false);
     const r = await requestLoginCode(user.email, from());
     expect(r.devCode).toMatch(/^\d{6}$/);
     expect(logs).toContain(`[auth] code request ${maskEmail(user.email)} -> sent`);
+  });
+});
+
+describe('sandbox: "Try Bowron free"', () => {
+  it('with an email whose trial has ended: the note, counted once against the sign-ups from that IP', async () => {
+    setSandbox(true);
+    const o = await makeOrg();
+    await db.organization.update({ where: { id: o.org.id }, data: { plan: 'TRIAL', settings: { sandboxTrial: true, trialSource: 'signup' }, trialEndsAt: new Date(Date.now() - 60_000) } });
+    const { user } = await makeUser(o.org.id, ['ADMIN'], null);
+    const ip = `198.51.100.${Math.floor(Math.random() * 250)}`;
+    expect((await signup(user.email, ip)).status).toBe(200);
+    expect(await helpEmails(user.email)).toHaveLength(1);
+    expect(await db.loginCode.count({ where: { email: user.email } })).toBe(0);
+    // That used one of the sign-ups from this IP, not two.
+    for (let i = 1; i < SIGNUPS_PER_IP_PER_HOUR; i++) expect((await signup(address(), ip)).status).toBe(200);
+    expect((await signup(address(), ip)).status).toBe(429);
+  });
+
+  it('a sign-up refused by its own limits is in the sign-in log', async () => {
+    setSandbox(true);
+    const ip = `198.51.100.${Math.floor(Math.random() * 250)}`;
+    for (let i = 0; i < SIGNUPS_PER_IP_PER_HOUR; i++) expect((await signup(address(), ip)).status).toBe(200);
+    const e = address();
+    const res = await signup(e, ip);
+    expect(res.status).toBe(429);
+    expect(logs).toContain(`[auth] code request ${maskEmail(e)} -> rate-limited`);
+    expect(signInCounts().requests['rate-limited']).toBe(1);
   });
 });
 

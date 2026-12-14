@@ -250,9 +250,10 @@ site, and it is safe to break.
   they can start again once it has been removed) instead of a code. The live site sends nothing to
   an address without access (`sendSignInHelp` in `server/src/services/sandbox.ts`).
 - **Limits:** 5 sign-ups per address per hour, 300 sign-up emails and 50 new trials per day. When the
-  day's trials are used up, people see "Free trials are full for today". The sign-in notes above count
-  against the same limits (5 sign-in emails per address per 15 minutes, the sign-up limit per IP, and
-  the 300 a day, of which at most 100 may be notes); past a limit the note is quietly skipped.
+  day's trials are used up, people see "Free trials are full for today". The sign-in notes above have
+  their own limits (5 sign-in emails per address per 15 minutes, codes and notes together; 5 notes per
+  IP per hour; and the 300 a day, of which at most 100 may be notes); past a limit the note is quietly
+  skipped. Notes never use up the sign-ups from an IP or stop an address getting its trial code.
 - **No invitations** in the sandbox (they could be abused to email anyone from Bowron's sender); each
   colleague starts their own trial.
 - Deploys the same way as the live site: from `main`, after CI passes (auto deploy and wait for

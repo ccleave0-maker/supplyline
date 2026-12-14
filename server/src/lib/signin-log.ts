@@ -17,7 +17,8 @@ export type CodeRequestOutcome =
   | 'email-failed'
   | 'held'
   | 'not-sent';
-export type CodeCheckOutcome = 'ok' | 'wrong-code' | 'locked' | 'expired' | 'too-many-tries';
+/** `refused-…`: the code was right, but the sign-in was refused after it (and why). */
+export type CodeCheckOutcome = 'ok' | 'wrong-code' | 'locked' | 'expired' | 'too-many-tries' | 'refused-trial-ended' | 'refused-trials-full' | 'refused';
 
 const HOURS = 24;
 const startedAt = new Date();

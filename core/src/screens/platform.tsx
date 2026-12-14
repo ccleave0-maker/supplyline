@@ -126,11 +126,14 @@ const OUTCOME_LABEL: Record<string, string> = {
   'email-failed': 'email failed',
   held: 'email held',
   'not-sent': 'email not sent',
-  ok: 'right code',
+  ok: 'right code, signed in',
   'wrong-code': 'wrong code',
   locked: 'wrong code, now locked',
   expired: 'expired or no code',
   'too-many-tries': 'too many tries',
+  'refused-trial-ended': 'right code, but the trial has ended',
+  'refused-trials-full': 'right code, but free trials are full today',
+  refused: 'right code, but sign-in refused (no access, or an error)',
 };
 const outcomes = (counts: Record<string, number>) =>
   Object.entries(counts)

@@ -71,7 +71,7 @@ export function LoginScreen() {
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [devCode, setDevCode] = useState<string | null>(null);
-  /** Arrived from "Try Bowron free": the code was certainly sent */
+  /** Arrived from "Try Bowron free" (a code is on its way, unless that email's trial has ended) */
   const [fromSignup, setFromSignup] = useState(false);
   /** Sandbox copy only: "Try Bowron free" (with the trial's length once known) */
   const sandbox = !!useApiMeta()?.sandbox;
@@ -246,7 +246,7 @@ export function LoginScreen() {
           <p className="mt-2 mb-8 text-muted">
             {step === 'email' ? (company ? `Sign in to ${company.name}.` : 'Sign in with your work email. No password needed.') : fromSignup ? (
               <>
-                We sent a 6-digit code to <strong className="break-all text-ink">{email}</strong>. Enter it to start your free trial. It expires in 10 minutes.
+                A 6-digit code is on its way to <strong className="break-all text-ink">{email}</strong>. Enter it to start your free trial. It expires in 10 minutes. If this email had a trial that has ended, we’ll email you about that instead.
               </>
             ) : sandbox ? (
               <>

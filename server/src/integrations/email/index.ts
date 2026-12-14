@@ -1,5 +1,5 @@
 import nodemailer, { type Transporter } from 'nodemailer';
-import { db } from '../../lib/db';
+import { db, type Tx } from '../../lib/db';
 import { env, isSandbox } from '../../lib/env';
 import { isSampleData, SAMPLE_EMAIL_NOTE } from '../../lib/quiet';
 import { LOGIN_CODE_EMAIL, SIGNIN_HELP_EMAIL } from '../../lib/signin-log';
@@ -141,27 +141,34 @@ function providerChain(): EmailProvider[] {
   return chain;
 }
 
+export type EmailMeta = {
+  organizationId?: string | null;
+  relatedType?: string;
+  relatedId?: string;
+  companyId?: string | null;
+  templateKey?: string;
+  /** Stored files attached (kept with the record so a reviewed email still has them) */
+  attachmentFileIds?: string[];
+  /** Hold it for someone to review instead of sending now */
+  review?: boolean;
+};
+
 /**
  * Sends an email and records it in EmailOutbox. Never throws: a failed send is
  * stored with status FAILED so it can be retried and shown to admins.
  */
-export async function sendEmail(
-  msg: OutgoingEmail,
-  meta: {
-    organizationId?: string | null;
-    relatedType?: string;
-    relatedId?: string;
-    companyId?: string | null;
-    templateKey?: string;
-    /** Stored files attached (kept with the record so a reviewed email still has them) */
-    attachmentFileIds?: string[];
-    /** Hold it for someone to review instead of sending now */
-    review?: boolean;
-  } = {},
-): Promise<{ ok: boolean; outboxId: string; held?: boolean }> {
+export async function sendEmail(msg: OutgoingEmail, meta: EmailMeta = {}): Promise<{ ok: boolean; outboxId: string; held?: boolean }> {
+  return sendRecordedEmail(await recordEmail(msg, meta), msg);
+}
+
+/**
+ * The first half of sendEmail: stores the email in EmailOutbox (inside a transaction when given
+ * one, e.g. to count and record under a lock) without sending it. Pass the result to sendRecordedEmail.
+ */
+export async function recordEmail(msg: OutgoingEmail, meta: EmailMeta = {}, client: Pick<Tx, 'emailOutbox'> = db) {
   // Sample data for a new trial sends nothing: the email is kept, marked as not sent.
   const quiet = isSampleData();
-  const record = await db.emailOutbox.create({
+  return client.emailOutbox.create({
     data: {
       organizationId: meta.organizationId ?? null,
       fromName: msg.fromName,
@@ -180,9 +187,14 @@ export async function sendEmail(
       status: quiet ? 'DISCARDED' : meta.review ? 'REVIEW' : 'QUEUED',
       error: quiet ? SAMPLE_EMAIL_NOTE : null,
     },
+    select: { id: true, status: true },
   });
-  if (quiet) return { ok: true, outboxId: record.id };
-  if (meta.review) return { ok: true, outboxId: record.id, held: true };
+}
+
+/** The second half of sendEmail: sends a recorded email now, unless it was kept unsent or held for review. */
+export async function sendRecordedEmail(record: { id: string; status: string }, msg: OutgoingEmail): Promise<{ ok: boolean; outboxId: string; held?: boolean }> {
+  if (record.status === 'DISCARDED') return { ok: true, outboxId: record.id };
+  if (record.status === 'REVIEW') return { ok: true, outboxId: record.id, held: true };
   return { ok: await deliverRecord(record.id, msg), outboxId: record.id };
 }
 

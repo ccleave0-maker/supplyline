@@ -1,7 +1,7 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type { AuthResult, RequestCodeResult, SignInEmailItem, SignInEmailsView } from '@supplyline/core/models';
 import { initialsFromName, maskEmail, normalizeEmail } from '@supplyline/core/domain';
-import { db } from '../lib/db';
+import { db, type Tx } from '../lib/db';
 import { audit } from '../lib/audit';
 import { requirePermission, SESSION_DAYS, type AuthContext } from '../lib/auth';
 import { hashSecret, randomToken, safeEqual, sixDigitCode } from '../lib/crypto';
@@ -13,7 +13,7 @@ import { sendEmail } from '../integrations/email';
 import { buildMe } from './me';
 
 const CODE_TTL_MINUTES = 10;
-/** Sign-in emails per address per 15 minutes: codes, and the sandbox's help emails, together. */
+/** Sign-in codes per address per 15 minutes. The sandbox's help emails have the same limit, counting codes and notes together. */
 export const MAX_CODES_PER_15_MIN = 5;
 const MAX_ATTEMPTS = 5;
 
@@ -36,10 +36,10 @@ async function findActiveInvite(email: string) {
 /**
  * Sends a 6-digit code. Always answers "ok" so it can't be used to discover who has access.
  * The live site sends nothing to an address without access. The sandbox copy emails that
- * address a short note instead (how to start a trial, or that theirs has ended), within the
- * same limits as codes; the answer on the page is the same either way.
+ * address a short note instead (how to start a trial, or that theirs has ended), within
+ * its own limits (sendSignInHelp); the answer on the page is the same either way.
  */
-export async function requestLoginCode(rawEmail: string, client: ClientInfo): Promise<RequestCodeResult> {
+export async function requestLoginCode(rawEmail: string, client: ClientInfo, opts: { fromSignup?: boolean } = {}): Promise<RequestCodeResult> {
   const email = normalizeEmail(rawEmail);
   const user = await db.user.findUnique({ where: { email }, include: { organization: { select: { settings: true, trialEndsAt: true } } } });
   const allowed = (user && user.active && !user.deletedAt) || (!user && (await findActiveInvite(email)));
@@ -48,7 +48,7 @@ export async function requestLoginCode(rawEmail: string, client: ClientInfo): Pr
       const sandbox = await import('./sandbox');
       // "Send a new code" right after "Try Bowron free" (no account yet, a sign-up waiting).
       if (await sandbox.refreshPendingSignup(email)) return sendLoginCode(email, null, client);
-      logCodeRequest(email, await sandbox.sendSignInHelp(email, 'no-trial', client));
+      logCodeRequest(email, await sandbox.sendSignInHelp(email, 'no-trial', client, opts));
       return { ok: true };
     }
     logCodeRequest(email, user ? 'access-removed' : 'no-account');
@@ -56,18 +56,22 @@ export async function requestLoginCode(rawEmail: string, client: ClientInfo): Pr
   }
   // Sandbox copy only: a code is no use once the trial has ended, so say that instead.
   if (isSandbox() && user && sandboxTrialEnded(user.organization)) {
-    logCodeRequest(email, await (await import('./sandbox')).sendSignInHelp(email, 'trial-ended', client));
+    logCodeRequest(email, await (await import('./sandbox')).sendSignInHelp(email, 'trial-ended', client, opts));
     return { ok: true };
   }
   return sendLoginCode(email, user?.organizationId ?? null, client);
 }
 
-/** Sign-in emails to this (normalized) address in the last 15 minutes: codes, and the sandbox's help emails. */
-export async function recentSignInEmails(email: string): Promise<number> {
+/**
+ * Sign-in emails to this (normalized) address in the last 15 minutes. Codes only by default, so the
+ * sandbox's help notes never stop that address from getting a code (e.g. from "Try Bowron free",
+ * which the note points to); `withHelp` adds the notes, for the limit on notes.
+ */
+export async function recentSignInEmails(email: string, opts: { withHelp?: boolean } = {}, client: Pick<Tx, 'loginCode' | 'emailOutbox'> = db): Promise<number> {
   const since = new Date(Date.now() - 15 * 60_000);
   const [codes, help] = await Promise.all([
-    db.loginCode.count({ where: { email, createdAt: { gt: since } } }),
-    db.emailOutbox.count({ where: { relatedType: SIGNIN_HELP_EMAIL, to: { has: email }, createdAt: { gt: since } } }),
+    client.loginCode.count({ where: { email, createdAt: { gt: since } } }),
+    opts.withHelp ? client.emailOutbox.count({ where: { relatedType: SIGNIN_HELP_EMAIL, to: { has: email }, createdAt: { gt: since } } }) : 0,
   ]);
   return codes + help;
 }
@@ -175,12 +179,22 @@ export async function verifyLoginCode(rawEmail: string, code: string, client: Cl
     throw badRequest("That code isn't right. Check the email and try again.");
   }
   await db.loginCode.update({ where: { id: record.id }, data: { consumedAt: new Date() } });
-  logCodeCheck(email, 'ok');
 
-  // Sandbox copy only: someone who signed up for a free trial gets it now that they've shown the email is theirs.
-  if (isSandbox()) await (await import('./sandbox')).completeSandboxSignup(email);
-  const userId = await resolveUserForLogin(email, 'EMAIL', email);
-  return startSession(userId, client);
+  // The code is right, but the sign-in can still be refused (trial ended, access removed, not
+  // invited, free trials full today), so "ok" is logged only once the session has started.
+  try {
+    // Sandbox copy only: someone who signed up for a free trial gets it now that they've shown the email is theirs.
+    if (isSandbox()) await (await import('./sandbox')).completeSandboxSignup(email);
+    const userId = await resolveUserForLogin(email, 'EMAIL', email);
+    const result = await startSession(userId, client);
+    logCodeCheck(email, 'ok');
+    return result;
+  } catch (e) {
+    const status = (e as { status?: number } | null)?.status;
+    const message = (e as Error | null)?.message;
+    logCodeCheck(email, message === TRIAL_ENDED_MESSAGE ? 'refused-trial-ended' : status === 429 ? 'refused-trials-full' : 'refused');
+    throw e;
+  }
 }
 
 let googleJwks: ReturnType<typeof createRemoteJWKSet> | null = null;

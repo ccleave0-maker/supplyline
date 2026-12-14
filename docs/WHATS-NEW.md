@@ -8,7 +8,9 @@ where to find it, and any setting you need to choose.
 ### Sign-in logging and "Sign-in emails" (live and sandbox)
 - **What:** the server log now has one line per sign-in code request and per code check, for example
   `[auth] code request c***@gmail.com -> sent` or `[auth] code check c***@gmail.com -> wrong-code`.
-  Addresses are shortened; codes are never logged.
+  A right code is logged as `ok` only once the person is signed in; if the sign-in is still refused
+  (trial ended, free trials full, no access) it says `refused-...` instead. Addresses are shortened;
+  codes are never logged.
 - **Where:** Platform › **Sign-in emails** (platform owner only): the latest 100 sign-in emails across
   all organizations, with time, shortened address, status (sent / failed / held / not sent) and the
   provider's error when one failed. Codes and email text are never shown. Above the list, the counts of
