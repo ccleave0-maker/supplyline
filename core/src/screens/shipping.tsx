@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
 import { formatQty, parseQty } from '../domain/inventory';
-import { formatLineNo } from '../domain/numbering';
+import { bolLineRef, formatLineNo } from '../domain/numbering';
 import {
   bolStatusLabel,
   DELETED_TYPE_LABELS,
@@ -274,9 +274,15 @@ export function BolEditScreen() {
   const [loadError, setLoadError] = useState<unknown>(null);
 
   const locs = useAsync(() => api.locations.list(), [api]);
+  // This company's jobs for typed-in items, loaded on their own so the full list's limit can't leave any out.
+  const companyJobs = useAsync(() => (companyId ? api.locations.list({ companyId, jobs: true }) : Promise.resolve([] as LocationItem[])), [api, companyId]);
   const carriers = useAsync(() => api.contacts.list({ type: 'TRUCKING' }), [api]);
   const trailers = useAsync(() => api.trailers.list(), [api]);
-  const locations = useMemo(() => [...(locs.data ?? []), ...extraLocations.filter((x) => !locs.data?.some((l) => l.id === x.id))], [locs.data, extraLocations]);
+  const locations = useMemo(() => {
+    const all = [...(locs.data ?? [])];
+    for (const x of [...(companyJobs.data ?? []), ...extraLocations]) if (!all.some((l) => l.id === x.id)) all.push(x);
+    return all;
+  }, [locs.data, companyJobs.data, extraLocations]);
   const drops = stops.filter((s) => s.kind === 'DROP');
 
   // Editing a draft: load it into the form.
@@ -731,7 +737,7 @@ export function BolEditScreen() {
                   value={x.siteId}
                   onChange={(e) => {
                     const siteId = e.target.value;
-                    const loc = locations.find((l) => l.siteId === siteId);
+                    const loc = jobChoices.find((l) => l.siteId === siteId);
                     // Picking a job that isn't a drop-off yet adds that drop-off, and drops the item there.
                     const next = loc ? withDropAt(stops, loc.id, tripDate, tripTime) : stops;
                     if (next !== stops) setStops(next);
@@ -1018,7 +1024,7 @@ export function BolScreen() {
                   <span className="min-w-0">
                     <span className="block font-semibold text-ink">{l.description}</span>
                     <span className="block text-sm text-muted">
-                      {l.orderLabel ? `${l.orderLabel} ${formatLineNo(l.orderLineNo ?? 0)}` : l.manual ? 'Typed-in item' : 'Added item'}{l.finalSiteLabel && ` · for ${l.finalSiteLabel}`}
+                      {bolLineRef(l)}{l.finalSiteLabel && ` · for ${l.finalSiteLabel}`}
                       {l.poNumber && ` · PO ${l.poNumber}`}
                     </span>
                   </span>
@@ -1270,7 +1276,7 @@ export function ReceiveBolScreen() {
               return (
                 <Card key={l.id} className={cx((s.damaged || short) && 'border-danger')}>
                   <p className="text-sm font-semibold text-muted">
-                    {l.orderLabel ? `${l.orderLabel} ${formatLineNo(l.orderLineNo ?? 0)}` : l.manual ? 'Typed-in item' : 'Added item'}{l.finalSiteLabel && ` · for ${l.finalSiteLabel}`}
+                    {bolLineRef(l)}{l.finalSiteLabel && ` · for ${l.finalSiteLabel}`}
                   </p>
                   <p className="text-lg font-semibold text-ink">{l.description}</p>
                   <p className="mb-2 text-ink">

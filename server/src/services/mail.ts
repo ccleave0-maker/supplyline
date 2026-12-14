@@ -103,6 +103,34 @@ export async function sendTemplated(opts: {
   return { state: r.held ? 'HELD' : r.ok ? 'SENT' : 'FAILED', outboxId: r.outboxId };
 }
 
+/** What happened to the latest email from a template about a record, in plain states for the screens. */
+export interface TemplatedEmailState {
+  /** SENT; HELD in Emails to review (or queued); FAILED; NONE (never sent, or the last one was discarded) */
+  state: 'SENT' | 'HELD' | 'FAILED' | 'NONE';
+  /** Who it went (or goes) to; null when no address is on file yet */
+  to: string | null;
+  /** When it went (SENT only) */
+  at: string | null;
+  /** When the latest attempt was made (null when there has never been one) */
+  createdAt: Date | null;
+}
+
+/** The latest email from template `templateKey` about one record (e.g. a PO or an invoice). One helper for every screen. */
+export async function lastTemplatedEmail(relatedType: string, relatedId: string, templateKey: string): Promise<TemplatedEmailState> {
+  const last = await db.emailOutbox.findFirst({ where: { relatedType, relatedId, templateKey }, orderBy: { createdAt: 'desc' }, select: { status: true, to: true, sentAt: true, createdAt: true } });
+  if (!last) return { state: 'NONE', to: null, at: null, createdAt: null };
+  if (last.status === 'DISCARDED') return { state: 'NONE', to: null, at: null, createdAt: last.createdAt };
+  const to = last.to.join(', ') || null;
+  if (last.status === 'SENT') return { state: 'SENT', to, at: last.sentAt?.toISOString() ?? null, createdAt: last.createdAt };
+  if (last.status === 'FAILED') return { state: 'FAILED', to, at: null, createdAt: last.createdAt };
+  return { state: 'HELD', to, at: null, createdAt: last.createdAt }; // REVIEW, or QUEUED (on its way)
+}
+
+/** Discard earlier copies of a templated email about a record that are still waiting (REVIEW) or failed, so a newer send can't be followed by a duplicate. */
+export async function discardWaitingEmails(relatedType: string, relatedId: string, templateKey: string) {
+  await db.emailOutbox.updateMany({ where: { relatedType, relatedId, templateKey, status: { in: ['REVIEW', 'FAILED'] } }, data: { status: 'DISCARDED' } });
+}
+
 /** Tell the people who review emails that one is waiting. */
 async function notifyReviewers(organizationId: string, companyId: string, subject: string) {
   const people = await db.user.findMany({

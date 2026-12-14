@@ -628,7 +628,8 @@ export function createApi(opts: ApiClientOptions) {
       import: (input: EquipmentImportInput) => post<EquipmentImportResult>('/equipment/import', input),
     },
     locations: {
-      list: (f: { q?: string; includeInactive?: boolean } = {}) => get<LocationItem[]>('/locations', f),
+      /** companyId + jobs: one company's job locations */
+      list: (f: { q?: string; includeInactive?: boolean; companyId?: string; jobs?: boolean } = {}) => get<LocationItem[]>('/locations', f),
       get: (id: string) => get<LocationItem>(`/locations/${enc(id)}`),
       /** auto = typed in while building a BOL */
       create: (input: LocationInput, auto = false) => post<LocationItem>(auto ? '/locations?source=auto' : '/locations', input),

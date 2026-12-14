@@ -15,6 +15,7 @@ import {
   type PoInput,
   type PoNumberSuggestion,
   type PoStatus,
+  PO_LIST_LIMIT,
   type PoSummary,
   type PurchasingSettings,
   type VendorEmailState,
@@ -36,7 +37,7 @@ import { fileUrl, logoForPdf, saveUpload } from './files';
 import { fileDocument, jobLabel } from './filing';
 import { recomputeLines } from './line-status';
 import { appendPoDocuments, poDocuments, setPoDocuments } from './project-docs';
-import { countReview, sendTemplated } from './mail';
+import { countReview, lastTemplatedEmail, sendTemplated } from './mail';
 import { recipientsFor } from './orders';
 import { notifyJob } from './notify';
 import { poFrontFor, orgPoNumbering, poNumberForSave, suggestPoNumberFor, takeNextPoNumber, type PoNumberContext } from './po-numbers';
@@ -228,12 +229,10 @@ async function toDetail(auth: AuthContext, po: PoFull): Promise<PoDetail> {
   const work = can(auth, 'procurement:work');
   const nothingReceived = po.lines.every((l) => l.yardReceiptLines.length === 0);
   const numbering = await orgPoNumbering(po.organizationId);
-  // The supplier email didn't go out (it failed, or never got that far while numbers are held for emailing).
-  const lastVendorEmail =
-    po.status === 'ISSUED' && po.emailVendor && !po.vendorSentAt
-      ? await db.emailOutbox.findFirst({ where: { relatedType: 'purchase_order', relatedId: po.id, templateKey: 'PO_TO_VENDOR' }, orderBy: { createdAt: 'desc' }, select: { status: true } })
-      : undefined;
-  const vendorEmail = await vendorEmailState(po.id);
+  const last = await lastTemplatedEmail('purchase_order', po.id, 'PO_TO_VENDOR');
+  const vendorEmail: VendorEmailState = { state: last.state, to: last.to, at: last.at };
+  // The supplier email didn't go out: the latest one failed (a revision too), or none was ever made while numbers are held for emailing.
+  const vendorEmailFailed = po.status === 'ISSUED' && po.emailVendor && (last.state === 'FAILED' || (!po.vendorSentAt && last.createdAt === null && numbering.holdUntilEmailed));
   return {
     ...toSummary(auth, po),
     vendor: {
@@ -289,7 +288,7 @@ async function toDetail(auth: AuthContext, po: PoFull): Promise<PoDetail> {
     supplierEmail: await supplierEmailFor(po),
     numberBypass: po.numberBypassedAt ? { reason: po.numberBypassReason ?? '', byName: name(po.numberBypassedById), at: po.numberBypassedAt.toISOString() } : null,
     vendorEmail,
-    vendorEmailFailed: lastVendorEmail !== undefined && (lastVendorEmail?.status === 'FAILED' || (lastVendorEmail === null && numbering.holdUntilEmailed)),
+    vendorEmailFailed,
     revision: po.revision,
     documents: (await poDocuments(po.id)).map((d) => ({ id: d.id, linkName: d.linkName, url: d.url })),
     shipping: await (await import('./po-bol')).poShipping(auth, po.id),
@@ -306,16 +305,6 @@ async function toDetail(auth: AuthContext, po: PoFull): Promise<PoDetail> {
       issueWithoutEmail: isAdmin(auth) && numbering.holdUntilEmailed && isHeldPoNumber(po.poNumber) && (po.status === 'DRAFT' || po.status === 'PENDING_APPROVAL') && po.lines.length > 0,
     },
   };
-}
-
-/** The latest email of this PO to the supplier, in plain states for the PO page. */
-async function vendorEmailState(poId: string): Promise<VendorEmailState> {
-  const last = await db.emailOutbox.findFirst({ where: { relatedType: 'purchase_order', relatedId: poId, templateKey: 'PO_TO_VENDOR' }, orderBy: { createdAt: 'desc' }, select: { status: true, to: true, sentAt: true } });
-  const to = last?.to.join(', ') || null;
-  if (!last || last.status === 'DISCARDED') return { state: 'NONE', to: null, at: null };
-  if (last.status === 'SENT') return { state: 'SENT', to, at: last.sentAt?.toISOString() ?? null };
-  if (last.status === 'FAILED') return { state: 'FAILED', to, at: null };
-  return { state: 'HELD', to, at: null };
 }
 
 export async function getPo(auth: AuthContext, id: string) {
@@ -342,7 +331,7 @@ export async function listPos(
     },
     include: poInclude,
     orderBy: [{ createdAt: 'desc' }],
-    take: 300,
+    take: PO_LIST_LIMIT,
   });
   let list = rows.map((po) => toSummary(auth, po));
   if (f.show === 'overdue') list = list.filter((p) => p.overdue);
@@ -1003,8 +992,8 @@ export async function sendPoToVendor(auth: AuthContext, id: string) {
   const r = await queueVendorEmail(auth, po, priced, (await orgPoNumbering(po.organizationId)).holdUntilEmailed);
   await audit(db, auth, 'po.send_vendor', 'PurchaseOrder', id, null, { state: r.state });
   // Say exactly what happened: sent to whom, held in Emails to review (with or without an address), or failed.
-  const sent = await vendorEmailState(id);
-  return { state: r.state, to: sent.to, po: await getPo(auth, id) };
+  const detail = await getPo(auth, id);
+  return { state: r.state, to: detail.vendorEmail?.to ?? null, po: detail };
 }
 
 // ---------------------------------------------------------------------------

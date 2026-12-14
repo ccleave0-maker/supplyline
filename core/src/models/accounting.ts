@@ -137,6 +137,8 @@ export interface RejectionRecipient {
   name: string;
   email: string;
   source: RejectionRecipientSource;
+  /** Why someone should check this address first (the automatic letter then waits in Emails to review); null when it's a direct link */
+  review: string | null;
 }
 
 /**
@@ -147,6 +149,8 @@ export interface RejectionLetterState {
   state: 'SENT' | 'HELD' | 'NO_EMAIL' | 'FAILED' | 'HANDLED' | 'NONE';
   to: string | null;
   at: string | null;
+  /** An earlier copy that did go out, when the latest one is held or failed */
+  sentBefore?: { to: string | null; at: string } | null;
 }
 
 export interface ApInvoiceDetail extends ApInvoiceSummary {

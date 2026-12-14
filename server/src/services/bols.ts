@@ -2,7 +2,7 @@
 // PDF with QR code), receive it at each drop stop (job, staging area, or the
 // yard for returns), returns from site, and cancelling.
 
-import { counterKeys, formatListLabel } from '@supplyline/core/domain';
+import { bolLineRef, counterKeys, formatListLabel } from '@supplyline/core/domain';
 import type {
   AvailableLot,
   BolDetail,
@@ -287,10 +287,14 @@ async function writeDraft(tx: Tx, auth: AuthContext, input: BolInput, direction:
   // Lines: from lots at their pickup stop, dropped later on the route, within what's there.
   const lots = await tx.inventoryLot.findMany({ where: { id: { in: input.lines.map((l) => l.lotId).filter((x): x is string => !!x) }, organizationId: auth.orgId }, include: { orderLine: true } });
   const used = new Map<string, number>();
-  // Typed-in items (milk runs, extras): just need a pickup before their drop, and a job you can see.
+  // Typed-in items (milk runs, extras): just need a pickup before their drop, and a job of this BOL's
+  // company — or, on a milk run, a job you can see that is a drop-off on this load.
   const manualSites = [...new Set(input.lines.map((l) => l.manual?.siteId).filter((x): x is string => !!x))];
   if (manualSites.length) {
-    const ok = await tx.site.count({ where: { id: { in: manualSites }, organizationId: auth.orgId, type: 'JOB' } });
+    const dropSites = locations.filter((l) => l.siteId && input.stops.some((s) => s.kind === 'DROP' && s.locationId === l.id)).map((l) => l.siteId!);
+    const ok = await tx.site.count({
+      where: { id: { in: manualSites }, organizationId: auth.orgId, type: 'JOB', OR: [{ companyId: input.companyId }, { AND: [{ id: { in: dropSites } }, await siteWhereFor(auth)] }] },
+    });
     if (ok !== manualSites.length) throw badRequest('One of the jobs for a typed-in item was not found.');
   }
   for (const l of input.lines) {
@@ -762,7 +766,7 @@ export async function receiveBol(auth: AuthContext, id: string, input: ReceiveBo
         const short = Math.max(0, round3(remaining - e.qtyReceived));
         if (!short && !e.damaged) return null;
         const v = toLineView(l);
-        return `${v.orderLabel ? `${v.orderLabel} L${v.orderLineNo}` : 'Typed-in item'} ${l.description}: got ${e.qtyReceived} of ${remaining} ${l.uom}${e.damaged ? ' – DAMAGED' : ''}${e.note ? ` – ${e.note}` : ''}`;
+        return `${bolLineRef(v)} ${l.description}: got ${e.qtyReceived} of ${remaining} ${l.uom}${e.damaged ? ' – DAMAGED' : ''}${e.note ? ` – ${e.note}` : ''}`;
       })
       .filter(Boolean);
     const siteForRouting = stop.location.siteId ?? b.siteId;
@@ -840,7 +844,7 @@ export async function getSiteReceipt(auth: AuthContext, receiptId: string): Prom
     lines: r.lines.map((l) => ({
       description: l.bolLine.description,
       uom: l.bolLine.uom,
-      orderLabel: l.bolLine.orderLine ? formatListLabel(l.bolLine.orderLine.orderForm.site.jobNumber, l.bolLine.orderLine.orderForm.listNo) : 'Typed-in item',
+      orderLabel: l.bolLine.orderLine ? formatListLabel(l.bolLine.orderLine.orderForm.site.jobNumber, l.bolLine.orderLine.orderForm.listNo) : bolLineRef({ orderLabel: null, orderLineNo: null, manual: l.bolLine.manual }),
       lineNo: l.bolLine.orderLine?.lineNo ?? 0,
       expected: n(l.qtyReceived) + n(l.qtyShort),
       received: n(l.qtyReceived),

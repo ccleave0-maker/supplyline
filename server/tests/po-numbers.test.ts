@@ -150,6 +150,11 @@ describe('PO numbers held until the PO is emailed to the supplier', () => {
     const resent = await sendPoToVendor(s.buyerA, po.id);
     expect([resent.state, resent.to]).toEqual(['SENT', s.vendor.email]);
     expect((await getPo(s.buyerA, po.id)).vendorEmail).toMatchObject({ state: 'SENT', to: s.vendor.email, at: expect.any(String) });
+    // A later copy that fails says so, even though an earlier one was sent (vendorSentAt stays set).
+    await db.emailOutbox.updateMany({ where: { id: (await db.emailOutbox.findFirstOrThrow({ where: { relatedId: po.id, templateKey: 'PO_TO_VENDOR' }, orderBy: { createdAt: 'desc' } })).id }, data: { status: 'FAILED' } });
+    const failed = await getPo(s.buyerA, po.id);
+    expect([failed.vendorEmail?.state, !!failed.vendorSentAt, failed.vendorEmailFailed]).toEqual(['FAILED', true, true]);
+    await db.emailOutbox.updateMany({ where: { relatedId: po.id, templateKey: 'PO_TO_VENDOR', status: 'FAILED' }, data: { status: 'SENT' } });
 
     // The supplier contact on the PO is used when the vendor has no email.
     const supplier = await db.contact.create({ data: { organizationId: s.org.id, type: 'VENDOR', name: 'Order desk', email: `orders-${uid()}@example.com` } });

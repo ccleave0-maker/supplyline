@@ -60,7 +60,7 @@ export function SiteInventoryScreen() {
             { key: 'uom', label: 'Unit', width: 0.6 },
             { key: 'shipped', label: 'Shipped', align: 'right' },
             { key: 'left', label: 'Left to ship', align: 'right' },
-            { key: 'transit', label: 'On the way', align: 'right' },
+            { key: 'transit', label: 'In transit', align: 'right' }, // export header kept as before (the screen says On the way)
             { key: 'staged', label: 'Staged', align: 'right' },
             { key: 'onsite', label: 'On site', align: 'right' },
             { key: 'returned', label: 'Returned', align: 'right' },

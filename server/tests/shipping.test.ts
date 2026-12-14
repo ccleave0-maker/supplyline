@@ -239,6 +239,19 @@ describe('typed-in items (not from inventory)', () => {
         lines: [{ manual: { description: 'Stray', uom: 'EA', siteId: other.jobA.id }, qty: 1, pickupKey: 'p', dropKey: 'a' }],
       }),
     ).rejects.toThrow(/typed-in item was not found/);
+    // …and so is another company's job that isn't a drop-off on this load (only this company's jobs, or a milk-run stop).
+    await expect(
+      createBol(s.yard, {
+        companyId: s.a.id,
+        stops: [
+          { key: 'p', kind: 'PICKUP', locationId: s.yardLoc },
+          { key: 'a', kind: 'DROP', locationId: s.jobLoc },
+        ],
+        lines: [{ manual: { description: 'Stray', uom: 'EA', siteId: s.jobB.id }, qty: 1, pickupKey: 'p', dropKey: 'a' }],
+      }),
+    ).rejects.toThrow(/typed-in item was not found/);
+    // The job picker loads one company's jobs on their own (the full list stops at 500).
+    expect((await listLocations(s.yard, { companyId: s.a.id, jobs: true })).map((l) => l.siteId)).toEqual([s.jobA.id]);
 
     // Issuing takes only the inventory item out of the yard; typed-in items move no stock.
     const issued = await issueBol(s.yard, draft.id);

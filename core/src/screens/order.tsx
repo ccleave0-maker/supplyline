@@ -396,8 +396,9 @@ function SubmittedOrder({ order, onChanged, lastEmail }: { order: OrderDetail; o
             { key: 'po', label: 'PO #' },
             { key: 'vendor', label: 'Vendor', width: 1.3 },
             { key: 'eta', label: 'Vendor ETA' },
-            { key: 'unit', label: 'Unit cost (pre-tax)', align: 'right' },
-            { key: 'ext', label: 'Ordered value (pre-tax)', align: 'right' },
+            // Export headers kept as before so spreadsheets keyed on them keep working (the screen says pre-tax).
+            { key: 'unit', label: 'Unit cost', align: 'right' },
+            { key: 'ext', label: 'Extended', align: 'right' },
           ]}
           rows={order.lines.map((l) => ({ l: l.lineNo, desc: l.description, qty: l.quantity, uom: l.uom, cc: l.costCode, by: l.orderedByInitials, req: l.requiredOnSite, status: LINE_STATUS_LABELS[l.status], po: l.poNumbers.map(displayPoNumber).join(', '), vendor: l.vendorNames.join(', '), eta: l.vendorEta, unit: l.unitCost, ext: l.extendedCost }))}
         />

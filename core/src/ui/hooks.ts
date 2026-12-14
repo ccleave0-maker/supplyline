@@ -84,8 +84,17 @@ export function fieldError(error: unknown, field: string): string | undefined {
 }
 
 /** A form error raised in the browser that marks fields the same way a server 400 does (read with fieldError). */
-export function formError(fields: Record<string, string>, message = 'Check the fields marked in red.'): Error & { fields: Record<string, string> } {
-  return Object.assign(new Error(message), { fields });
+export function formError(fields: Record<string, string>, message = 'Check the fields marked in red.'): Error & { fields: Record<string, string>; formCheck: true } {
+  return Object.assign(new Error(message), { fields, formCheck: true as const });
+}
+
+/**
+ * True for an error raised by formError (the form's own checks, whose fields are all marked on the
+ * form). A form hides its ErrorBanner only for these: a server error can name fields the form doesn't
+ * show (e.g. "lines" or "lines.0.description"), so its message must stay on screen.
+ */
+export function isFormError(error: unknown): boolean {
+  return !!(error as { formCheck?: boolean } | null)?.formCheck;
 }
 
 /**

@@ -85,6 +85,9 @@ export interface PoTotals {
   total: number;
 }
 
+/** The PO list shows at most this many POs (the newest first); search or a tab narrows it. */
+export const PO_LIST_LIMIT = 300;
+
 export interface PoSummary {
   id: string;
   poNumber: string;

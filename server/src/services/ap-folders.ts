@@ -28,6 +28,11 @@ export async function systemAuth(organizationId: string): Promise<AuthContext | 
   return { sessionId: 'ap-folder', userId: admin.id, orgId: organizationId, companyId: admin.companyId, email: admin.email, name: 'Network folder', roles: ['ADMIN'], isPlatformOwner: false, clientApp: 'server', clientVersion: '0' };
 }
 
+/** True for systemAuth (the AP inbox folder, and the Sync app, which uses it too): no person is acting. */
+export function isSystemAuth(auth: Pick<AuthContext, 'sessionId'>): boolean {
+  return auth.sessionId === 'ap-folder';
+}
+
 /** Look in every company's AP inbox folder once. Returns how many invoices came in. */
 export async function scanApFolders(onlyOrgId?: string): Promise<{ imported: number; problems: string[] }> {
   const companies = await db.company.findMany({ where: onlyOrgId ? { organizationId: onlyOrgId } : {}, select: { id: true, name: true, organizationId: true, settings: true } });

@@ -1731,6 +1731,8 @@ model ApInvoice {
   readByAi           Boolean   @default(false)
   aiRaw              Json?
   rejectedReason     String?
+  /// What the rejection letter tells the supplier when it differs from rejectedReason (that one is then an internal note, e.g. an invoice against a complete PO)
+  letterReason       String?
   rejectedAt         DateTime?
   rejectionSentTo    String?
   rejectionSentAt    DateTime?

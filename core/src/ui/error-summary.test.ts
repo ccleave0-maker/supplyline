@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { errorSummary, fieldError, formError } from './hooks';
+import { errorSummary, fieldError, formError, isFormError } from './hooks';
 
 describe('form errors named beside the buttons', () => {
   const labels = { poNumber: 'PO #', vendorName: 'Vendor' };
@@ -19,5 +19,12 @@ describe('form errors named beside the buttons', () => {
   it('is empty for errors that mark no fields', () => {
     expect(errorSummary(new Error('Network down'), labels)).toBeNull();
     expect(errorSummary(null, labels)).toBeNull();
+  });
+
+  it('only the form’s own checks hide the banner: a server 400 keeps its message on screen', () => {
+    expect(isFormError(formError({ vendorName: 'x' }))).toBe(true);
+    const server = Object.assign(new Error('Add at least one line'), { fields: { lines: 'Add at least one line' } });
+    expect(isFormError(server)).toBe(false);
+    expect(isFormError(null)).toBe(false);
   });
 });

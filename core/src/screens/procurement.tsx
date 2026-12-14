@@ -9,7 +9,7 @@ import { LINE_STATUS_LABELS, ORDER_STATUS_LABELS } from '../domain/status';
 import { CUSTOM_COLUMN_TYPES, type CustomColumn, type CustomValue, type ProcurementLine, type ProcurementOrder } from '../models';
 import { paths } from '../routes';
 import { Badge, Button, ButtonLink, Card, Checkbox, cx, EmptyState, ErrorBanner, focusFirstError, FormErrorSummary, List, ListRow, Notice, PageHeader, PageLoading, SelectField, TextField } from '../ui/components';
-import { errorSummary, fieldError, formError, useAction, useAsync } from '../ui/hooks';
+import { errorSummary, fieldError, formError, isFormError, useAction, useAsync } from '../ui/hooks';
 import { VendorComplianceWarning } from './projects';
 import { useAuthed, useLive } from '../ui/session';
 import { applyRowOps, str, VoiceButton } from '../ui/voice';
@@ -256,7 +256,7 @@ function AssignPoPanel({ order, lines, onDone, onCancel }: { order: ProcurementO
           void save.run();
         }}
       >
-        {!summary && <ErrorBanner error={save.error} />}
+        {!isFormError(save.error) && <ErrorBanner error={save.error} />}
         <div className="flex justify-end">
           <VoiceButton
             target={{

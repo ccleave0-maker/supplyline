@@ -5,12 +5,12 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { formatCad, formatQty, parseQty } from '../domain/inventory';
 import { displayPoNumber, HELD_PO_LABEL, poFileName, poRef, printedPoNumber, withJobNumber } from '../domain/numbering';
-import { LOAD_PRIORITIES, PO_SHIPPING_LABELS, PO_STATUS_LABELS, type PoDefaults, type PoDetail, type PoInput, type PoNumberStyle, type PoNumberSuggestion, type PoStatus, type PoSummary } from '../models';
+import { LOAD_PRIORITIES, PO_LIST_LIMIT, PO_SHIPPING_LABELS, PO_STATUS_LABELS, type PoDefaults, type PoDetail, type PoInput, type PoNumberStyle, type PoNumberSuggestion, type PoStatus, type PoSummary } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
 import { Badge, Button, ButtonLink, Card, Checkbox, EmailLink, EmptyState, ErrorBanner, FilterTabs, focusFirstError, FormErrorSummary, Notice, PageHeader, PageLoading, PhoneLink, SelectField, TextArea, TextField, cx } from '../ui/components';
 import { ExportButtons, PdfButtons } from '../ui/export';
-import { errorSummary, fieldError, formError, useAction, useAsync, useDebounced, useWideScreen } from '../ui/hooks';
+import { errorSummary, fieldError, formError, isFormError, useAction, useAsync, useDebounced, useWideScreen } from '../ui/hooks';
 import { useAuthed, useLive } from '../ui/session';
 import { DropZone } from '../ui/drop-zone';
 import { useAiStatus } from '../ui/voice';
@@ -32,7 +32,8 @@ const poColumns = [
   { key: 'ordered', label: 'Ordered' },
   { key: 'expected', label: 'Expected' },
   { key: 'received', label: 'Received' },
-  { key: 'total', label: 'Total incl. tax (CAD)', align: 'right' as const },
+  // Export header kept as before so spreadsheets keyed on it keep working (the screen says “incl. tax”).
+  { key: 'total', label: 'Total (CAD)', align: 'right' as const },
 ];
 const poRow = (p: PoSummary) => ({
   po: displayPoNumber(p.poNumber),
@@ -201,6 +202,9 @@ export function PurchaseOrdersScreen() {
         {!!rows.length && <ExportButtons title="Purchase orders" subtitle={tabLabel} columns={poColumns} rows={rows.map(poRow)} />}
       </div>
       <ErrorBanner error={pos.error} onRetry={pos.reload} />
+      {(pos.data?.length ?? 0) >= PO_LIST_LIMIT && (
+        <Notice>Showing the newest {PO_LIST_LIMIT} POs only{sort.key ? ', so sorting covers just these' : ''}. Search or pick a tab to narrow the list.</Notice>
+      )}
       {pos.loading && !pos.data ? (
         <PageLoading />
       ) : rows.length ? (
@@ -649,7 +653,7 @@ export function PurchaseOrderEditScreen() {
       />
       <ErrorBanner error={quote.error} />
       {quoteNote && <Notice>{quoteNote}</Notice>}
-      {!summary && <ErrorBanner error={save.error} />}
+      {!isFormError(save.error) && <ErrorBanner error={save.error} />}
       <Card title="PO">
         <div className="grid gap-3 sm:grid-cols-2">
           {!id && me.companies.length > 1 && (
@@ -1218,16 +1222,23 @@ export function PurchaseOrderScreen() {
           <div>
             <dt className="text-sm text-muted">Vendor email</dt>
             <dd className="text-ink">
-              {p.vendorEmail?.state === 'SENT' ? (
+              {/* The latest email first: a held or failed revision beats an older send. */}
+              {p.vendorEmail?.state === 'HELD' ? (
+                <>
+                  <Link href={paths.emails()} className="text-brand-ink underline">
+                    Waiting in Emails to review
+                  </Link>
+                  {p.vendorSentAt && <span className="block text-sm text-muted">An earlier copy was sent {new Date(p.vendorSentAt).toLocaleDateString('en-CA')}</span>}
+                </>
+              ) : p.vendorEmail?.state === 'FAILED' ? (
+                <>
+                  Failed — send it again
+                  {p.vendorSentAt && <span className="block text-sm text-muted">An earlier copy was sent {new Date(p.vendorSentAt).toLocaleDateString('en-CA')}</span>}
+                </>
+              ) : p.vendorEmail?.state === 'SENT' ? (
                 `Sent${p.vendorEmail.to ? ` to ${p.vendorEmail.to}` : ''}${p.vendorEmail.at ? ` on ${new Date(p.vendorEmail.at).toLocaleDateString('en-CA')}` : ''}`
               ) : p.vendorSentAt ? (
                 `Sent ${new Date(p.vendorSentAt).toLocaleDateString('en-CA')}`
-              ) : p.vendorEmail?.state === 'HELD' ? (
-                <Link href={paths.emails()} className="text-brand-ink underline">
-                  Waiting in Emails to review
-                </Link>
-              ) : p.vendorEmail?.state === 'FAILED' ? (
-                'Failed — send it again'
               ) : p.emailVendor ? (
                 'Will be emailed when committed'
               ) : (
@@ -1410,14 +1421,14 @@ function EtaCard({ po, onChanged }: { po: PoDetail; onChanged: (p: PoDetail) => 
   );
 }
 
-/** When the vendor isn't arranging shipping: post the PO to Bowron's load board, and see where it is. */
 /** The supplier-email half of the PO's status, shown beside the PO status badge (only once the PO is committed). */
 function vendorEmailBadge(p: PoDetail): { label: string; tone: 'ok' | 'brand' | 'danger' | 'neutral' } | null {
   if (p.status === 'DRAFT' || p.status === 'PENDING_APPROVAL' || p.status === 'CANCELLED') return null;
-  const st = p.vendorEmail?.state ?? (p.vendorSentAt ? 'SENT' : 'NONE');
-  if (st === 'SENT' || p.vendorSentAt) return { label: 'Sent to vendor', tone: 'ok' };
+  // The latest email decides: a held or failed revision beats an older send (vendorSentAt is never reset).
+  const st = p.vendorEmail?.state ?? 'NONE';
   if (st === 'HELD') return { label: 'Waiting in Emails to review', tone: 'brand' };
   if (st === 'FAILED') return { label: 'Vendor email failed', tone: 'danger' };
+  if (st === 'SENT' || p.vendorSentAt) return { label: 'Sent to vendor', tone: 'ok' };
   return p.status === 'ISSUED' ? { label: 'Not sent to vendor yet', tone: 'neutral' } : null;
 }
 
@@ -1453,6 +1464,7 @@ function VendorEmailNotice({ po }: { po: PoDetail }) {
   );
 }
 
+/** When the vendor isn't arranging shipping: post the PO to Bowron's load board, and see where it is. */
 function PoShippingCard({ po, onChanged }: { po: PoDetail; onChanged: () => void }) {
   const { api } = useAuthed();
   const sh = po.shipping;

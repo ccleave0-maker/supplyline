@@ -6,7 +6,7 @@
 
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { displayPoNumber, matchInvoice, sameVendor, taxProfile } from '@supplyline/core/domain';
+import { displayPoNumber, matchInvoice, sameVendor, sameVendorExact, taxProfile } from '@supplyline/core/domain';
 import {
   APPROVER_LABELS,
   DEFAULT_ACCOUNTING,
@@ -39,7 +39,7 @@ import { readInvoice } from './ai';
 import { fileUrl, logoForPdf, saveUpload } from './files';
 import { invoiceWithReports, reportsForPo } from './receiving-report';
 import { fileDocument, jobLabel } from './filing';
-import { sendTemplated } from './mail';
+import { discardWaitingEmails, lastTemplatedEmail, sendTemplated } from './mail';
 import { todayLocal } from './project';
 import { renderRejectionLetterPdf } from '../pdf/rejection-letter-pdf';
 
@@ -91,6 +91,7 @@ const include = {
       id: true,
       poNumber: true,
       status: true,
+      vendorId: true,
       supplierContactId: true,
       pstExempt: true,
       gstRate: true,
@@ -206,62 +207,86 @@ async function nameMap(invs: Inv[], extra: string[] = []) {
   return new Map(users.map((u) => [u.id, u.name]));
 }
 
+/** Statuses an invoice can be rejected from (the same list the Reject button uses). */
+const REJECTABLE: ApStatus[] = ['RECEIVED', 'NEEDS_REVIEW', 'ON_HOLD', 'IN_APPROVAL', 'APPROVED'];
+
+type ApContact = { id: string; name: string; businessName: string | null; email: string | null; linked: boolean };
+
 /**
  * The vendor's accounts contact: a contact ticked “Send invoice rejections to this person” that is the
- * vendor's own contact, or one with the vendor's name. Only contacts for this invoice's company (or not
- * tagged to a company): a contact tagged to another company is never matched by name.
+ * vendor's own contact, else one with exactly the vendor's name (no loose “contains” match) tagged to
+ * this invoice's company — both trusted (`linked`). A contact shared by all companies (no company tag)
+ * with exactly the vendor's name is still found, but not trusted: someone checks it before anything is
+ * sent. A contact tagged to another company is never matched by name.
  */
-async function apContactFor(inv: Pick<Inv, 'organizationId' | 'companyId' | 'vendorName' | 'vendor'>) {
+async function apContactFor(inv: Pick<Inv, 'organizationId' | 'companyId' | 'vendorName' | 'vendor'>): Promise<ApContact | null> {
+  const ownId = inv.vendor?.contactId ?? null;
   const contacts = await db.contact.findMany({
-    where: { organizationId: inv.organizationId, active: true, isApContact: true, OR: [{ companyId: null }, { companyId: inv.companyId }] },
-    select: { id: true, name: true, businessName: true, email: true },
+    where: { organizationId: inv.organizationId, active: true, isApContact: true, OR: [...(ownId ? [{ id: ownId }] : []), { companyId: null }, { companyId: inv.companyId }] },
+    select: { id: true, name: true, businessName: true, email: true, companyId: true },
+    orderBy: { createdAt: 'asc' },
   });
+  const own = ownId ? contacts.find((c) => c.id === ownId) : undefined;
+  if (own) return { id: own.id, name: own.name, businessName: own.businessName, email: own.email, linked: true };
   const name = inv.vendor?.name ?? inv.vendorName;
-  const own = inv.vendor?.contactId ? contacts.find((c) => c.id === inv.vendor!.contactId) : undefined;
-  return own ?? contacts.find((c) => sameVendor(c.businessName ?? c.name, name)) ?? null;
+  const byName = contacts.filter((c) => (c.companyId === null || c.companyId === inv.companyId) && sameVendorExact(c.businessName ?? c.name, name)).sort((a, b) => Number(!a.companyId) - Number(!b.companyId))[0];
+  return byName ? { id: byName.id, name: byName.name, businessName: byName.businessName, email: byName.email, linked: byName.companyId === inv.companyId } : null;
 }
 
 /**
- * Who gets the rejection letter: the vendor's accounts contact, else the PO's “Ordered with”
- * (supplier) contact, else the vendor's contact — the first one with an email address.
+ * Who gets the rejection letter: the vendor's accounts contact, else the PO's “Ordered with” (supplier)
+ * contact, else the vendor's contact — the first one with an email address. Only ever the invoice's own
+ * vendor (never one the invoice doesn't name): the PO's contacts only when the PO is that vendor's (a
+ * wrong PO number is a common reason to reject, so a PO from another vendor never decides where the
+ * letter goes). `review` says why a person should check the address first (the letter is then held in
+ * Emails to review).
  */
-async function rejectionRecipientFor(inv: Inv): Promise<RejectionRecipient | null> {
-  const ap = await apContactFor(inv);
-  if (ap?.email) return { name: ap.name, email: ap.email, source: 'AP_CONTACT' };
-  const vendor = inv.vendor ?? (inv.purchaseOrder ? { name: inv.purchaseOrder.vendor.name, contactId: inv.purchaseOrder.vendor.contactId } : null);
+async function rejectionRecipientFor(inv: Inv, apContact?: ApContact | null): Promise<RejectionRecipient | null> {
+  const vendor = inv.vendor;
+  // The vendor record can come from the PO number alone (see rematch). If the invoice names someone
+  // else, none of that vendor's contacts get the letter; if it names no one, someone checks first.
+  if (vendor && inv.vendorName && !sameVendor(vendor.name, inv.vendorName)) return null;
+  const unconfirmed = !vendor
+    ? 'The invoice isn’t matched to one of your vendors — check it’s the right supplier.'
+    : !inv.vendorName
+      ? 'The invoice shows no vendor name, so the vendor came from the PO number — check it’s the right supplier.'
+      : null;
+  const ap = apContact !== undefined ? apContact : await apContactFor(inv);
+  if (ap?.email) return { name: ap.name, email: ap.email, source: 'AP_CONTACT', review: ap.linked ? unconfirmed : 'Matched by name to a contact shared by all companies — check it’s the right person.' };
   if (!vendor) return null;
+  const po = inv.purchaseOrder;
+  const poIsTheirs = !!po && !!inv.vendorId && po.vendorId === inv.vendorId;
   // The PO's supplier contact on its own first (no vendor fallback), then the vendor's contact.
-  const supplier = inv.purchaseOrder?.supplierContactId ? await supplierContactFor({ supplierContactId: inv.purchaseOrder.supplierContactId, vendor: { name: vendor.name, contact: null } }) : null;
-  if (supplier) return { ...supplier, source: 'PO_SUPPLIER' };
+  const supplier = poIsTheirs && po.supplierContactId ? await supplierContactFor({ supplierContactId: po.supplierContactId, vendor: { name: vendor.name, contact: null } }) : null;
+  if (supplier) return { ...supplier, source: 'PO_SUPPLIER', review: unconfirmed };
   const own = await supplierContactFor({ vendor });
-  return own ? { ...own, source: 'VENDOR_CONTACT' } : null;
+  return own ? { ...own, source: 'VENDOR_CONTACT', review: unconfirmed } : null;
 }
 
-/** What happened to the rejection letter, for the invoice page. */
+/** What happened to the rejection letter, for the invoice page: the latest attempt (a held or failed resend beats an earlier send). */
 async function rejectionLetterState(inv: Inv): Promise<RejectionLetterState | null> {
   if (inv.status !== 'REJECTED' && !inv.rejectionSentAt) return null;
-  if (inv.rejectionSentAt) {
-    const handled = !inv.rejectionSentTo?.includes('@');
-    return { state: handled ? 'HANDLED' : 'SENT', to: inv.rejectionSentTo, at: inv.rejectionSentAt.toISOString() };
-  }
-  const last = await db.emailOutbox.findFirst({ where: { relatedType: 'ap_invoice', relatedId: inv.id, templateKey: 'AP_REJECTION' }, orderBy: { createdAt: 'desc' }, select: { status: true, to: true, sentAt: true } });
-  const to = last?.to.join(', ') || null;
-  if (!last || last.status === 'DISCARDED') return { state: 'NONE', to: null, at: null };
-  if (last.status === 'REVIEW') return { state: to ? 'HELD' : 'NO_EMAIL', to, at: null };
-  if (last.status === 'FAILED') return { state: 'FAILED', to, at: null };
-  if (last.status === 'SENT') return { state: 'SENT', to, at: last.sentAt?.toISOString() ?? null };
-  return { state: 'HELD', to, at: null }; // queued: on its way
+  const last = await lastTemplatedEmail('ap_invoice', inv.id, 'AP_REJECTION');
+  const sentAt = inv.rejectionSentAt;
+  const sentBefore = sentAt ? { to: inv.rejectionSentTo, at: sentAt.toISOString() } : null;
+  const newer = !sentAt || (!!last.createdAt && last.createdAt > sentAt);
+  if (newer && last.state === 'HELD') return { state: last.to ? 'HELD' : 'NO_EMAIL', to: last.to, at: null, sentBefore };
+  if (newer && last.state === 'FAILED') return { state: 'FAILED', to: last.to, at: null, sentBefore };
+  if (sentAt) return { state: inv.rejectionSentTo?.includes('@') ? 'SENT' : 'HANDLED', to: inv.rejectionSentTo, at: sentAt.toISOString() };
+  if (last.state === 'SENT') return { state: 'SENT', to: last.to, at: last.at };
+  return { state: 'NONE', to: null, at: null };
 }
 
 async function toDetail(auth: AuthContext, inv: Inv): Promise<ApInvoiceDetail> {
   const names = await nameMap([inv]);
   const ap = can(auth, 'ap:work') && (await accessibleCompanyIds(auth)).includes(inv.companyId);
+  const apContactP = apContactFor(inv);
   const [file, replaces, replacedBy, apContact, rejectionRecipient, rejectionLetter] = await Promise.all([
     inv.fileId ? db.fileAsset.findUnique({ where: { id: inv.fileId }, select: { id: true, fileName: true } }) : null,
     inv.replacesId ? db.apInvoice.findUnique({ where: { id: inv.replacesId }, select: { id: true, invoiceNumber: true } }) : null,
     db.apInvoice.findFirst({ where: { replacesId: inv.id }, select: { id: true, invoiceNumber: true } }),
-    apContactFor(inv),
-    rejectionRecipientFor(inv),
+    apContactP,
+    apContactP.then((ap) => rejectionRecipientFor(inv, ap)),
     rejectionLetterState(inv),
   ]);
   const approvals = [];
@@ -303,7 +328,7 @@ async function toDetail(auth: AuthContext, inv: Inv): Promise<ApInvoiceDetail> {
     rejectionSentAt: inv.rejectionSentAt?.toISOString() ?? null,
     vendorApContact: apContact ? { id: apContact.id, name: apContact.businessName ? `${apContact.name} (${apContact.businessName})` : apContact.name, email: apContact.email } : null,
     rejectionRecipient,
-    vendorContactId: inv.vendor?.contactId ?? inv.purchaseOrder?.vendor.contactId ?? null,
+    vendorContactId: inv.vendor?.contactId ?? null,
     rejectionLetter,
     holdReason: inv.holdReason,
     paidAt: day(inv.paidAt),
@@ -313,7 +338,7 @@ async function toDetail(auth: AuthContext, inv: Inv): Promise<ApInvoiceDetail> {
     can: {
       edit: ap && ['RECEIVED', 'NEEDS_REVIEW', 'ON_HOLD'].includes(inv.status),
       sendToApproval: ap && ['RECEIVED', 'NEEDS_REVIEW', 'ON_HOLD'].includes(inv.status),
-      reject: ap && ['RECEIVED', 'NEEDS_REVIEW', 'ON_HOLD', 'IN_APPROVAL', 'APPROVED'].includes(inv.status),
+      reject: ap && REJECTABLE.includes(inv.status),
       hold: ap && ['RECEIVED', 'NEEDS_REVIEW', 'IN_APPROVAL', 'APPROVED'].includes(inv.status),
       markPaid: ap && inv.status === 'APPROVED',
       sendRejection: ap && inv.status === 'REJECTED',
@@ -456,12 +481,14 @@ export async function rematch(auth: AuthContext, id: string) {
   // A complete PO is locked: credits still post, but a new invoice goes to the rejection area to be investigated.
   if (p?.status === 'CLOSED' && fresh.kind !== 'CREDIT' && ['RECEIVED', 'NEEDS_REVIEW'].includes(fresh.status)) {
     const reason = `PO ${p.poNumber} is complete (invoiced in full). A new invoice against it needs investigating — an admin can reopen the PO if it’s genuine.`;
-    await db.apInvoice.update({ where: { id }, data: { status: 'REJECTED', rejectedReason: reason, rejectedAt: new Date() } });
+    // The supplier's letter says it in plain words, without our internal note (kept for every resend too).
+    const letterReason = `PO ${p.poNumber} is already complete: it has been invoiced in full, so another invoice against it can’t be paid.`;
+    await db.apInvoice.update({ where: { id }, data: { status: 'REJECTED', rejectedReason: reason, letterReason, rejectedAt: new Date() } });
     await audit(db, auth, 'ap.complete_po_invoice', 'ApInvoice', id, null, { poNumber: p.poNumber });
     await moveFile(id, 'REJECTED');
     await notifyAp(fresh.organizationId, fresh.companyId, `Invoice against complete PO ${p.poNumber}`, reason, apLink(id));
-    // The supplier gets the rejection letter too (in plain words, without our internal note).
-    await sendRejectionLetter(auth, id, { reason: `PO ${p.poNumber} is already complete: it has been invoiced in full, so another invoice against it can’t be paid.` });
+    // The supplier gets the rejection letter too (with letterReason).
+    await sendRejectionLetter(auth, id);
     return;
   }
   const dup = fresh.invoiceNumber
@@ -634,7 +661,10 @@ export async function decide(auth: AuthContext, id: string, input: ApDecisionInp
 async function reject(auth: AuthContext, id: string, reason: string) {
   const inv = await loadRaw(id);
   await db.$transaction(async (tx) => {
-    await tx.apInvoice.update({ where: { id }, data: { status: 'REJECTED', rejectedReason: reason, rejectedAt: new Date() } });
+    // Only from a status that can be rejected, checked in the same write: a stale page or a second click
+    // can't reject a paid invoice or send the supplier a second letter.
+    const done = await tx.apInvoice.updateMany({ where: { id, status: { in: REJECTABLE } }, data: { status: 'REJECTED', rejectedReason: reason, letterReason: null, rejectedAt: new Date() } });
+    if (!done.count) throw conflict('This invoice can’t be rejected now (it’s already rejected, paid or replaced). Reload the page to see where it is.');
     await tx.apApproval.updateMany({ where: { invoiceId: id, decision: 'PENDING', kind: 'MAIN' }, data: { decision: 'SKIPPED' } });
     await audit(tx, auth, 'ap.reject', 'ApInvoice', id, null, { reason });
   });
@@ -643,26 +673,40 @@ async function reject(auth: AuthContext, id: string, reason: string) {
   return getApInvoice(auth, id);
 }
 
+type LetterRecipient = { email: string; name: string | null; review?: string | null };
+
 /**
  * Rejected: send the supplier the rejection letter (PDF) with a copy of the invoice, to
- * rejectionRecipientFor (or `to`). With no email address on file it is held in Emails to review
- * (never silently skipped), with a note on the invoice and a heads-up to AP.
+ * rejectionRecipientFor (or `to`). With no email address on file, or an address someone should check,
+ * it is held in Emails to review (never silently skipped); with no address AP gets a heads-up.
  */
-async function sendRejectionLetter(auth: AuthContext, id: string, opts: { to?: { email: string; name: string | null }; reason?: string } = {}) {
+async function sendRejectionLetter(auth: AuthContext, id: string, opts: { to?: LetterRecipient } = {}) {
   const inv = await loadRaw(id);
   const recipient = opts.to ?? (await rejectionRecipientFor(inv));
-  const state = await queueRejection(auth, id, recipient?.email ?? null, recipient?.name ?? null, opts.reason);
+  const state = await queueRejection(auth, inv, recipient);
   if (!recipient) {
     const vendor = inv.vendor?.name ?? inv.vendorName ?? 'this vendor';
-    const note = `Rejection letter waiting in Emails to review: no email address on file for ${vendor}. Add one in Contacts, then send it from Emails to review (or from this invoice).`;
-    await db.apInvoice.update({ where: { id }, data: { notes: [inv.notes, note].filter(Boolean).join('\n') } });
-    await notifyAp(inv.organizationId, inv.companyId, `No email address for ${vendor}`, `Invoice ${inv.invoiceNumber ?? ''} was rejected. The rejection letter is waiting in Emails to review until someone adds the supplier’s email address.`, apLink(id));
+    await notifyAp(inv.organizationId, inv.companyId, `No email address for ${vendor}`, `Invoice ${inv.invoiceNumber ?? ''} was rejected, but there’s no email address we can use for the supplier. Type it on the invoice and press “Send rejection” (or add it to the supplier’s contact).`, apLink(id));
   }
   return state;
 }
 
+/**
+ * Who signs the rejection letter and gets the replies: the person rejecting it. An automatic rejection
+ * (an invoice from the AP inbox folder or the Sync app) is signed by the company's AP person; with no
+ * one in the AP role it is signed by the company and held for review.
+ */
+async function letterSender(auth: AuthContext, companyId: string, companyName: string): Promise<{ name: string; email: string | null; review: string | null }> {
+  const { isSystemAuth } = await import('./ap-folders');
+  if (!isSystemAuth(auth)) return { name: auth.name, email: auth.email || null, review: null };
+  const people = await db.user.findMany({ where: { organizationId: auth.orgId, active: true, deletedAt: null, roles: { has: 'AP' }, OR: [{ companyId }, { companyId: null }] }, orderBy: { createdAt: 'asc' }, select: { name: true, email: true, companyId: true } });
+  const ap = people.find((u) => u.companyId === companyId) ?? people[0];
+  if (ap) return { name: ap.name, email: ap.email, review: null };
+  return { name: `Accounts payable, ${companyName}`, email: null, review: 'Rejected automatically and nobody has the AP role to sign it.' };
+}
+
 /** The rejection letter PDF, saved so it can be attached (and opened from Emails to review). */
-async function makeRejectionLetter(auth: AuthContext, inv: Inv, contactName: string | null, email: string | null, reason: string) {
+async function makeRejectionLetter(auth: AuthContext, inv: Inv, contactName: string | null, email: string | null, reason: string, sender: { name: string; email: string | null }) {
   const { company } = await settingsFor(inv.companyId);
   const today = new Date(`${todayLocal()}T12:00:00Z`).toLocaleDateString('en-CA', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
   const bytes = await renderRejectionLetterPdf({
@@ -671,26 +715,34 @@ async function makeRejectionLetter(auth: AuthContext, inv: Inv, contactName: str
     themeColor: company.themeColor,
     logo: await logoForPdf(company.logoFileId),
     date: today,
-    vendor: { name: inv.vendor?.name ?? inv.vendorName ?? inv.purchaseOrder?.vendor.name ?? 'Supplier', contactName, email },
+    vendor: { name: inv.vendor?.name ?? inv.vendorName ?? 'Supplier', contactName, email },
     invoice: { number: inv.invoiceNumber, date: day(inv.invoiceDate), amount: money(n(inv.total)) },
     poNumber: inv.purchaseOrder ? displayPoNumber(inv.purchaseOrder.poNumber) : (inv.poNumberText ?? null),
     job: target(inv),
     reasons: reason.split(/\n+/).map((x) => x.trim()).filter(Boolean),
-    contact: { name: auth.name, email: auth.email || null },
+    contact: { name: sender.name, email: sender.email },
   });
   const name = `Invoice ${(inv.invoiceNumber ?? 'invoice').replace(/[^\w-]+/g, '-')} returned - ${company.name.replace(/[^\w -]+/g, '')}.pdf`;
   const asset = await saveUpload({ organizationId: inv.organizationId, companyId: inv.companyId, uploadedById: auth.userId, kind: 'OTHER', file: new File([new Uint8Array(bytes)], name, { type: 'application/pdf' }), maxBytes: 20 * 1_048_576 });
   return asset.id;
 }
 
-async function queueRejection(auth: AuthContext, id: string, email: string | null, contactName: string | null, letterReason?: string) {
-  const inv = await loadRaw(id);
+/**
+ * Queue the letter. Earlier copies still waiting in Emails to review (or failed) are discarded first so
+ * they can't go out later as a duplicate. The invoice's “sent” record only changes when this one is sent.
+ */
+async function queueRejection(auth: AuthContext, inv: Inv, recipient: LetterRecipient | null) {
+  const id = inv.id;
   const { company } = await settingsFor(inv.companyId);
-  const reason = letterReason ?? inv.rejectedReason ?? '';
-  const letterId = await makeRejectionLetter(auth, inv, contactName, email, reason).catch((e) => {
+  const sender = await letterSender(auth, inv.companyId, company.name);
+  const email = recipient?.email ?? null;
+  // What the supplier is told: the plain-words reason when the internal one is a note to ourselves.
+  const reason = inv.letterReason ?? inv.rejectedReason ?? '';
+  const letterId = await makeRejectionLetter(auth, inv, recipient?.name ?? null, email, reason, sender).catch((e) => {
     console.error('[ap] rejection letter PDF failed', (e as Error).message);
     return null;
   });
+  await discardWaitingEmails('ap_invoice', id, 'AP_REJECTION');
   const r = await sendTemplated({
     organizationId: inv.organizationId,
     companyId: inv.companyId,
@@ -703,21 +755,21 @@ async function queueRejection(auth: AuthContext, id: string, email: string | nul
       poNumber: inv.purchaseOrder ? displayPoNumber(inv.purchaseOrder.poNumber) : (inv.poNumberText ?? ''),
       job: target(inv) ?? '',
       reason,
-      vendorContact: contactName ?? inv.vendor?.name ?? inv.vendorName ?? '',
-      senderName: auth.name,
+      vendorContact: recipient?.name ?? inv.vendor?.name ?? inv.vendorName ?? '',
+      senderName: sender.name,
       companyName: company.name,
     },
     to: email ? [email] : [],
-    // No address on file: hold it in Emails to review so someone can add one (never skipped).
-    forceReview: !email,
-    fromName: viaName(auth.name),
-    replyTo: auth.email,
+    // No address on file, or one (or a signer) someone should check: hold it in Emails to review (never skipped).
+    forceReview: !email || !!recipient?.review || !!sender.review,
+    fromName: viaName(sender.name),
+    replyTo: sender.email,
     // The letter first, then the copy of their invoice.
     attachmentFileIds: [letterId, inv.fileId].filter((x): x is string => !!x),
     relatedType: 'ap_invoice',
     relatedId: id,
   });
-  await db.apInvoice.update({ where: { id }, data: { rejectionSentTo: email, rejectionSentAt: r.state === 'SENT' ? new Date() : null } });
+  if (r.state === 'SENT') await db.apInvoice.update({ where: { id }, data: { rejectionSentTo: email, rejectionSentAt: new Date() } });
   return r.state;
 }
 
@@ -727,12 +779,15 @@ export async function sendRejection(auth: AuthContext, id: string, input: { to?:
   if (inv.status !== 'REJECTED') throw conflict('Only rejected invoices.');
   if (input.handledManually) {
     await db.apInvoice.update({ where: { id }, data: { rejectionSentTo: 'Sent by mail / handled outside Bowron', rejectionSentAt: new Date() } });
+    // Nothing waiting in Emails to review can go out later as well.
+    await discardWaitingEmails('ap_invoice', id, 'AP_REJECTION');
     await audit(db, auth, 'ap.rejection_manual', 'ApInvoice', id, null, null);
     return getApInvoice(auth, id);
   }
   const recipient = await rejectionRecipientFor(inv);
   const to = input.to ?? recipient?.email;
   if (!to) throw badRequest('Add the supplier’s email address in Contacts, or type an email address.');
+  // Pressed by a person who saw where it goes (or typed the address): no further check needed.
   const state = await sendRejectionLetter(auth, id, { to: { email: to, name: input.to && input.to !== recipient?.email ? null : (recipient?.name ?? null) } });
   await audit(db, auth, 'ap.rejection_send', 'ApInvoice', id, null, { to, state });
   return getApInvoice(auth, id);
@@ -760,6 +815,7 @@ export async function apAction(auth: AuthContext, id: string, input: ApActionInp
       await startApproval(auth, id, input.note);
       break;
     case 'REJECT':
+      if (!REJECTABLE.includes(inv.status)) throw conflict('This invoice can’t be rejected now (it’s already rejected, paid or replaced).');
       if (!input.note) throw badRequest('Say why it’s rejected (this goes to the vendor).');
       return reject(auth, id, input.note);
     case 'HOLD':
