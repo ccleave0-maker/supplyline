@@ -9,7 +9,7 @@ import { getJobCosts, myJobs } from '../src/services/job-costs';
 import { createDraft, saveDraft, submitOrder } from '../src/services/orders';
 import { poShipping, postPoToLoadBoard } from '../src/services/po-bol';
 import { bolLinesForPoLines, invoicedAgainstPos, yardReceivedByPoLine } from '../src/services/po-facts';
-import { createPo, issuePo, supplierInvoiceContactFor, vendorApContact } from '../src/services/purchasing';
+import { canSeePrices, createPo, issuePo, supplierInvoiceContactFor, vendorApContact } from '../src/services/purchasing';
 import { getRepositoryBolPdf, getRepositoryPoPdf, listRepository, listUnmatchedInvoices, requestMissingInvoice } from '../src/services/repository';
 import { syncShippingLocation, updateSite } from '../src/services/sites';
 import { createReceipt } from '../src/services/yard';
@@ -287,6 +287,34 @@ describe('order & invoice repository', () => {
     expect((await listRepository(s.yardUser, { sort: 'total' })).rows.every((r) => r.money === null)).toBe(true);
   });
 
+  it('shows AP the PO money for their companies (repository only); site and yard people without price rights still don’t see it', async () => {
+    const s = await setup();
+    const p1 = await poFromList(s);
+    const p2 = await twoLegPo(s);
+    await invoice(s, p1.po.id, { number: `INV-${uid()}`, status: 'APPROVED', lines: [{ poLineId: p1.lines[0]!.id, amount: 1000 }] });
+    // AP isn't one of the company's price roles, but sees the money here.
+    const row = (await rowOf(s.ap, p1.po.id))!;
+    expect(row.showPrices).toBe(true);
+    expect(row.money).toMatchObject({ committed: 1100, invoiced: 1000, openCommitment: 100 });
+    expect(row.money!.totals.subtotal).toBe(1100);
+    expect(row.invoices[0]!.amount).toBe(1000);
+    // Sorting by total works for AP (highest first; PO 2 is $100 before tax).
+    const byTotal = await listRepository(s.ap, { sort: 'total', dir: 'desc' });
+    expect(byTotal.rows.map((r) => r.id)).toEqual([p1.po.id, p2.po.id]);
+    expect(byTotal.rows.every((r) => r.money !== null)).toBe(true);
+    // The priced PO copy, through the repository.
+    expect((await getRepositoryPoPdf(s.ap, p1.po.id, false)).bytes.length).toBeGreaterThan(500);
+    // A yard user (sees the PO through their yard) and the job's crew still see no money.
+    const yardRow = (await rowOf(s.yardUser, p1.po.id))!;
+    expect([yardRow.showPrices, yardRow.money, yardRow.invoices[0]!.amount]).toEqual([false, null, null]);
+    await expect(getRepositoryPoPdf(s.yardUser, p1.po.id, false)).rejects.toThrow(/prices/);
+    await expect(listRepository(s.siteCrew, { siteId: s.jobA.id })).rejects.toThrow();
+    // The PO screens keep their own rule: AP still gets no prices there.
+    const full = await db.purchaseOrder.findUniqueOrThrow({ where: { id: p1.po.id }, include: { company: true, site: true } });
+    expect(canSeePrices(s.ap, full)).toBe(false);
+    expect((await getJobCosts(s.ap, s.jobA.id)).showPrices).toBe(false);
+  });
+
   it('scopes by job and company: a PM sees only their job; another company never leaks', async () => {
     const s = await setup();
     const p1 = await poFromList(s);
@@ -315,7 +343,7 @@ describe('order & invoice repository', () => {
     const loose = await invoice(s, '', { number: `NOPO-${uid()}`, status: 'NEEDS_REVIEW', lines: [{ poLineId: null, amount: 75 }], siteId: null });
     const list = await listUnmatchedInvoices(s.ap, {});
     expect(list.map((i) => i.id)).toEqual([loose.id]);
-    expect(list[0]!.amount).toBeNull(); // AP isn't one of the company's price roles
+    expect(list[0]!.amount).toBe(75); // AP sees amounts here (not one of the company's price roles)
     expect((await listUnmatchedInvoices(s.buyer, {}))[0]!.amount).toBe(75);
     expect(await listUnmatchedInvoices(s.otherBuyer, {})).toEqual([]);
   });
@@ -442,7 +470,8 @@ describe('review fixes', () => {
 
     const packing = await getRepositoryPoPdf(s.ap, p1.po.id, true);
     expect(packing.bytes.length).toBeGreaterThan(500);
-    await expect(getRepositoryPoPdf(s.ap, p1.po.id, false)).rejects.toThrow(/prices/);
+    // AP has the priced copy too (they see the PO's money in the repository).
+    expect((await getRepositoryPoPdf(s.ap, p1.po.id, false)).bytes.length).toBeGreaterThan(500);
     expect((await getRepositoryPoPdf(s.buyer, p1.po.id, false)).bytes.length).toBeGreaterThan(500);
     const bol = await getRepositoryBolPdf(s.ap, p1.po.id, p1.bolId);
     expect(bol.bytes.length).toBeGreaterThan(500);

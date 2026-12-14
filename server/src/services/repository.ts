@@ -89,6 +89,20 @@ export async function repositoryPoWhere(auth: AuthContext): Promise<Prisma.Purch
   return { OR: or };
 }
 
+/** The companies whose PO money AP sees here (their companies, as in AP); none for everyone else. */
+async function apMoneyCompanies(auth: AuthContext): Promise<ReadonlySet<string>> {
+  return new Set(can(auth, 'ap:work') ? await accessibleCompanyIds(auth) : []);
+}
+
+/**
+ * Who sees a PO's money in the repository: those who see its prices on the PO screens
+ * (canSeePrices), plus AP for their companies' POs — they match and pay the invoices against them.
+ * Only the repository: the PO screens keep canSeePrices.
+ */
+function seesRepositoryPrices(auth: AuthContext, apCompanies: ReadonlySet<string>, po: { companyId: string; company: { settings: unknown }; site: { projectManagerId: string | null } | null }) {
+  return apCompanies.has(po.companyId) || canSeePrices(auth, po);
+}
+
 const officeUser = (auth: AuthContext) => can(auth, 'po:view') || can(auth, 'ap:work') || can(auth, 'reports:view');
 const canRequest = (auth: AuthContext) => can(auth, 'ap:work') || can(auth, 'procurement:work');
 
@@ -208,13 +222,14 @@ async function codeFactsFor(pos: CodedPo[]): Promise<{ costCodes: string[]; cate
  * invoice-matching facts (received, ETA, overdue, missing, invoice state and open commitment are
  * then not worked out): enough for the cost code / category filters and the cheaper sorts.
  */
-async function factsFor(auth: AuthContext, pos: Candidate[], full = true): Promise<Facts[]> {
+async function factsFor(auth: AuthContext, pos: Candidate[], full = true, apCompanies?: ReadonlySet<string>): Promise<Facts[]> {
   if (!pos.length) return [];
   const today = todayLocal();
   const lineIds = full ? pos.flatMap((p) => p.lines.map((l) => l.id)) : [];
   const companyIds = [...new Set(pos.map((p) => p.companyId))];
-  const [companies, coded, yardReceived, bolLines, invoicedLines] = await Promise.all([
+  const [companies, apMoney, coded, yardReceived, bolLines, invoicedLines] = await Promise.all([
     db.company.findMany({ where: { id: { in: companyIds } }, select: { id: true, settings: true } }),
+    apCompanies ?? apMoneyCompanies(auth),
     codeFactsFor(pos),
     yardReceivedByPoLine(lineIds),
     full
@@ -234,7 +249,7 @@ async function factsFor(auth: AuthContext, pos: Candidate[], full = true): Promi
   }
   const settingsOf = new Map(companies.map((c) => [c.id, c.settings]));
   return pos.map((po, idx) => {
-    const showPrices = canSeePrices(auth, { company: { settings: settingsOf.get(po.companyId) ?? null }, site: po.site });
+    const showPrices = seesRepositoryPrices(auth, apMoney, { companyId: po.companyId, company: { settings: settingsOf.get(po.companyId) ?? null }, site: po.site });
     const totals = totalsOf({ ...po, lines: po.lines });
     const money = po.lines.map((l) => poLineMoney(l, po.status, invoicedLines));
     const committed = cents(money.reduce((t, m) => t + m.committed, 0));
@@ -515,6 +530,7 @@ export async function listRepository(auth: AuthContext, input: unknown): Promise
   const start = (f.page - 1) * f.pageSize;
   const common = { page: f.page, pageSize: f.pageSize, canRequestInvoices: canRequest(auth) };
   const order = f.invoiceState || f.costCode || f.category ? null : sqlOrder(f);
+  const apCompanies = await apMoneyCompanies(auth);
   if (order) {
     // Plain filters and a sort the database can do: just the page on screen is worked out.
     const [total, page, options] = await Promise.all([
@@ -522,18 +538,18 @@ export async function listRepository(auth: AuthContext, input: unknown): Promise
       db.purchaseOrder.findMany({ where, select: candidateSelect, orderBy: order, skip: start, take: f.pageSize }),
       optionsFor(where),
     ]);
-    return { rows: await detailRows(auth, await factsFor(auth, page)), total, truncated: false, options, ...common };
+    return { rows: await detailRows(auth, await factsFor(auth, page, true, apCompanies)), total, truncated: false, options, ...common };
   }
   const found = await db.purchaseOrder.findMany({ where, select: candidateSelect, orderBy: [{ createdAt: 'desc' }], take: CANDIDATE_CAP + 1 });
   const truncated = found.length > CANDIDATE_CAP;
   // The BOL, receipt and invoice-matching facts for every candidate only when the filter or sort needs them; else just for the page.
   const full = !!f.invoiceState || f.sort === 'eta' || f.sort === 'invoiceState';
-  const facts = await factsFor(auth, found.slice(0, CANDIDATE_CAP), full);
+  const facts = await factsFor(auth, found.slice(0, CANDIDATE_CAP), full, apCompanies);
   const options = optionsOf(facts.map((x) => ({ vendor: x.po.vendor.name, costCodes: x.costCodes, category: x.category })));
   const matched = facts.filter((x) => matchesComputed(f, x)).sort(sorter(f));
   const onPage = matched.slice(start, start + f.pageSize);
   return {
-    rows: await detailRows(auth, full ? onPage : await factsFor(auth, onPage.map((x) => x.po))),
+    rows: await detailRows(auth, full ? onPage : await factsFor(auth, onPage.map((x) => x.po), true, apCompanies)),
     total: matched.length,
     truncated,
     options,
@@ -574,7 +590,10 @@ export async function listUnmatchedInvoices(auth: AuthContext, f: { companyId?: 
     orderBy: { createdAt: 'desc' },
     take: 200,
   });
-  const companies = await db.company.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.companyId))] } }, select: { id: true, name: true, settings: true } });
+  const [companies, apCompanies] = await Promise.all([
+    db.company.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.companyId))] } }, select: { id: true, name: true, settings: true } }),
+    apMoneyCompanies(auth),
+  ]);
   return rows.map((r) => {
     const company = companies.find((c) => c.id === r.companyId)!;
     return {
@@ -585,7 +604,7 @@ export async function listUnmatchedInvoices(auth: AuthContext, f: { companyId?: 
       invoiceDate: day(r.invoiceDate),
       poNumberText: r.poNumberText,
       status: r.status,
-      amount: canSeePrices(auth, { company, site: r.site }) ? cents(signedAmount(r.kind, invoiceNet(r))) : null,
+      amount: seesRepositoryPrices(auth, apCompanies, { companyId: r.companyId, company, site: r.site }) ? cents(signedAmount(r.kind, invoiceNet(r))) : null,
       // They can open this invoice in AP already (apInvoiceWhere), copy included.
       fileUrl: fileUrl(r.fileId),
     };
@@ -595,9 +614,10 @@ export async function listUnmatchedInvoices(auth: AuthContext, f: { companyId?: 
 // ---------------------------------------------------------------------------
 // Copies of a PO and its BOLs (for everyone who sees the PO here, AP included)
 // ---------------------------------------------------------------------------
-/** The PO's PDF (packing: the copy without prices; the priced copy needs canSeePrices, as on the PO page). */
+/** The PO's PDF (packing: the copy without prices; the priced copy for those who see its money here: canSeePrices, or AP for their companies). */
 export async function getRepositoryPoPdf(auth: AuthContext, poId: string, packing: boolean) {
-  return getPoPdf(auth, poId, packing, await repositoryPoWhere(auth));
+  const [scope, apCompanies] = await Promise.all([repositoryPoWhere(auth), apMoneyCompanies(auth)]);
+  return getPoPdf(auth, poId, packing, scope, (po) => seesRepositoryPrices(auth, apCompanies, po));
 }
 
 /** The PDF of a BOL that moved a PO this person sees in the repository. */
