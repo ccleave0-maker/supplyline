@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import type { NavLayout } from '../models';
 import { Button, Checkbox, cx, SelectField, TextField } from './components';
-import { areaIcon, defaultAreas } from './nav-arrange';
+import { areaIcon, defaultAreas, SUGGESTED_AREAS } from './nav-arrange';
 
 export interface CatalogItem {
   href: string;
@@ -145,6 +145,11 @@ export function NavEditor({ catalog, value, onChange, mode }: { catalog: Catalog
           {value.groups.length === 0 && (
             <Button type="button" variant="secondary" onClick={() => onChange({ ...value, groups: defaultAreas([{ href: '/', label: 'Home' }, ...catalog]) })}>
               Start from the standard areas (Project, Yard, HQ, Procurement, Admin)
+            </Button>
+          )}{' '}
+          {value.groups.length === 0 && (
+            <Button type="button" variant="secondary" onClick={() => onChange({ ...value, groups: defaultAreas([{ href: '/', label: 'Home' }, ...catalog], SUGGESTED_AREAS) })}>
+              Use the suggested areas (all buying steps under Procurement)
             </Button>
           )}
         </div>

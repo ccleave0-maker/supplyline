@@ -269,9 +269,10 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (status !== 'anonymous' || isLogin || isPublic) return;
-    // Signed-out visitors to the website's front door see what Bowron is; the apps go to sign-in.
-    router.replace(pathname === '/' && platform.info.app === 'web' ? paths.welcome() : paths.login());
-  }, [status, isLogin, isPublic, router, pathname, platform]);
+    // Signed-out visitors always go to sign-in (installed web apps start at '/', and the sandbox's free
+    // trial card is on the sign-in page). The welcome page is reached from its own links.
+    router.replace(paths.login());
+  }, [status, isLogin, isPublic, router]);
 
   // Crashes go to the error log (Platform › Errors).
   useEffect(() => {
