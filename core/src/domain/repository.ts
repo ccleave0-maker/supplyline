@@ -2,6 +2,7 @@
 // server and the apps so both say the same thing).
 
 import type { InvoiceState } from '../models/repository';
+import { cents } from './tax';
 
 export const UNCATEGORISED = 'Uncategorised';
 export const EQUIPMENT_CATEGORY = 'Equipment';
@@ -32,8 +33,6 @@ export const INVOICED_STATUSES = ['APPROVED', 'PAID'] as const;
 export const IN_PROGRESS_INVOICE_STATUSES = ['RECEIVED', 'NEEDS_REVIEW', 'IN_APPROVAL', 'ON_HOLD'] as const;
 /** Not counted at all: sent back, or replaced by a revised invoice / credit. */
 export const DEAD_INVOICE_STATUSES = ['REJECTED', 'REPLACED'] as const;
-
-const cents = (x: number) => Math.round(x * 100) / 100;
 
 /**
  * Is the PO invoiced in full by invoices that weren't rejected? By amount when it's priced

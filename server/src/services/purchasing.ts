@@ -95,10 +95,19 @@ export interface SupplierRef {
   vendor: { name: string; contactId?: string | null; contact?: { name: string; email: string | null } | null };
 }
 
+/** Who at the supplier a PO goes to: the PO's supplier contact, else the vendor's contact — the first with an email address. */
+export async function supplierContactFor(po: SupplierRef, tx: Tx | typeof db = db): Promise<InvoiceContact | null> {
+  const person = async (id: string | null | undefined) => (id ? tx.contact.findUnique({ where: { id }, select: { name: true, email: true } }) : null);
+  const supplier = await person(po.supplierContactId);
+  if (supplier?.email) return { email: supplier.email, name: supplier.name, via: 'SUPPLIER_CONTACT' };
+  const own = po.vendor.contact !== undefined ? po.vendor.contact : await person(po.vendor.contactId);
+  if (own?.email) return { email: own.email, name: own.name, via: 'VENDOR_CONTACT' };
+  return null;
+}
+
 /** Where the PO goes by email: the PO's supplier contact, else the vendor's contact. */
 export async function supplierEmailFor(po: SupplierRef, tx: Tx | typeof db = db): Promise<string | null> {
-  const email = async (id: string | null | undefined) => (id ? ((await tx.contact.findUnique({ where: { id }, select: { email: true } }))?.email ?? null) : null);
-  return (await email(po.supplierContactId)) || (po.vendor.contact !== undefined ? po.vendor.contact?.email : await email(po.vendor.contactId)) || null;
+  return (await supplierContactFor(po, tx))?.email ?? null;
 }
 
 /** Numbers held until emailed: a PO can only get its number with a supplier email address to send it to. */
@@ -118,9 +127,10 @@ export interface ApContactRef {
   email: string | null;
 }
 
-/** The vendor's accounts contact: one of `apContacts` that is the vendor's own contact, or has the vendor's name. */
+/** The vendor's accounts contact: one of `apContacts` that is the vendor's own contact, or has the vendor's name (one with an email first). */
 export function vendorApContact(apContacts: ApContactRef[], vendor: { name: string | null | undefined; contactId?: string | null }): ApContactRef | null {
-  return apContacts.find((c) => (vendor.contactId && c.id === vendor.contactId) || sameVendor(c.businessName ?? c.name, vendor.name ?? null)) ?? null;
+  const theirs = apContacts.filter((c) => (vendor.contactId && c.id === vendor.contactId) || sameVendor(c.businessName ?? c.name, vendor.name ?? null));
+  return theirs.find((c) => c.email) ?? theirs[0] ?? null;
 }
 
 /** Accounts contacts in the organization (load once, then pick per vendor with vendorApContact). */
@@ -147,13 +157,8 @@ export async function supplierInvoiceContactFor(
   const vendor = p.vendor ?? { name: p.vendorName ?? null, contactId: null };
   const ap = vendorApContact(apContacts ?? (await apContactsOf(p.organizationId, tx)), vendor);
   if (ap?.email) return { email: ap.email, name: ap.name, via: 'AP_CONTACT' };
-  const ids = [p.supplierContactId, vendor.contactId].filter((x): x is string => !!x);
-  const people = ids.length ? await tx.contact.findMany({ where: { id: { in: ids }, organizationId: p.organizationId }, select: { id: true, name: true, email: true } }) : [];
-  const supplier = people.find((c) => c.id === p.supplierContactId);
-  if (supplier?.email) return { email: supplier.email, name: supplier.name, via: 'SUPPLIER_CONTACT' };
-  const own = people.find((c) => c.id === vendor.contactId);
-  if (own?.email) return { email: own.email, name: own.name, via: 'VENDOR_CONTACT' };
-  return null;
+  // Then the same people a PO is emailed to (supplierEmailFor's rule).
+  return supplierContactFor({ supplierContactId: p.supplierContactId, vendor: { name: vendor.name ?? '', contactId: vendor.contactId } }, tx);
 }
 
 // ---------------------------------------------------------------------------
@@ -185,8 +190,9 @@ export async function poWhere(auth: AuthContext): Promise<Prisma.PurchaseOrderWh
   return { organizationId: auth.orgId, OR: or };
 }
 
-async function loadPo(auth: AuthContext, id: string): Promise<PoFull> {
-  const po = await db.purchaseOrder.findFirst({ where: { AND: [{ id }, await poWhere(auth)] }, include: poInclude });
+/** A PO this person may see (poWhere, or a wider `scope` the caller has already checked, e.g. the repository's). */
+async function loadPo(auth: AuthContext, id: string, scope?: Prisma.PurchaseOrderWhereInput): Promise<PoFull> {
+  const po = await db.purchaseOrder.findFirst({ where: { AND: [{ id }, scope ?? (await poWhere(auth))] }, include: poInclude });
   if (!po) throw notFound('PO');
   return po;
 }
@@ -918,8 +924,8 @@ async function pdfData(po: PoFull): Promise<PoPdfData> {
   };
 }
 
-export async function getPoPdf(auth: AuthContext, id: string, packing: boolean) {
-  const po = await loadPo(auth, id);
+export async function getPoPdf(auth: AuthContext, id: string, packing: boolean, scope?: Prisma.PurchaseOrderWhereInput) {
+  const po = await loadPo(auth, id, scope);
   if (!packing && !canSeePrices(auth, po)) throw forbidden('You can see the packing list for this PO, but not the prices.');
   const bytes = await withDocuments(await renderPoPdf(await pdfData(po), packing), po.id, packing);
   return { bytes, fileName: poFileName(po.poNumber, packing) };

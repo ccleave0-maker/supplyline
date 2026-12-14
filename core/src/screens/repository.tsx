@@ -32,7 +32,8 @@ import { useAction, useAsync, useDebounced, useWideScreen } from '../ui/hooks';
 import { useAuthed } from '../ui/session';
 import { poTone } from './purchasing';
 
-const RECEIVED: Record<RepositoryRow['received'], string> = { NONE: 'Not received', PART: 'Part received', FULL: 'All received' };
+// Arrived at a yard or delivered to site (wider than the PO screens' "Received", which counts yard receipts only).
+const RECEIVED: Record<RepositoryRow['received'], string> = { NONE: 'Nothing arrived', PART: 'Part arrived', FULL: 'All arrived' };
 const ETA_FROM: Record<NonNullable<RepositoryRow['etaFrom']>, string> = { BOL: 'BOL drop', LINE: 'vendor ETA', PO: 'expected date' };
 const STATUS_FILTERS: { value: string; label: string; status?: PoStatus[] }[] = [
   { value: '', label: 'All statuses (drafts too)' },
@@ -417,10 +418,14 @@ function Cell({ row: r, col }: { row: RepositoryRow; col: RepositoryColumnKey })
     case 'poNumber':
       return (
         <div className="flex flex-col items-start">
-          <Link href={paths.po(r.id)} className="font-semibold text-brand-ink underline">
-            {r.poLabel}
-          </Link>
-          <OpenPdfButton label="Open PO copy" ariaLabel={`Open a copy of ${r.poLabel}`} fileName={poFileName(r.poNumber, !r.showPrices)} load={() => api.purchaseOrders.pdf(r.id, !r.showPrices)} />
+          {r.canOpenPo ? (
+            <Link href={paths.po(r.id)} className="font-semibold text-brand-ink underline">
+              {r.poLabel}
+            </Link>
+          ) : (
+            <span className="font-semibold">{r.poLabel}</span>
+          )}
+          <OpenPdfButton label="Open PO copy" ariaLabel={`Open a copy of ${r.poLabel}`} fileName={poFileName(r.poNumber, !r.showPrices)} load={() => api.repository.poPdf(r.id, !r.showPrices)} />
         </div>
       );
     case 'company':
@@ -505,6 +510,7 @@ function Cell({ row: r, col }: { row: RepositoryRow; col: RepositoryColumnKey })
               {r.invoiceRequestHeld && ' (waiting in Emails to review)'}
             </span>
           )}
+          {r.invoiceRequestFailedAt && <span className="text-xs text-danger">Invoice request on {formatDay(r.invoiceRequestFailedAt.slice(0, 10))} didn’t go out — ask again</span>}
         </div>
       );
     case 'invoices':
@@ -541,15 +547,19 @@ function Cell({ row: r, col }: { row: RepositoryRow; col: RepositoryColumnKey })
         <ul className="flex flex-col gap-1">
           {r.bols.map((b) => (
             <li key={b.id}>
-              <Link href={paths.bol(b.id)} className="font-semibold text-brand-ink underline">
-                {b.label}
-              </Link>{' '}
+              {b.canOpen ? (
+                <Link href={paths.bol(b.id)} className="font-semibold text-brand-ink underline">
+                  {b.label}
+                </Link>
+              ) : (
+                <span className="font-semibold">{b.label}</span>
+              )}{' '}
               <span className="text-muted">
                 {BOL_STATUS_LABELS[b.status]}
                 {b.deliveryDate ? ` · ${formatDay(b.deliveryDate)}` : ''}
                 {b.toSite ? ' · to the job' : ''}
               </span>{' '}
-              {b.fileUrl ? <FileLink url={b.fileUrl} label="Open copy" /> : <OpenPdfButton label="Open copy" ariaLabel={`Open a copy of ${b.label}`} fileName={`${b.label.replace(/[^\w-]+/g, '-')}.pdf`} load={() => api.bols.pdf(b.id)} />}
+              {b.fileUrl ? <FileLink url={b.fileUrl} label="Open copy" /> : <OpenPdfButton label="Open copy" ariaLabel={`Open a copy of ${b.label}`} fileName={`${b.label.replace(/[^\w-]+/g, '-')}.pdf`} load={() => api.repository.bolPdf(r.id, b.id)} />}
             </li>
           ))}
           {r.paperwork.map((p) => (

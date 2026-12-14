@@ -3,13 +3,14 @@ import { emptyDraftRow } from '@supplyline/core/models';
 import type { AuthContext } from '../src/lib/auth';
 import { db } from '../src/lib/db';
 import { getBudget } from '../src/services/accounting';
-import { availableLots, createBol, getBol, issueBol, receiveBol } from '../src/services/bols';
+import { availableLots, createBol, createReturn, getBol, issueBol, lotsAtSite, receiveBol } from '../src/services/bols';
 import { createCostCode, listCostCodes, updateCostCode } from '../src/services/cost-codes';
 import { getJobCosts, myJobs } from '../src/services/job-costs';
 import { createDraft, saveDraft, submitOrder } from '../src/services/orders';
-import { postPoToLoadBoard } from '../src/services/po-bol';
-import { createPo, issuePo, supplierInvoiceContactFor } from '../src/services/purchasing';
-import { listRepository, listUnmatchedInvoices, requestMissingInvoice } from '../src/services/repository';
+import { poShipping, postPoToLoadBoard } from '../src/services/po-bol';
+import { bolLinesForPoLines, invoicedAgainstPos, yardReceivedByPoLine } from '../src/services/po-facts';
+import { createPo, issuePo, supplierInvoiceContactFor, vendorApContact } from '../src/services/purchasing';
+import { getRepositoryBolPdf, getRepositoryPoPdf, listRepository, listUnmatchedInvoices, requestMissingInvoice } from '../src/services/repository';
 import { syncShippingLocation, updateSite } from '../src/services/sites';
 import { createReceipt } from '../src/services/yard';
 import { makeOrg, makeUser, uid } from './helpers';
@@ -44,8 +45,8 @@ async function setup() {
 }
 type S = Awaited<ReturnType<typeof setup>>;
 
-async function invoice(s: S, poId: string, f: { number: string; status: string; kind?: 'INVOICE' | 'CREDIT'; lines: { poLineId: string | null; amount: number }[]; siteId?: string | null; costCode?: string; rejected?: boolean }) {
-  const subtotal = f.lines.reduce((t, l) => t + l.amount, 0);
+async function invoice(s: S, poId: string, f: { number: string; status: string; kind?: 'INVOICE' | 'CREDIT'; lines: { poLineId: string | null; amount: number }[]; siteId?: string | null; costCode?: string; rejected?: boolean; subtotal?: number; fileId?: string }) {
+  const subtotal = f.subtotal ?? f.lines.reduce((t, l) => t + l.amount, 0);
   return db.apInvoice.create({
     data: {
       organizationId: s.org.id,
@@ -62,7 +63,7 @@ async function invoice(s: S, poId: string, f: { number: string; status: string; 
       total: subtotal * 1.05,
       gst: subtotal * 0.05,
       pst: 0,
-      fileId: null,
+      fileId: f.fileId ?? null,
       ...(f.rejected ? { rejectedReason: 'Wrong price on line 2', rejectedAt: new Date(), rejectionSentAt: new Date(), rejectionSentTo: 'ar@coastal.example.com' } : {}),
       lines: { create: f.lines.map((l, i) => ({ lineNo: i + 1, description: `Line ${i + 1}`, amount: l.amount, poLineId: l.poLineId })) },
     },
@@ -406,5 +407,162 @@ describe('PM view: job costs & materials', () => {
     await expect(getJobCosts(s.otherBuyer, s.jobA.id)).rejects.toThrow();
     expect((await myJobs(s.pm)).map((j) => [j.id, j.openPos, j.overdue])).toEqual([[s.jobA.id, 1, 1]]);
     expect(await myJobs(s.buyer)).toEqual([]);
+  });
+});
+
+describe('review fixes', () => {
+  const fileFor = (s: S) => db.fileAsset.create({ data: { organizationId: s.org.id, companyId: s.a.id, provider: 'LOCAL', storageKey: `test/${uid()}.pdf`, fileName: 'invoice.pdf', mimeType: 'application/pdf', sizeBytes: 10, kind: 'AP_INVOICE' } });
+
+  it('gives invoice copies only to people who see prices (or AP); the unmatched section keeps to what AP shows them', async () => {
+    const s = await setup();
+    const p1 = await poFromList(s);
+    await invoice(s, p1.po.id, { number: `INV-${uid()}`, status: 'APPROVED', lines: [{ poLineId: p1.lines[0]!.id, amount: 1000 }], fileId: (await fileFor(s)).id });
+    expect((await rowOf(s.yardUser, p1.po.id))!.invoices[0]!.fileUrl).toBeNull();
+    expect((await rowOf(s.buyer, p1.po.id))!.invoices[0]!.fileUrl).not.toBeNull();
+    // AP isn't a price role here, but works the invoices (and sees their copies in AP anyway).
+    expect((await rowOf(s.ap, p1.po.id))!.invoices[0]!.fileUrl).not.toBeNull();
+
+    await invoice(s, '', { number: `NOPO-${uid()}`, status: 'NEEDS_REVIEW', lines: [{ poLineId: null, amount: 75 }], siteId: null, fileId: (await fileFor(s)).id });
+    expect(await listUnmatchedInvoices(s.yardUser, {})).toEqual([]);
+    expect((await listUnmatchedInvoices(s.ap, {}))[0]!.fileUrl).not.toBeNull();
+  });
+
+  it('lets AP open the PO and BOL copies through the repository, and links only the pages they can open', async () => {
+    const s = await setup();
+    const p1 = await poFromList(s);
+    const apRow = (await rowOf(s.ap, p1.po.id))!;
+    expect([apRow.canOpenPo, apRow.bols[0]!.canOpen]).toEqual([false, false]);
+    const buyerRow = (await rowOf(s.buyer, p1.po.id))!;
+    expect([buyerRow.canOpenPo, buyerRow.bols[0]!.canOpen]).toEqual([true, true]);
+
+    const packing = await getRepositoryPoPdf(s.ap, p1.po.id, true);
+    expect(packing.bytes.length).toBeGreaterThan(500);
+    await expect(getRepositoryPoPdf(s.ap, p1.po.id, false)).rejects.toThrow(/prices/);
+    expect((await getRepositoryPoPdf(s.buyer, p1.po.id, false)).bytes.length).toBeGreaterThan(500);
+    const bol = await getRepositoryBolPdf(s.ap, p1.po.id, p1.bolId);
+    expect(bol.bytes.length).toBeGreaterThan(500);
+    // Only a BOL that moved this PO, and only a PO they see here.
+    const p2 = await twoLegPo(s);
+    await expect(getRepositoryBolPdf(s.ap, p1.po.id, p2.leg1)).rejects.toThrow(/not found/i);
+    await expect(getRepositoryPoPdf(s.otherBuyer, p1.po.id, true)).rejects.toThrow(/not found/i);
+    await expect(getRepositoryBolPdf(s.otherBuyer, p1.po.id, p1.bolId)).rejects.toThrow(/not found/i);
+  });
+
+  it('an invoice on the PO that isn’t matched line by line draws the commitment down instead of counting twice', async () => {
+    const s = await setup();
+    const p1 = await poFromList(s); // 300: $1,000 · 310: $100
+    await db.jobBudget.createMany({ data: [{ siteId: s.jobA.id, costCode: '300', amount: 2000 }, { siteId: s.jobA.id, costCode: '310', amount: 500 }] });
+    // Keyed header-only for half the PO: spread over the lines by value (500 + 50).
+    await invoice(s, p1.po.id, { number: `INV-${uid()}`, status: 'APPROVED', lines: [], subtotal: 550 });
+    let v = await getJobCosts(s.pm, s.jobA.id);
+    expect(v.byCostCode!.find((r) => r.costCode === '300')).toMatchObject({ committed: 1000, invoicedAgainstCommitments: 500, openCommitment: 500, otherCosts: 0, remaining: 1000 });
+    expect(v.byCostCode!.find((r) => r.costCode === '310')).toMatchObject({ committed: 100, invoicedAgainstCommitments: 50, openCommitment: 50, otherCosts: 0, remaining: 400 });
+    expect((await rowOf(s.buyer, p1.po.id))!.money).toMatchObject({ invoiced: 550, invoicedAgainstLines: 550, openCommitment: 550 });
+
+    // The rest, with one line matched and one left unmatched: invoiced in full, nothing open, nothing counted as other costs.
+    await invoice(s, p1.po.id, { number: `INV-${uid()}`, status: 'APPROVED', lines: [{ poLineId: p1.lines[0]!.id, amount: 500 }, { poLineId: null, amount: 50 }] });
+    v = await getJobCosts(s.pm, s.jobA.id);
+    expect(v.totals).toMatchObject({ committed: 1100, invoicedAgainstCommitments: 1100, openCommitment: 0, otherCosts: 0, remaining: 1400 });
+    expect((await rowOf(s.buyer, p1.po.id))!.money).toMatchObject({ invoiced: 1100, invoicedAgainstLines: 1100, openCommitment: 0 });
+  });
+
+  it('"On the way" leaves out returns; "My jobs" counts overdue and open POs the same way as the job page', async () => {
+    const s = await setup();
+    const p2 = await twoLegPo(s); // arrived at the yard (from the vendor), leg 2 to the job issued
+    let v = await getJobCosts(s.pm, s.jobA.id);
+    expect(v.received[0]!.onTheWay).toBe(50);
+    expect(v.onTheWay.map((b) => b.id)).toEqual([p2.leg2]);
+    // Everything has arrived (the PO stays issued until invoiced): nothing overdue, nothing to come.
+    expect(v.overdue).toEqual([]);
+    expect((await myJobs(s.pm)).map((j) => [j.openPos, j.overdue])).toEqual([[0, 0]]);
+
+    const b2 = await getBol(s.pm, p2.leg2);
+    await receiveBol(s.pm, p2.leg2, { stopId: b2.stops.find((x) => x.kind === 'DROP')!.id, lines: b2.lines.map((l) => ({ bolLineId: l.id, qtyReceived: l.qty, damaged: false })) });
+    const lot = (await lotsAtSite(s.pm, s.jobA.id)).find((l) => l.description === 'Form ties')!;
+    const ret = await createReturn(s.pm, { siteId: s.jobA.id, yardId: s.yard.id, lines: [{ lotId: lot.lotId, qty: 10 }] });
+    v = await getJobCosts(s.pm, s.jobA.id);
+    expect(v.onTheWay.map((b) => b.id)).not.toContain(ret.id);
+    expect(v.received[0]!.onTheWay).toBe(0);
+    // The repository still lists the return among the PO's BOLs.
+    expect((await rowOf(s.buyer, p2.po.id))!.bols.map((b) => b.id)).toContain(ret.id);
+  });
+
+  it('leaves the PO page’s Shipping panel as it was for yard-received POs (a later return isn’t one of its loads)', async () => {
+    const s = await setup();
+    const p1 = await poFromList(s); // received at the yard, then BOL yard → job
+    const b = await getBol(s.pm, p1.bolId);
+    await receiveBol(s.pm, p1.bolId, { stopId: b.stops.find((x) => x.kind === 'DROP')!.id, lines: b.lines.map((l) => ({ bolLineId: l.id, qtyReceived: l.qty, damaged: false })) });
+    const lot = (await lotsAtSite(s.pm, s.jobA.id)).find((l) => l.description === '324mm pipe pile')!;
+    expect((await db.inventoryLot.findUniqueOrThrow({ where: { id: lot.lotId } })).purchaseOrderLineId).toBeNull();
+    const ret = await createReturn(s.pm, { siteId: s.jobA.id, yardId: s.yard.id, lines: [{ lotId: lot.lotId, qty: 2 }] });
+    expect(await poShipping(s.buyer, p1.po.id)).toMatchObject({ state: 'NONE', loads: [] });
+    // The repository still follows the material: both legs show there.
+    expect((await rowOf(s.buyer, p1.po.id))!.bols.map((x) => x.id).sort()).toEqual([p1.bolId, ret.id].sort());
+  });
+
+  it('labels order lists the same way in the PM view and the repository (each with its own job)', async () => {
+    const s = await setup();
+    const p1 = await poFromList(s);
+    const v = await getJobCosts(s.buyer, s.jobA.id);
+    const lists = v.byPo!.find((p) => p.poId === p1.po.id)!.orderLists;
+    expect(lists).toEqual([{ id: p1.orderId, label: 'JOB#2249 LIST#1', madeFromPo: false }]);
+    expect((await rowOf(s.buyer, p1.po.id))!.orderLists).toEqual(lists);
+    expect(v.received[0]!.orderLabel).toMatch(/^JOB#2249 LIST#1 L/);
+  });
+
+  it('copes with long id lists (queried in chunks, under the limit on values per statement)', async () => {
+    const ids = Array.from({ length: 40_000 }, (_, i) => `missing-${i}`);
+    await expect(bolLinesForPoLines(ids)).resolves.toEqual([]);
+    await expect(yardReceivedByPoLine(ids)).resolves.toEqual(new Map());
+    expect((await invoicedAgainstPos([{ id: 'missing-po', lines: ids.map((id) => ({ id, qty: 1, unitCost: 1 })) }])).size).toBe(0);
+  });
+
+  it('sorts by ordered date and pages in the database (any number of POs), with the same filter choices', async () => {
+    const s = await setup();
+    const p1 = await poFromList(s); // ordered Nov 1
+    const p2 = await twoLegPo(s); // ordered Nov 3
+    const undated = await createPo(s.buyer, { companyId: s.a.id, poNumber: `Z-${uid()}`, vendorName: 'Coastal Steel', siteId: s.jobA.id, lines: [{ description: 'Undated', qty: 1, uom: 'EA', unitCost: 1, costCode: '310' }] });
+    const ids = (r: { rows: { id: string }[] }) => r.rows.map((x) => x.id);
+    expect(ids(await listRepository(s.buyer, { sort: 'orderedDate', dir: 'asc' }))).toEqual([p1.po.id, p2.po.id, undated.id]);
+    expect(ids(await listRepository(s.buyer, { sort: 'orderedDate', dir: 'desc' }))).toEqual([p2.po.id, p1.po.id, undated.id]);
+    const page = await listRepository(s.buyer, { sort: 'orderedDate', dir: 'asc', pageSize: 1, page: 2 });
+    expect([page.total, ids(page), page.truncated]).toEqual([3, [p2.po.id], false]);
+    expect(page.rows[0]!.bols.length).toBe(2); // the page still gets the full facts
+    expect(page.options).toEqual((await listRepository(s.buyer, { sort: 'total' })).options);
+  });
+
+  it('picks the vendor’s accounts contact with an email first', () => {
+    const contacts = [
+      { id: 'c1', name: 'Acme Billing', businessName: 'Acme', email: null },
+      { id: 'c2', name: 'Acme AR', businessName: 'Acme', email: 'ar@acme.example.com' },
+    ];
+    expect(vendorApContact(contacts, { name: 'Acme' })?.id).toBe('c2');
+    expect(vendorApContact([contacts[0]!], { name: 'Acme' })?.id).toBe('c1');
+  });
+
+  it('"Missing invoice": only when it is missing, once a day, failed sends show as failed, and no $0 for unpriced POs', async () => {
+    const s = await setup();
+    // Not arrived, ETA still to come: nothing to ask for.
+    const later = await createPo(s.buyer, { companyId: s.a.id, poNumber: `T-${uid()}`, vendorName: 'Coastal Steel', siteId: s.jobA.id, expectedDate: '2099-01-01', lines: [{ description: 'Later', qty: 1, uom: 'EA', unitCost: 10 }] });
+    await issuePo(s.buyer, later.id, { emailVendor: false });
+    await expect(requestMissingInvoice(s.ap, later.id)).rejects.toThrow(/no invoice to ask for yet/);
+
+    // An unpriced PO past its ETA: asked once; a second ask the same day is refused.
+    const unpriced = await createPo(s.buyer, { companyId: s.a.id, poNumber: `U-${uid()}`, vendorName: 'Coastal Steel', siteId: s.jobA.id, expectedDate: '2026-01-05', lines: [{ description: 'Quote to follow', qty: 1, uom: 'EA', unitCost: null }] });
+    await issuePo(s.buyer, unpriced.id, { emailVendor: false });
+    expect((await requestMissingInvoice(s.ap, unpriced.id)).state).toBe('SENT');
+    const out = await db.emailOutbox.findFirstOrThrow({ where: { relatedId: unpriced.id, templateKey: 'AP_MISSING_INVOICE' } });
+    expect(out.bodyText).toContain('for the material on this order');
+    expect(out.bodyText).not.toContain('$0.00');
+    await expect(requestMissingInvoice(s.buyer, unpriced.id)).rejects.toThrow(/less than a day ago/);
+
+    // A send that failed doesn't count as asked: it shows as failed and can be asked again.
+    await db.emailOutbox.update({ where: { id: out.id }, data: { status: 'FAILED' } });
+    const row = (await rowOf(s.ap, unpriced.id))!;
+    expect(row.invoiceRequestedAt).toBeNull();
+    expect(row.invoiceRequestFailedAt).not.toBeNull();
+    expect((await requestMissingInvoice(s.ap, unpriced.id)).state).toBe('SENT');
+    const again = (await rowOf(s.ap, unpriced.id))!;
+    expect([again.invoiceRequestedAt != null, again.invoiceRequestFailedAt]).toEqual([true, null]);
   });
 });

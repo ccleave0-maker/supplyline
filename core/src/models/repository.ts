@@ -100,7 +100,7 @@ export interface RepositoryInvoice {
   /** When the rejection letter went to the vendor (null: not sent yet) */
   rejectionSentAt: string | null;
   rejectionSentTo: string | null;
-  /** Signed link to the invoice copy */
+  /** Signed link to the invoice copy (null when you may not see the invoice's prices) */
   fileUrl: string | null;
 }
 
@@ -114,8 +114,10 @@ export interface RepositoryBol {
   deliveryDate: string | null;
   /** Delivers to this PO's job (the last leg) */
   toSite: boolean;
-  /** Signed link to the issued BOL copy; null → open it through the BOL PDF (api.bols.pdf) */
+  /** Signed link to the issued BOL copy; null → open it through the repository (api.repository.bolPdf) */
   fileUrl: string | null;
+  /** You may open the BOL's own page */
+  canOpen: boolean;
 }
 
 export interface RepositoryPaperwork {
@@ -139,6 +141,7 @@ export interface RepositoryRow {
   target: string;
   equipmentId: string | null;
   orderedDate: string | null;
+  /** Arrived at a yard or delivered to site (yard receipts, and site receipts of loads picked up at the vendor) */
   received: 'NONE' | 'PART' | 'FULL';
   orderLists: RepositoryOrderList[];
   vendorName: string;
@@ -149,7 +152,11 @@ export interface RepositoryRow {
   eta: string | null;
   etaFrom: 'BOL' | 'LINE' | 'PO' | null;
   overdue: boolean;
-  /** null when you can't see prices */
+  /**
+   * null when you can't see prices. invoiced: approved / paid invoices on the PO (before tax);
+   * invoicedAgainstLines and openCommitment use the PM view's rule (invoices on the PO not matched
+   * line by line are taken off what's still open on its lines), so a PO invoiced in full has nothing open.
+   */
   money: { totals: PoTotals; committed: number; invoiced: number; invoicedAgainstLines: number; openCommitment: number } | null;
   costCodes: string[];
   category: string;
@@ -158,9 +165,13 @@ export interface RepositoryRow {
   invoices: RepositoryInvoice[];
   bols: RepositoryBol[];
   paperwork: RepositoryPaperwork[];
-  /** Last "invoice requested" email (Missing invoice button) */
+  /** Last "invoice requested" email (Missing invoice button) that was sent, is going or waits in Emails to review */
   invoiceRequestedAt: string | null;
   invoiceRequestHeld: boolean;
+  /** The latest request didn't go out (the send failed): ask again */
+  invoiceRequestFailedAt: string | null;
+  /** You may open the PO's own page (otherwise only its copy, through the repository) */
+  canOpenPo: boolean;
   canRequestInvoice: boolean;
   showPrices: boolean;
 }
@@ -197,7 +208,7 @@ export const REPOSITORY_COLUMNS = [
   { key: 'target', label: 'Job / unit' },
   { key: 'status', label: 'Status' },
   { key: 'orderedDate', label: 'Ordered' },
-  { key: 'received', label: 'Received' },
+  { key: 'received', label: 'Arrived (yard or site)' },
   { key: 'orderLists', label: 'Order list(s)' },
   { key: 'vendor', label: 'Vendor' },
   { key: 'vendorContact', label: 'Vendor contact' },
@@ -255,11 +266,11 @@ export interface JobCostRow {
   budget: number;
   /** Issued / complete PO lines (before tax) */
   committed: number;
-  /** Approved / paid invoice lines matched to those PO lines (credits negative) */
+  /** Approved / paid invoices drawn against those PO lines: matched to the line, or on the PO but not matched line by line (taken off what's still open on its lines first). Credits negative. */
   invoicedAgainstCommitments: number;
   /** Committed − invoiced against it (per line, never below zero) */
   openCommitment: number;
-  /** Approved / paid invoices on the job not matched to a PO line */
+  /** Approved / paid invoices on the job not drawn against one of its committed POs */
   otherCosts: number;
   /** Budget − (invoiced against commitments + open commitment + other costs) */
   remaining: number;
@@ -295,7 +306,9 @@ export interface MyJob {
   id: string;
   label: string;
   companyName: string | null;
+  /** Issued POs with material still to arrive */
   openPos: number;
+  /** PO lines still to arrive whose ETA to site has passed (as on the job's "Job costs & materials") */
   overdue: number;
 }
 

@@ -842,6 +842,10 @@ export function createApi(opts: ApiClientOptions) {
       unmatched: (f: { companyId?: string | null; q?: string } = {}) => get<UnmatchedInvoice[]>('/repository/unmatched', f),
       /** "Missing invoice": email the vendor asking for it */
       requestInvoice: (poId: string, input: MissingInvoiceInput = {}) => post<MissingInvoiceResult>(`/purchase-orders/${enc(poId)}/request-invoice`, input),
+      /** A copy of a PO in the repository (packing: the copy without prices) — works for AP too */
+      poPdf: (poId: string, packing = false) => requestBlob(`/repository/purchase-orders/${enc(poId)}/pdf${packing ? '?packing=1' : ''}`),
+      /** A copy of a BOL that moved a PO in the repository */
+      bolPdf: (poId: string, bolId: string) => requestBlob(`/repository/purchase-orders/${enc(poId)}/bols/${enc(bolId)}/pdf`),
     },
     /** PM view of a job: "Job costs & materials" */
     jobCosts: (siteId: string) => get<JobCostsView>(`/sites/${enc(siteId)}/job-costs`),

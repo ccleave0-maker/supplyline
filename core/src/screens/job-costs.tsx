@@ -225,7 +225,7 @@ export function JobCostsScreen() {
       {v.byCostCode && v.totals ? (
         <Card title="Money by cost code (CAD, before tax)">
           <p className="mb-2 text-sm text-muted">
-            Committed is issued and complete POs. Invoiced counts approved and paid invoices matched to those PO lines (credits take away). Other costs are approved invoices on the job not matched to a PO line.
+            Committed is issued and complete POs. Invoiced counts approved and paid invoices against those POs (credits take away): matched to a line, or entered against the PO only (taken off what’s still open on its lines). Other costs are approved invoices on the job that aren’t against one of its POs.
             Remaining = budget − (invoiced + open commitment + other costs).
           </p>
           {v.byCostCode.length ? (
@@ -345,8 +345,8 @@ export function MyJobsScreen() {
               key={j.id}
               href={paths.jobCosts(j.id)}
               title={j.label}
-              subtitle={`${j.companyName ? `${j.companyName} · ` : ''}${j.openPos} open PO${j.openPos === 1 ? '' : 's'}`}
-              right={j.overdue > 0 ? <Badge tone="danger">{j.overdue} overdue</Badge> : undefined}
+              subtitle={`${j.companyName ? `${j.companyName} · ` : ''}${j.openPos} PO${j.openPos === 1 ? '' : 's'} with material to come`}
+              right={j.overdue > 0 ? <Badge tone="danger">{`${j.overdue} overdue line${j.overdue === 1 ? '' : 's'}`}</Badge> : undefined}
             />
           ))}
         </List>
