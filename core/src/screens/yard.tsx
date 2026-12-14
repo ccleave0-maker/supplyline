@@ -54,14 +54,12 @@ export function YardHubScreen() {
   const tile = (href: string, title: string, big: string, sub: string, highlight = false) => (
     <Link
       href={href}
-      className={cx(
-        'sl-btn flex min-h-28 flex-col justify-between rounded-xl border p-4',
-        highlight ? 'border-brand bg-brand text-brand-fg' : 'border-line bg-surface text-ink',
-      )}
+      // Something waiting gets a thick brand edge, not a filled tile (filled = a button).
+      className={cx('sl-btn flex min-h-28 flex-col justify-between rounded-xl bg-surface p-4 text-ink', highlight ? 'border-4 border-brand' : 'border border-line')}
     >
       <span className="text-lg font-bold">{title}</span>
       <span className="text-3xl font-black">{big}</span>
-      <span className={cx('text-sm', highlight ? '' : 'text-muted')}>{sub}</span>
+      <span className="text-sm text-muted">{sub}</span>
     </Link>
   );
 
@@ -76,7 +74,7 @@ export function YardHubScreen() {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {canWork &&
           tile(paths.yardStockChecks(), 'Stock checks', String(checks.data?.length ?? '…'), 'order lists waiting', (checks.data?.length ?? 0) > 0)}
-        {canWork && tile(paths.yardReceive(), 'Receive', '+', 'a delivery (order # or PO #)')}
+        {canWork && tile(paths.yardReceive(), 'Receive a vendor delivery', '📦', 'by order # or PO #')}
         {tile(paths.yardIncoming(), 'Incoming', String(incoming.data?.length ?? '…'), due ? `${due} due today or overdue` : 'lines on order')}
         {tile(paths.yardInventory(), 'In the yard', String(inventory.data?.length ?? '…'), 'items ready to ship')}
         {tile(paths.schedule(), 'Loads today', String(loadsToday.data?.filter((l) => l.status !== 'RECEIVED').length ?? '…'), 'planned or on the way')}
@@ -506,7 +504,7 @@ export function ReceiveScreen() {
 
   return (
     <div className="flex flex-col gap-4 pb-24">
-      <PageHeader back={paths.yard()} title="Receive a delivery" />
+      <PageHeader back={paths.yard()} title="Receive a vendor delivery" subtitle="Type or scan the order # or PO # on the packing slip." />
       {found && (
         <div className="flex justify-end">
           <VoiceButton

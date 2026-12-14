@@ -199,7 +199,7 @@ export function AiAdminScreen() {
   useEffect(() => setS(settings.data ?? null), [settings.data]);
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="AI" subtitle="Voice entry, voice navigation, and reading quotes, packing slips and invoices. All AI calls go through the server." />
+      <PageHeader title="AI & voice" subtitle="Voice entry, voice navigation, and reading quotes, packing slips and invoices. All AI calls go through the server." />
       <ErrorBanner error={settings.error} onRetry={settings.reload} />
       {!s ? <PageLoading /> : <SettingsCard s={s} onSaved={setS} />}
       <SwitchesCard />
@@ -289,7 +289,7 @@ function TokenHistoryCard() {
   const h = useAsync(() => api.ai.history(days), [api, days]);
   const t = h.data?.totals;
   return (
-    <Card title="Token usage history">
+    <Card title="Usage history">
       <div className="flex flex-wrap items-end gap-3">
         <SelectField label="Show" value={String(days)} onChange={(e) => setDays(Number(e.target.value))} options={[7, 30, 90, 365].map((d) => ({ value: String(d), label: `Last ${d} days` }))} />
         {t && (

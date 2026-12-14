@@ -95,7 +95,7 @@ export function BolsScreen() {
   return (
     <div>
       <PageHeader
-        title="Shipping"
+        title="Shipping (BOLs)"
         subtitle="Bills of lading: what's loaded, where it's going, and what arrived."
         actions={
           <>
@@ -999,6 +999,8 @@ export function ReceiveBolScreen() {
   const [state, setState] = useState<Record<string, LineState>>({});
   const [notes, setNotes] = useState('');
   const [photos, setPhotos] = useState<Photo[]>([]);
+  /** The BOL photo taken to find the BOL (only then does the Photos card say it's attached). */
+  const [scannedUrl, setScannedUrl] = useState<string | null>(null);
   const [scanNote, setScanNote] = useState('');
   const [progress, setProgress] = useState('');
   useEffect(() => () => photos.forEach((p) => URL.revokeObjectURL(p.url)), [photos]);
@@ -1034,6 +1036,7 @@ export function ReceiveBolScreen() {
     if (!p) return;
     const photo = toPhoto(p);
     setPhotos((prev) => [...prev, photo]);
+    setScannedUrl(photo.url);
     const r = await api.bols.scan(photo.blob, photo.name);
     if (r.match?.bolId) await load.run(r.match.bolId);
     else setScanNote(r.textSample ? `Couldn't find a BOL number in that photo. It read: “${r.textSample.slice(0, 120)}…” Type the number below instead.` : 'Couldn’t read that photo. Try again closer, with good light, or type the BOL number below.');
@@ -1073,7 +1076,7 @@ export function ReceiveBolScreen() {
 
   return (
     <div className="flex flex-col gap-4 pb-24">
-      <PageHeader back={bol ? paths.bol(bol.id) : paths.bols()} title="Receive a BOL" />
+      <PageHeader back={bol ? paths.bol(bol.id) : paths.bols()} title="Receive a BOL" subtitle="Our own truck from the yard: type or scan the BOL #." />
       {bol && stopId && (
         <div className="flex justify-end">
           <VoiceButton
@@ -1216,6 +1219,12 @@ export function ReceiveBolScreen() {
                   )}
                   <Checkbox label="Damaged" checked={s.damaged} onChange={(v) => upd(l.id, { damaged: v })} />
                   {(s.damaged || short) && <TextField label="Note (what's wrong?)" value={s.note} onChange={(e) => upd(l.id, { note: e.target.value })} />}
+                  {/* Damage claims need evidence: ask for the photo right there. */}
+                  {s.damaged && (
+                    <Button variant="secondary" className="mt-2" busy={addPhotos.busy} onClick={() => void addPhotos.run(true)}>
+                      📷 Take photo of the damage
+                    </Button>
+                  )}
                 </Card>
               );
             })}
@@ -1223,7 +1232,9 @@ export function ReceiveBolScreen() {
           {stopId && lines.length > 0 && (
             <>
               <Card title="Photos">
-                <p className="mb-3 text-muted">The BOL photo you scanned is attached. Add photos of the load or any damage.</p>
+                <p className="mb-3 text-muted">
+                  {scannedUrl && photos.some((x) => x.url === scannedUrl) ? 'The BOL photo you scanned is attached. ' : ''}Add photos of the load or any damage.
+                </p>
                 <div className="flex flex-wrap gap-2">
                   <Button variant="secondary" busy={addPhotos.busy} onClick={() => void addPhotos.run(true)}>
                     Take photo
@@ -1661,7 +1672,7 @@ export function RecycleBinScreen() {
   });
   return (
     <div>
-      <PageHeader back={paths.home()} title="Recycle bin" subtitle="Deleted drafts, PO lines, columns, contacts and locations. Restore anything deleted by mistake." />
+      <PageHeader title="Recycle bin" subtitle="Deleted drafts, PO lines, columns, contacts and locations. Restore anything deleted by mistake." />
       {restored && <Notice>Restored “{restored}”.</Notice>}
       <ErrorBanner error={items.error || restore.error} onRetry={items.reload} />
       {items.loading && !items.data ? (

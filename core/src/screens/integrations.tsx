@@ -91,7 +91,7 @@ export function FilingAdminScreen() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Network filing & Sync" subtitle="A copy of every document Bowron makes, saved into your own folders by company, job and type." />
+      <PageHeader title="Data, filing & imports" subtitle="Network filing & Sync: a copy of every document Bowron makes, saved into your own folders by company, job and type." />
       <DataTabs here={paths.filingAdmin()} />
       {me.companies.length > 1 && <SelectField label="Company" value={companyId} onChange={(e) => setCompanyId(e.target.value)} options={me.companies.map((c) => ({ value: c.id, label: c.name }))} />}
       <ErrorBanner error={loaded.error || save.error || retry.error} />
@@ -166,7 +166,7 @@ export function FilingAdminScreen() {
 
       <Card title="Sync app PCs">
         <p className="text-sm text-muted">
-          When Bowron runs online it can’t reach your shared drives. Install the Bowron Sync app on a PC that can (it needs Node.js 22) — it files these copies and looks after the AP inbox folders. Setup steps are in its README.
+          When Bowron runs online it can’t reach your shared drives. Install the Bowron Sync app on an office PC that can — it files these copies and looks after the AP inbox folders. Ask whoever set up Bowron for you to install it.
         </p>
         <ErrorBanner error={devices.error || addDevice.error || removeDevice.error} />
         {newKey && (
