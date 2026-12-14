@@ -407,6 +407,19 @@ export async function pmUpdateText(auth: AuthContext, siteId: string, now = new 
   return { subject: `Weekly update: ${job.siteLabel}`, text: lines.join('\n') };
 }
 
+const pmWeeklyKey = (orgId: string) => `pmWeekly:${orgId}`;
+
+/**
+ * Counts this week's PM update as already sent for an organization (on the update day, the
+ * timer then skips it until next week). Used when a new sandbox trial's sample data makes the
+ * trial person a PM: they shouldn't get "Weekly update" emails while it is being set up.
+ */
+export async function markPmWeeklySent(orgId: string, now = new Date()): Promise<void> {
+  const key = pmWeeklyKey(orgId);
+  const value = { date: local(now).date };
+  await db.platformSetting.upsert({ where: { key }, create: { key, value }, update: { value } });
+}
+
 /** Timer: on the set day and hour, each active job's PM gets their job's update (once a week). */
 export async function runPmWeekly(now = new Date()): Promise<number> {
   let sent = 0;
@@ -414,7 +427,7 @@ export async function runPmWeekly(now = new Date()): Promise<number> {
   for (const org of await db.organization.findMany({ where: { status: 'ACTIVE' }, select: { id: true, settings: true } })) {
     const s = pmWeeklyOf(org.settings);
     if (!s.enabled || t.weekday !== s.weekday || t.hour < s.hour) continue;
-    const key = `pmWeekly:${org.id}`;
+    const key = pmWeeklyKey(org.id);
     const last = await db.platformSetting.findUnique({ where: { key } });
     if ((last?.value as { date?: string } | null)?.date === t.date) continue;
     await db.platformSetting.upsert({ where: { key }, create: { key, value: { date: t.date } }, update: { value: { date: t.date } } });
