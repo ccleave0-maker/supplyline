@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react';
 import { BRANDING } from '../branding';
-import { brandTextColor, readableTextOn } from '../domain/color';
+import { brandInkColors, readableTextOn } from '../domain/color';
 
 /** Applies a company theme colour to the whole app via CSS variables. */
 export function applyTheme(color: string | null | undefined) {
@@ -10,8 +10,10 @@ export function applyTheme(color: string | null | undefined) {
   const root = document.documentElement;
   root.style.setProperty('--brand', brand);
   root.style.setProperty('--brand-contrast', readableTextOn(brand));
-  root.style.setProperty('--brand-ink-light', brandTextColor(brand, '#ffffff'));
-  root.style.setProperty('--brand-ink-dark', brandTextColor(brand, '#111317'));
+  // Links and text buttons in the brand colour, readable on the grey page as well as white cards.
+  const ink = brandInkColors(brand);
+  root.style.setProperty('--brand-ink-light', ink.light);
+  root.style.setProperty('--brand-ink-dark', ink.dark);
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', brand);
 }
 

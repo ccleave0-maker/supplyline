@@ -1,12 +1,13 @@
 'use client';
 
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { jobForNewOrder } from '../domain/order-validation';
 import { ORDER_STATUS_LABELS } from '../domain/status';
 import { can } from '../permissions';
 import { paths } from '../routes';
 import { Badge, Button, Card, EmptyState, ErrorBanner, List, ListRow, PageHeader, PageLoading, SelectField } from '../ui/components';
-import { useAction, useAsync } from '../ui/hooks';
+import { useAction, useAsync, useWideScreen } from '../ui/hooks';
 import { useAuthed, useLive } from '../ui/session';
 import { statusTone } from './order';
 import { OrderListDropZone } from './documents';
@@ -26,23 +27,65 @@ export function OrdersScreen() {
   useLive(() => void orders.reload());
 
   const canCreate = can(me.user, 'order:create');
-  const create = useAction(async () => {
-    const { id } = await api.orders.create(siteId);
+  const wide = useWideScreen();
+  const jobSelect = useRef<HTMLSelectElement>(null);
+  /** "+ New order list" was tapped with no job chosen: the next job picked starts the list. */
+  const [pickingJob, setPickingJob] = useState(false);
+  const create = useAction(async (forSite: string) => {
+    const { id } = await api.orders.create(forSite);
     router.push(paths.order(id));
   });
+  const startNew = useCallback(() => {
+    const job = jobForNewOrder((jobs.data ?? []).map((j) => j.id), siteId);
+    if (job) return void create.run(job);
+    setPickingJob(true);
+    jobSelect.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    jobSelect.current?.focus({ preventScroll: true });
+  }, [jobs.data, siteId, create]);
+
+  // Arrived from Home's "+ New order list": start once the jobs are known.
+  const wantsNew = params.get('new') === '1';
+  const started = useRef(false);
+  useEffect(() => {
+    if (!wantsNew || !canCreate || !jobs.data || started.current) return;
+    started.current = true;
+    startNew();
+  }, [wantsNew, canCreate, jobs.data, startNew]);
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Order lists" subtitle={activeCompany?.name} />
+      <PageHeader
+        title="Order lists"
+        subtitle={activeCompany?.name}
+        actions={
+          canCreate && (
+            <Button busy={create.busy} onClick={startNew}>
+              + New order list
+            </Button>
+          )
+        }
+      />
+      <ErrorBanner error={create.error} />
+      {pickingJob && !siteId && (
+        <p role="status" className="rounded-lg border border-brand bg-surface p-3 font-semibold text-ink">
+          Which job is the new order list for? Pick it below.
+        </p>
+      )}
 
       <div className="grid gap-3 sm:grid-cols-2">
         <SelectField
+          ref={jobSelect}
           label="Job"
           placeholder="All my jobs"
           value={siteId}
           onChange={(e) => {
-            setSiteId(e.target.value);
-            router.replace(paths.orders(e.target.value || undefined));
+            const v = e.target.value;
+            setSiteId(v);
+            router.replace(paths.orders(v || undefined));
+            if (pickingJob && v) {
+              setPickingJob(false);
+              void create.run(v);
+            }
           }}
           options={(jobs.data ?? []).map((j) => ({ value: j.id, label: `JOB#${j.jobNumber} · ${j.name}` }))}
         />
@@ -55,19 +98,12 @@ export function OrdersScreen() {
         />
       </div>
 
-      {canCreate && (
+      {canCreate && siteId && (
         <Card>
-          <ErrorBanner error={create.error} />
-          {siteId ? (
-            <>
-              <Button busy={create.busy} onClick={() => void create.run()} className="w-full sm:w-auto">
-                + New order list for this job
-              </Button>
-              <OrderListDropZone siteId={siteId} />
-            </>
-          ) : (
-            <p className="text-muted">Pick a job above to start a new order list.</p>
-          )}
+          <Button busy={create.busy} onClick={() => void create.run(siteId)} className="w-full sm:w-auto">
+            + New order list for this job
+          </Button>
+          <OrderListDropZone siteId={siteId} compact={!wide} />
         </Card>
       )}
 
@@ -82,14 +118,16 @@ export function OrdersScreen() {
               href={paths.order(o.id)}
               title={`${o.label} · ${o.siteName}`}
               subtitle={`${o.lineCount} line${o.lineCount === 1 ? '' : 's'} · ${
-                o.submittedAt ? `submitted ${new Date(o.submittedAt).toLocaleDateString('en-CA')} by ${o.submittedByName}` : `started by ${o.createdByName}`
+                o.submittedAt ? `submitted ${new Date(o.submittedAt).toLocaleDateString('en-CA', { dateStyle: 'medium' })} by ${o.submittedByName}` : `started by ${o.createdByName}`
               }`}
               right={<Badge tone={statusTone(o.status)}>{ORDER_STATUS_LABELS[o.status]}</Badge>}
             />
           ))}
         </List>
       ) : (
-        <EmptyState title="No order lists yet">{canCreate ? 'Pick a job and start a new list.' : undefined}</EmptyState>
+        <EmptyState title={siteId ? 'No order lists for this job yet' : 'No order lists yet'}>
+          {canCreate ? (siteId ? 'Tap “+ New order list” to start one.' : 'Tap “+ New order list” and pick the job.') : undefined}
+        </EmptyState>
       )}
     </div>
   );

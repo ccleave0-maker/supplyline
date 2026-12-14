@@ -7,7 +7,7 @@ import { usePlatform } from '@supplyline/platform';
 import { BRANDING } from '../branding';
 import { compareVersions } from '../domain/version';
 import { can } from '../permissions';
-import { paths } from '../routes';
+import { isKnownRoute, paths } from '../routes';
 import { ColorModeToggle } from './color-mode';
 import { useApiMeta } from './meta';
 import { VoiceNavButton } from './voice';
@@ -35,16 +35,16 @@ interface NavItem {
 function useNavCatalog(): NavItem[] {
   const { me } = useSession();
   const home: NavItem = { href: paths.home(), label: 'Home', icon: '⌂', match: (p) => p === '/' };
-  const orders: NavItem = { href: paths.orders(), label: 'Orders', icon: '☰', match: (p) => p.startsWith('/orders') };
-  const jobs: NavItem = { href: paths.sites(), label: 'Jobs / projects & yards', icon: '▦', match: (p) => p.startsWith('/sites') };
-  const yard: NavItem = { href: paths.yard(), label: 'Yard', icon: '⛟', match: (p) => p.startsWith('/yard') };
+  const orders: NavItem = { href: paths.orders(), label: 'Order lists', icon: '☰', match: (p) => p.startsWith('/orders') };
+  const jobs: NavItem = { href: paths.sites(), label: 'Jobs & yards', icon: '▦', match: (p) => p.startsWith('/sites') };
+  const yard: NavItem = { href: paths.yard(), label: 'Yard', icon: '🏭', match: (p) => p.startsWith('/yard') };
   const buying: NavItem = { href: paths.procurement(), label: 'Buying', icon: '$', match: (p) => p.startsWith('/procurement') };
 
   const side: NavItem[] = [home, orders];
   if (me && can(me.user, 'procurement:work')) side.push(buying);
   if (me && can(me.user, 'ap:work')) side.push({ href: paths.ap(), label: 'Vendor invoices (AP)', icon: '🧾', match: (p) => p.startsWith('/ap') || p.startsWith('/accounting') });
   if (me && can(me.user, 'ar:work')) side.push({ href: paths.ar(), label: 'Billing (AR)', icon: '💲', match: (p) => p.startsWith('/ar') || p.startsWith('/customers') });
-  if (me && can(me.user, 'po:view')) side.push({ href: paths.pos(), label: 'Purchase orders', icon: '₱', match: (p) => p.startsWith('/purchase-orders') });
+  if (me && can(me.user, 'po:view')) side.push({ href: paths.pos(), label: 'Purchase orders', icon: '📑', match: (p) => p.startsWith('/purchase-orders') });
   if (me && can(me.user, 'yard:view')) side.push(yard);
   side.push(jobs, { href: paths.bols(), label: 'Shipping (BOLs)', icon: '⇄', match: (p) => p.startsWith('/bols') || p.startsWith('/returns') });
   if (me && can(me.user, 'reports:view')) side.push({ href: paths.reports(), label: 'Reports', icon: '📊', match: (p) => p.startsWith('/reports') });
@@ -55,10 +55,10 @@ function useNavCatalog(): NavItem[] {
     side.push({ href: paths.actionItems(), label: 'Action items', icon: '☑', match: (p) => p.startsWith('/actions') });
   }
   if (me && can(me.user, 'bol:view')) side.push({ href: paths.loadBoard(), label: 'Load board', icon: '🗺', match: (p) => p.startsWith('/load-board') || p.startsWith('/loads/optimize') });
-  if (me && can(me.user, 'loads:plan')) side.push({ href: paths.loadBuilder(), label: 'Load builder', icon: '▦', match: (p) => p.startsWith('/loads') || p.startsWith('/trailers') });
+  if (me && can(me.user, 'loads:plan')) side.push({ href: paths.loadBuilder(), label: 'Load builder', icon: '⧉', match: (p) => p.startsWith('/loads') || p.startsWith('/trailers') });
   if (me && can(me.user, 'bol:view')) side.push({ href: paths.schedule(), label: 'Schedule', icon: '▤', match: (p) => p.startsWith('/schedule') });
   side.push({ href: paths.contacts(), label: 'Contacts', icon: '☎', match: (p) => p.startsWith('/contacts') });
-  side.push({ href: paths.equipment(), label: 'Equipment', icon: '⚙', match: (p) => p.startsWith('/equipment') });
+  side.push({ href: paths.equipment(), label: 'Equipment', icon: '🛠', match: (p) => p.startsWith('/equipment') });
   side.push({ href: paths.locations(), label: 'Locations', icon: '⚑', match: (p) => p.startsWith('/locations') });
   if (me && can(me.user, 'email:review')) side.push({ href: paths.emails(), label: 'Emails to review', icon: '✉', match: (p) => p.startsWith('/emails') || p.startsWith('/admin/email-templates') });
   // Scan is in the top bar on every screen (and on the yard / job pages), not a tab of its own.
@@ -69,7 +69,7 @@ function useNavCatalog(): NavItem[] {
     side.push({ href: paths.accessAdmin(), label: 'Access & menu', icon: '🔒', match: (p) => p.startsWith('/admin/access') });
     side.push({ href: paths.securityAdmin(), label: 'Security', icon: '🛡', match: (p) => p.startsWith('/admin/security') });
   }
-  if (me && can(me.user, 'company:edit')) side.push({ href: paths.accountingSettings(), label: 'AP & billing settings', icon: '⚙', match: (p) => p.startsWith('/admin/accounting') });
+  if (me && can(me.user, 'company:edit')) side.push({ href: paths.accountingSettings(), label: 'AP & billing settings', icon: '⚖', match: (p) => p.startsWith('/admin/accounting') });
   if (me && can(me.user, 'integrations:manage')) side.push({ href: paths.filingAdmin(), label: 'Data, filing & imports', icon: '🗂', match: (p) => ['/admin/filing', '/admin/imports', '/admin/export-mappings', '/admin/data-export'].some((x) => p.startsWith(x)) });
   else if (me && can(me.user, 'export:run')) side.push({ href: paths.exportMappings(), label: 'Export mappings', icon: '⇩', match: (p) => p.startsWith('/admin/export-mappings') });
   if (me && can(me.user, 'health:view')) side.push({ href: paths.health(), label: 'Health checks', icon: '♥', match: (p) => p.startsWith('/admin/health') });
@@ -80,7 +80,7 @@ function useNavCatalog(): NavItem[] {
   if (me && can(me.user, 'recycle:manage')) {
     side.push({ href: paths.recycleBin(), label: 'Recycle bin', icon: '♻', match: (p) => p.startsWith('/admin/deleted') });
   }
-  if (me && can(me.user, 'org:manage')) side.push({ href: paths.billing(), label: 'Billing', icon: '💳', match: (p) => p.startsWith('/account/billing') });
+  if (me && can(me.user, 'org:manage')) side.push({ href: paths.billing(), label: `${BRANDING.productName} subscription`, icon: '💳', match: (p) => p.startsWith('/account/billing') });
   if (me && can(me.user, 'platform:manage')) {
     side.push({ href: paths.platformErrors(), label: 'Error log', icon: '⚠', match: (p) => p.startsWith('/platform/errors') });
     side.push({ href: paths.platform(), label: 'Platform', icon: '✦', match: (p) => p.startsWith('/platform') });
@@ -103,13 +103,28 @@ function useNav(): { side: NavItem[]; bottom: NavItem[]; more: NavItem[]; groups
   const buying = find(paths.procurement());
   const main = (roles.includes('ADMIN') ? jobs : roles.includes('YARD') ? yard : roles.includes('PROCUREMENT') ? buying : jobs) ?? side[2] ?? home;
   const more = side.filter((i) => i !== home && i !== orders && i !== main);
+  // More opens its own menu of places (Account & settings is one row at its foot).
   const moreTab: NavItem = {
-    href: paths.account(),
+    href: paths.more(),
     label: 'More',
-    icon: '≡',
-    match: (p) => p.startsWith('/account') || more.some((a) => a.match(p)),
+    icon: '⋯',
+    match: (p) => p.startsWith('/more') || p.startsWith('/account') || more.some((a) => a.match(p)),
   };
   return { side, bottom: [home, orders, main, moreTab], more, groups };
+}
+
+/** Accessible name for the avatar: starts with the initials people can see. */
+export function accountLabel(initials: string, name: string): string {
+  return `${initials} – Account (${name})`;
+}
+
+function SearchIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3.5-3.5" />
+    </svg>
+  );
 }
 
 function normalize(pathname: string | null) {
@@ -170,10 +185,10 @@ function SearchBox() {
         <label className="sr-only" htmlFor="sl-search">
           Search
         </label>
-        <input id="sl-search" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search jobs, POs, BOLs, people…" className="min-h-12 w-64 rounded-lg border border-line bg-surface px-3 text-ink" />
+        <input id="sl-search" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search jobs, POs, BOLs…" className="min-h-12 w-64 rounded-lg border border-line bg-surface px-3 text-ink lg:w-96" />
       </form>
       <Link href={paths.search()} aria-label="Search" className="sl-icon-btn flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-xl text-ink hover:bg-surface-2 md:hidden">
-        <span aria-hidden="true">⌕</span>
+        <SearchIcon />
       </Link>
     </>
   );
@@ -235,8 +250,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { status, me, activeCompany, setActiveCompany, api } = useSession();
   const { side: allNav, bottom: bottomNav, groups: navGroups } = useNav();
   const isLogin = pathname === '/login';
-  // Public pages (website, privacy, terms) open without signing in.
-  const isPublic = pathname === '/welcome' || pathname.startsWith('/pricing') || pathname.startsWith('/legal') || pathname === '/try';
+  // Public pages (website, privacy, terms) open without signing in. So does "page not found":
+  // a broken link says so instead of showing the sign-in form.
+  const notFound = !isKnownRoute(pathname);
+  const isPublic = pathname === '/welcome' || pathname.startsWith('/pricing') || pathname.startsWith('/legal') || pathname === '/try' || (notFound && status !== 'authenticated');
 
   useTheme(activeCompany?.themeColor);
 
@@ -244,9 +261,17 @@ export function AppShell({ children }: { children: ReactNode }) {
     document.documentElement.classList.add(platform.info.app);
   }, [platform]);
 
+  // The browser tab names the company too ("Purchase orders · Demo Piling Co. · Bowron").
   useEffect(() => {
-    if (status === 'anonymous' && !isLogin && !isPublic) router.replace(paths.login());
-  }, [status, isLogin, isPublic, router]);
+    if (activeCompany?.name) document.documentElement.dataset.company = activeCompany.name;
+    else delete document.documentElement.dataset.company;
+  }, [activeCompany?.name]);
+
+  useEffect(() => {
+    if (status !== 'anonymous' || isLogin || isPublic) return;
+    // Signed-out visitors to the website's front door see what Bowron is; the apps go to sign-in.
+    router.replace(pathname === '/' && platform.info.app === 'web' ? paths.welcome() : paths.login());
+  }, [status, isLogin, isPublic, router, pathname, platform]);
 
   // Crashes go to the error log (Platform › Errors).
   useEffect(() => {
@@ -327,12 +352,14 @@ export function AppShell({ children }: { children: ReactNode }) {
             <ScanButton variant="icon" />
             <AssistantButton />
             <VoiceNavButton destinations={allNav.map((n) => ({ path: n.href, label: n.label }))} />
-            <ColorModeToggle />
+            {/* Phones: dark mode lives in Account & settings, to keep the header small. */}
+            <ColorModeToggle className="hidden sm:inline-flex" />
           </div>
           <Bell />
           <Link
             href={paths.account()}
-            aria-label={`Account: ${me.user.name}`}
+            // Starts with the initials shown, so "tap SS" works with voice control.
+            aria-label={accountLabel(me.user.initials, me.user.name)}
             className="sl-icon-btn flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-brand font-bold text-brand-fg"
           >
             {me.user.initials}
@@ -353,7 +380,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </main>
       </div>
 
-      <nav aria-label="Main" className="safe-bottom safe-x fixed inset-x-0 bottom-0 z-20 border-t border-line bg-surface lg:hidden">
+      <nav aria-label="Quick links" className="safe-bottom safe-x fixed inset-x-0 bottom-0 z-20 border-t border-line bg-surface lg:hidden">
         <ul className="grid grid-cols-4">
           {bottomNav.map((item) => {
             const active = item.match(pathname);
@@ -362,9 +389,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <Link
                   href={item.href}
                   aria-current={active ? 'page' : undefined}
-                  className={cx('sl-nav flex min-h-16 flex-col items-center justify-center gap-1 px-1 text-center text-xs leading-tight font-semibold sm:text-sm', active ? 'text-brand-ink' : 'text-muted')}
+                  className={cx('sl-nav flex min-h-16 flex-col items-center justify-center gap-1 px-1 text-center text-sm leading-tight font-bold', active ? 'text-brand-ink' : 'text-ink')}
                 >
-                  <span aria-hidden="true" className="sl-nav-icon text-xl leading-none">
+                  {/* The active tab gets a filled pill behind its icon, not just a colour change. */}
+                  <span aria-hidden="true" className={cx('sl-nav-icon rounded-full px-4 py-0.5 text-xl leading-none', active && 'bg-brand/15 ring-1 ring-brand')}>
                     {item.icon}
                   </span>
                   <span className="line-clamp-2 break-words">{item.label}</span>
@@ -381,6 +409,15 @@ export function AppShell({ children }: { children: ReactNode }) {
 /** Links that aren't in the phone tab bar (listed on the More page). */
 export function useAdminNav() {
   return useNav().more;
+}
+
+/** The places for the phone More menu, under the same area headings as the PC sidebar (minus the tab-bar items). */
+export function useMoreMenu(): { name: string | null; icon: string | null; items: { href: string; label: string; icon: string }[] }[] {
+  const { groups, bottom } = useNav();
+  const inBar = new Set(bottom.map((b) => b.href));
+  return groups
+    .map((g) => ({ name: g.name, icon: g.icon, items: g.items.filter((i) => !inBar.has(i.href)).map((i) => ({ href: i.href, label: i.label, icon: i.icon })) }))
+    .filter((g) => g.items.length > 0);
 }
 
 /** The full menu catalogue (for the menu editors). */
@@ -467,7 +504,7 @@ function AreaNav({ groups, pathname }: { groups: { name: string | null; icon: st
       {area && (
         <div className="mt-3">
           <div className="mb-2 flex items-center gap-2">
-            <button type="button" onClick={() => choose(null)} className="sl-btn flex min-h-11 items-center gap-1 rounded-lg px-2 text-sm font-semibold text-muted hover:bg-surface-2" aria-label="Back to all areas">
+            <button type="button" onClick={() => choose(null)} className="sl-btn flex min-h-11 items-center gap-1 rounded-lg px-2 text-sm font-semibold whitespace-nowrap text-muted hover:bg-surface-2" aria-label="Back to all areas">
               ‹ Areas
             </button>
             <span className="flex flex-1 items-center gap-2 rounded-lg bg-surface-2 px-2 py-1 font-bold text-ink">
@@ -477,22 +514,31 @@ function AreaNav({ groups, pathname }: { groups: { name: string | null; icon: st
               {area.name}
             </span>
           </div>
-          {/* The other areas, as small buttons, to jump across without going back. */}
-          <div className="mb-2 flex flex-wrap gap-1" aria-label="Other areas">
-            {areas
-              .filter((g) => g.name !== area.name)
-              .map((g) => (
-                <button key={g.name} type="button" title={g.name ?? ''} aria-label={g.name ?? ''} onClick={() => choose(g.name)} className="sl-btn flex h-10 w-10 items-center justify-center rounded-lg border border-line text-lg hover:border-brand">
-                  {g.icon}
-                </button>
-              ))}
-          </div>
           <ul className="flex flex-col gap-1">
             {area.items.map((item) => (
               <li key={item.href}>
                 <NavLink item={item} pathname={pathname} />
               </li>
             ))}
+          </ul>
+          {/* The other areas, named, to jump across without going back. */}
+          <p className="mt-4 mb-1 px-2 text-xs font-bold tracking-wide text-muted uppercase">Other areas</p>
+          <ul className="flex flex-col gap-1" aria-label="Other areas">
+            {areas
+              .filter((g) => g.name !== area.name)
+              .map((g) => (
+                <li key={g.name}>
+                  <button type="button" onClick={() => choose(g.name)} className="sl-btn flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left font-semibold text-ink hover:bg-surface-2">
+                    <span aria-hidden="true" className="w-5 text-center">
+                      {g.icon}
+                    </span>
+                    <span className="flex-1">{g.name}</span>
+                    <span aria-hidden="true" className="text-muted">
+                      ›
+                    </span>
+                  </button>
+                </li>
+              ))}
           </ul>
         </div>
       )}

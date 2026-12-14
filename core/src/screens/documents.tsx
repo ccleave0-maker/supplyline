@@ -2,6 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { usePlatform } from '@supplyline/platform';
 import type { SupplierImportPreview } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
@@ -105,8 +106,9 @@ export function PoDocumentPicker({ siteId, value, onChange }: { siteId: string; 
 }
 
 /** Orders page (a job picked): drop an Excel order list to make the next order list. */
-export function OrderListDropZone({ siteId }: { siteId: string }) {
+export function OrderListDropZone({ siteId, compact }: { siteId: string; compact?: boolean }) {
   const { api } = useAuthed();
+  const platform = usePlatform();
   const router = useRouter();
   const [note, setNote] = useState('');
   const run = useAction(async (files: { blob: Blob; name: string }[]) => {
@@ -118,12 +120,32 @@ export function OrderListDropZone({ siteId }: { siteId: string }) {
     setNote(r.note ?? '');
     router.push(paths.order(id));
   });
+  const accept = '.xlsx,.xlsm,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv';
+  // Phones can't drag and drop: a small "Import from a file" button instead of the big drop area.
+  if (compact)
+    return (
+      <div className="mt-2">
+        <Button
+          type="button"
+          variant="ghost"
+          busy={run.busy}
+          onClick={async () => {
+            const files = await platform.files.pickFiles({ accept, multiple: false });
+            if (files.length) void run.run(files.map((f) => ({ blob: f.blob, name: f.name })));
+          }}
+        >
+          Import from a file (Excel or CSV)
+        </Button>
+        <ErrorBanner error={run.error} />
+        {note && <Notice>{note}</Notice>}
+      </div>
+    );
   return (
     <div className="mt-3">
       <DropZone
         title="Or drop your Excel order list here"
         hint="It becomes the next order list on this job (as a draft you check and submit). Any layout with a description and quantity column."
-        accept=".xlsx,.xlsm,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
+        accept={accept}
         busy={run.busy}
         onFiles={(f) => void run.run(f)}
       />

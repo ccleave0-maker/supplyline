@@ -6,12 +6,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
 import { formatCad, formatQty } from '../domain/inventory';
 import { formatLineNo } from '../domain/numbering';
-import { checkDraftRows } from '../domain/order-validation';
+import { checkDraftRows, describeRowErrors } from '../domain/order-validation';
 import { canCancelLine, LINE_STATUS_LABELS, ORDER_STATUS_LABELS, type LineStatus } from '../domain/status';
 import { emptyDraftRow, isBlankRow, type DraftRow, type OrderDetail, type OrderEmailStatus, type OrderLineView, type RowErrors } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
-import { Badge, Button, ButtonLink, Card, ErrorBanner, Notice, PageHeader, PageLoading, TextArea, TextField, cx } from '../ui/components';
+import { Badge, Button, ButtonLink, Card, ConfirmDialog, ErrorBanner, focusFirstError, FormErrorSummary, Notice, PageHeader, PageLoading, TextArea, TextField, cx } from '../ui/components';
 import { useAction, useWideScreen } from '../ui/hooks';
 import { DraftGrid, withTrailingBlank } from '../ui/order-grid';
 import { useAuthed, useLive } from '../ui/session';
@@ -85,10 +85,10 @@ function PdfButtons({ order }: { order: OrderDetail }) {
   return (
     <>
       <Button variant="secondary" busy={save.busy} onClick={() => void save.run()}>
-        Save PDF
+        Save order PDF
       </Button>
       <Button variant="secondary" busy={print.busy} onClick={() => void print.run()}>
-        Print
+        Print order
       </Button>
       {(save.error || print.error) && <ErrorBanner error={save.error ?? print.error} />}
     </>
@@ -165,6 +165,7 @@ function DraftEditor({
       const rowsErr = (e as { details?: { rows?: RowErrors } }).details?.rows;
       if (rowsErr) setServerErrors(rowsErr);
       setConfirming(false);
+      focusFirstError();
       throw e;
     }
   });
@@ -274,52 +275,53 @@ function DraftEditor({
         />
       </Card>
 
-      {confirming ? (
-        <Card title="Submit this order list?">
-          <p className="mb-3 text-ink">
-            {lineCount} line{lineCount === 1 ? '' : 's'} will be numbered as the next list for JOB#{order.jobNumber}. Procurement will be emailed the list for processing, the
-            yard will be asked to check stock, and every line will be added to the site inventory.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <Button busy={submit.busy} onClick={() => void submit.run()}>
-              Yes, submit
-            </Button>
-            <Button variant="secondary" onClick={() => setConfirming(false)}>
-              Keep editing
-            </Button>
-          </div>
-        </Card>
-      ) : (
-        <div className="flex flex-wrap gap-2">
-          {order.canSubmit && (
-            <Button
-              onClick={() => {
-                setShowErrors(true);
-                if (check.ok) setConfirming(true);
-              }}
-            >
-              Finalize / Submit
-            </Button>
-          )}
-          <PdfButtons order={order} />
-          {order.canEdit &&
-            (confirmDelete ? (
-              <>
-                <Button variant="danger" busy={remove.busy} onClick={() => void remove.run()}>
-                  Delete this draft
-                </Button>
-                <Button variant="secondary" onClick={() => setConfirmDelete(false)}>
-                  Keep it
-                </Button>
-              </>
-            ) : (
-              <Button variant="ghost" onClick={() => setConfirmDelete(true)}>
-                Delete draft…
-              </Button>
-            ))}
-        </div>
-      )}
-      <ErrorBanner error={remove.error} />
+      {/* The problem is repeated right by the button, with a jump to the first red field. */}
+      {showErrors && <FormErrorSummary message={describeRowErrors(errors) ?? check.message} />}
+      <div className="flex flex-wrap gap-2">
+        {order.canSubmit && (
+          <Button
+            onClick={() => {
+              setShowErrors(true);
+              if (check.ok) setConfirming(true);
+              else focusFirstError();
+            }}
+          >
+            Finalize / Submit
+          </Button>
+        )}
+        <PdfButtons order={order} />
+        {order.canEdit && (
+          <Button variant="dangerOutline" onClick={() => setConfirmDelete(true)}>
+            Delete draft…
+          </Button>
+        )}
+      </div>
+
+      <ConfirmDialog
+        open={confirming}
+        title="Submit this order list?"
+        confirmLabel="Yes, submit"
+        cancelLabel="Keep editing"
+        busy={submit.busy}
+        onConfirm={() => void submit.run()}
+        onCancel={() => setConfirming(false)}
+      >
+        {lineCount} line{lineCount === 1 ? '' : 's'} will be numbered as the next list for JOB#{order.jobNumber}. Procurement will be emailed the list for processing, the yard will
+        be asked to check stock, and every line will be added to the site inventory.
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={confirmDelete}
+        title="Delete this draft?"
+        tone="danger"
+        confirmLabel="Delete this draft"
+        cancelLabel="Keep it"
+        busy={remove.busy}
+        error={remove.error}
+        onConfirm={() => void remove.run()}
+        onCancel={() => setConfirmDelete(false)}
+      >
+        The draft and its {lineCount} line{lineCount === 1 ? '' : 's'} are removed. Nothing has been sent yet.
+      </ConfirmDialog>
     </div>
   );
 }
@@ -409,8 +411,8 @@ function CancelLine({ order, line, onChanged }: { order: OrderDetail; line: Orde
   if (!order.canCancelLines || !canCancelLine(line.status)) return null;
   if (!open)
     return (
-      <Button variant="ghost" onClick={() => setOpen(true)} aria-label={`Cancel ${formatLineNo(line.lineNo)}`}>
-        Cancel
+      <Button variant="dangerOutline" onClick={() => setOpen(true)} aria-label={`Cancel ${formatLineNo(line.lineNo)}`}>
+        Cancel line…
       </Button>
     );
   return (

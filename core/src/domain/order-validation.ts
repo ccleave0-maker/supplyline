@@ -63,3 +63,22 @@ export function checkDraftRows(rows: DraftRow[], costCodes: string[]): DraftChec
   else if (lines.length === 0) message = 'Add at least one line before submitting.';
   return { lines, errors, ok: !message, message };
 }
+
+/** One short line for next to the Submit button: the first line's problems, and how many more lines have some. */
+export function describeRowErrors(errors: Record<number, Partial<Record<string, string>>>): string | null {
+  const rows = Object.keys(errors)
+    .map(Number)
+    .filter((n) => Object.values(errors[n] ?? {}).some(Boolean))
+    .sort((a, b) => a - b);
+  if (!rows.length) return null;
+  const first = rows[0]!;
+  const msgs = Object.values(errors[first] ?? {}).filter(Boolean);
+  const more = rows.length - 1;
+  return `Line ${first}: ${msgs.join(' · ')}${more ? ` (and ${more} more line${more === 1 ? '' : 's'})` : ''}`;
+}
+
+/** The job a new order list goes on without asking: the one picked, or the only job there is. Null = ask. */
+export function jobForNewOrder(jobIds: readonly string[], picked?: string | null): string | null {
+  if (picked && jobIds.includes(picked)) return picked;
+  return jobIds.length === 1 ? jobIds[0]! : null;
+}

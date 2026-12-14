@@ -1,14 +1,15 @@
 'use client';
 
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
-import { BRANDING } from '../branding';
+import { BRANDING, brandingValue } from '../branding';
 import { ROLE_LABELS } from '../models';
 import { paths } from '../routes';
 import { useAdminNav } from '../ui/app-shell';
 import { ColorModeToggle } from '../ui/color-mode';
-import { Button, ButtonLink, Card, ErrorBanner, List, ListRow, PageHeader, TextField } from '../ui/components';
+import { Button, ButtonLink, Card, ErrorBanner, PageHeader, TextField } from '../ui/components';
 import { fieldError, useAction } from '../ui/hooks';
 import { useAuthed } from '../ui/session';
 import { PushToggle } from './golive';
@@ -20,6 +21,7 @@ export function AccountScreen() {
   const platform = usePlatform();
   const { api, me, refreshMe, signOut } = useAuthed();
   const adminNav = useAdminNav();
+  const privacyUrl = brandingValue('privacyPolicyUrl');
   const [form, setForm] = useState({ name: me.user.name, initials: me.user.initials, phone: me.user.phone ?? '' });
   const [saved, setSaved] = useState(false);
   const [confirmText, setConfirmText] = useState('');
@@ -38,7 +40,7 @@ export function AccountScreen() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Account" subtitle={`${me.user.email} · ${me.user.roles.map((r) => ROLE_LABELS[r]).join(', ')}`} />
+      <PageHeader title="Account & settings" subtitle={`${me.user.email} · ${me.user.roles.map((r) => ROLE_LABELS[r]).join(', ')}`} />
 
       <Card title="Notifications">
         <PushToggle />
@@ -48,20 +50,18 @@ export function AccountScreen() {
       <NicknamesCard />
       <Card title="My menu">
         <p className="text-sm text-muted">Put the menu in the order you like, or hide what you don't use.</p>
-        <ButtonLink href={paths.myMenu()} variant="secondary" className="mt-2">
-          Arrange my menu
-        </ButtonLink>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <ButtonLink href={paths.myMenu()} variant="secondary">
+            Arrange my menu
+          </ButtonLink>
+          {/* Every place not in the phone tab bar is listed on the More menu. */}
+          {adminNav.length > 0 && (
+            <ButtonLink href={paths.more()} variant="secondary">
+              All places (More menu)
+            </ButtonLink>
+          )}
+        </div>
       </Card>
-
-      {adminNav.length > 0 && (
-        <Card title="More">
-          <List>
-            {adminNav.map((n) => (
-              <ListRow key={n.href} href={n.href} title={n.label} />
-            ))}
-          </List>
-        </Card>
-      )}
 
       <form
         onSubmit={(e) => {
@@ -134,9 +134,15 @@ export function AccountScreen() {
 
       <p className="text-center text-sm text-muted">
         {BRANDING.productName} {platform.info.app} {platform.info.version} ·{' '}
-        <button className="min-h-12 underline" onClick={() => void platform.openExternal(BRANDING.privacyPolicyUrl)}>
-          Privacy policy
-        </button>
+        {privacyUrl ? (
+          <button className="min-h-12 underline" onClick={() => void platform.openExternal(privacyUrl)}>
+            Privacy policy
+          </button>
+        ) : (
+          <Link href={paths.privacy()} className="inline-flex min-h-12 items-center underline">
+            Privacy policy
+          </Link>
+        )}
       </p>
     </div>
   );

@@ -39,10 +39,26 @@ export function shade(hex: string, amount: number): string {
   return toHex([r + (target - r) * t, g + (target - g) * t, b + (target - b) * t]);
 }
 
-/** A version of the brand colour dark enough for text/links on white (≥ 4.5:1). */
-export function brandTextColor(hex: string, on = '#ffffff'): string {
+/**
+ * A version of the brand colour dark (or, on a dark background, light) enough for
+ * text/links (≥ 4.5:1). Small steps, so it stays as close to the brand as it can.
+ */
+export function brandTextColor(hex: string, on = '#ffffff', min = 4.5): string {
   const darkBg = luminance(on) < 0.2;
   let c = hex;
-  for (let i = 0; i < 20 && contrastRatio(c, on) < 4.5; i++) c = shade(c, darkBg ? 0.08 : -0.08);
+  for (let i = 0; i < 100 && contrastRatio(c, on) < min; i++) c = shade(c, darkBg ? 0.03 : -0.03);
   return c;
+}
+
+/** The page backgrounds links sit on (keep in step with --surface / --surface-2 in styles.css). */
+export const PAGE_BACKGROUNDS = {
+  light: ['#ffffff', '#f3f4f6'],
+  dark: ['#111317', '#1c1f25'],
+} as const;
+
+/** Brand-coloured text that reads at ≥ 4.5:1 on every light and every dark page background. */
+export function brandInkColors(brand: string): { light: string; dark: string } {
+  // The hardest background in each theme: the grey page in light, the lighter panel in dark.
+  const hardest = (bgs: readonly string[]) => bgs.reduce((a, b) => (contrastRatio(brand, a) < contrastRatio(brand, b) ? a : b));
+  return { light: brandTextColor(brand, hardest(PAGE_BACKGROUNDS.light)), dark: brandTextColor(brand, hardest(PAGE_BACKGROUNDS.dark)) };
 }

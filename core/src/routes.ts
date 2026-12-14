@@ -16,6 +16,8 @@ export const paths = {
   siteInventory: (id: string) => `/sites/inventory/?id=${encodeURIComponent(id)}`,
   orders: (siteId?: string) => (siteId ? `/orders/?siteId=${encodeURIComponent(siteId)}` : '/orders/'),
   order: (id: string) => `/orders/view/?id=${encodeURIComponent(id)}`,
+  /** Start a new order list (Order lists picks the job, or asks which one). */
+  orderNew: () => '/orders/?new=1',
   contacts: () => '/contacts/',
   contactEdit: (id: string) => `/contacts/edit/?id=${encodeURIComponent(id)}`,
   contactNew: () => '/contacts/edit/',
@@ -112,4 +114,13 @@ export const paths = {
   arEdit: (id: string) => `/ar/edit/?id=${encodeURIComponent(id)}`,
   arInvoice: (id: string) => `/ar/view/?id=${encodeURIComponent(id)}`,
   account: () => '/account/',
+  /** Phone menu of places (the More tab); Account & settings is a row on it. */
+  more: () => '/more/',
 };
+
+const KNOWN = new Set(ROUTES.map((r) => r.path));
+/** True for a screen the app has (with or without the trailing slash). Anything else is "page not found". */
+export function isKnownRoute(pathname: string): boolean {
+  const p = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  return KNOWN.has(p || '/');
+}
