@@ -2,7 +2,7 @@ import nodemailer, { type Transporter } from 'nodemailer';
 import { db, type Tx } from '../../lib/db';
 import { env, isSandbox } from '../../lib/env';
 import { isSampleData, SAMPLE_EMAIL_NOTE } from '../../lib/quiet';
-import { LOGIN_CODE_EMAIL, SIGNIN_HELP_EMAIL } from '../../lib/signin-log';
+import { LOGIN_CODE_EMAIL, PRIVATE_EMAIL_KINDS, redactCodes, SIGNIN_HELP_EMAIL } from '../../lib/signin-log';
 
 export interface EmailAttachment {
   fileName: string;
@@ -151,6 +151,12 @@ export type EmailMeta = {
   attachmentFileIds?: string[];
   /** Hold it for someone to review instead of sending now */
   review?: boolean;
+  /**
+   * What to keep in EmailOutbox instead of the real subject and text, e.g. a sign-in code email kept
+   * without its code. The real message is only handed to the email service. Not for emails that may
+   * be held for review or sent again later: those are sent from what was kept.
+   */
+  stored?: { subject: string; text: string; html?: string };
 };
 
 /**
@@ -175,9 +181,9 @@ export async function recordEmail(msg: OutgoingEmail, meta: EmailMeta = {}, clie
       replyTo: msg.replyTo ?? null,
       to: msg.to,
       cc: msg.cc ?? [],
-      subject: msg.subject,
-      bodyText: msg.text,
-      bodyHtml: msg.html ?? null,
+      subject: meta.stored?.subject ?? msg.subject,
+      bodyText: meta.stored?.text ?? msg.text,
+      bodyHtml: (meta.stored ? meta.stored.html : msg.html) ?? null,
       attachments: msg.attachments?.map((a) => ({ fileName: a.fileName, contentType: a.contentType })) ?? undefined,
       relatedType: meta.relatedType ?? null,
       relatedId: meta.relatedId ?? null,
@@ -250,7 +256,7 @@ export async function deliverRecord(recordId: string, msg: OutgoingEmail): Promi
 
   // Every email passes through here (new ones and reviewed ones), so the sandbox rule lives here.
   if (isSandbox()) {
-    const row = await db.emailOutbox.findUnique({ where: { id: recordId }, select: { organizationId: true, relatedType: true } });
+    const row = await db.emailOutbox.findUnique({ where: { id: recordId }, select: { organizationId: true, relatedType: true, subject: true } });
     const rerouted = await sandboxReroute(row?.organizationId ?? null, msg, { relatedType: row?.relatedType });
     if (!rerouted) {
       await db.emailOutbox.update({
@@ -259,7 +265,9 @@ export async function deliverRecord(recordId: string, msg: OutgoingEmail): Promi
       });
       return true;
     }
-    await db.emailOutbox.update({ where: { id: recordId }, data: { to: rerouted.to, cc: rerouted.cc ?? [], subject: rerouted.subject } });
+    // The label goes on the subject that was kept, which may differ from the one sent (a sign-in code is never kept).
+    const kept = row?.subject ?? '';
+    await db.emailOutbox.update({ where: { id: recordId }, data: { to: rerouted.to, cc: rerouted.cc ?? [], subject: kept.startsWith('[Sandbox]') ? kept : `[Sandbox] ${kept}` } });
     msg = rerouted;
   }
 
@@ -284,10 +292,13 @@ export async function deliverRecord(recordId: string, msg: OutgoingEmail): Promi
       errors.push(`${provider.name}: ${(e as Error).message}`);
     }
   }
-  console.error('[email] send failed', errors);
+  // A service's error can quote the message; for sign-in emails, keep (and log) it without the code.
+  const kind = (await db.emailOutbox.findUnique({ where: { id: record.id }, select: { relatedType: true } }))?.relatedType;
+  const error = kind && PRIVATE_EMAIL_KINDS.includes(kind) ? redactCodes(errors.join('\n')) : errors.join('\n');
+  console.error('[email] send failed', error.split('\n'));
   await db.emailOutbox.update({
     where: { id: record.id },
-    data: { status: 'FAILED', error: errors.join('\n').slice(0, 4000), attempts: { increment: 1 } },
+    data: { status: 'FAILED', error: error.slice(0, 4000), attempts: { increment: 1 } },
   });
   return false;
 }

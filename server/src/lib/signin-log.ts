@@ -6,6 +6,7 @@
 // for the platform owner's "Sign-in emails" list. They restart when the server restarts.
 
 import { maskEmail } from '@supplyline/core/domain';
+import type { Prisma } from '../generated/prisma/client';
 
 export type CodeRequestOutcome =
   | 'sent'
@@ -67,3 +68,20 @@ export const resetSignInCounts = () => buckets.clear();
 /** EmailOutbox.relatedType of sign-in code emails, and of the sandbox's sign-in help emails (no code in them). */
 export const LOGIN_CODE_EMAIL = 'login';
 export const SIGNIN_HELP_EMAIL = 'login_help';
+
+/**
+ * Emails that belong to one person, not to their organization: sign-in codes and sign-in help.
+ * They never appear on an organization's email screens, counts or data export (an admin could
+ * otherwise read a colleague's sign-in code and sign in as them). Only the platform owner's
+ * "Sign-in emails" list reads them, and never their subject or body.
+ */
+export const PRIVATE_EMAIL_KINDS: string[] = [LOGIN_CODE_EMAIL, SIGNIN_HELP_EMAIL];
+
+/** EmailOutbox filter for an organization's emails: everything but PRIVATE_EMAIL_KINDS. (`notIn` alone would also drop emails with no relatedType.) */
+export const ORG_EMAIL_WHERE: Prisma.EmailOutboxWhereInput = { OR: [{ relatedType: null }, { relatedType: { notIn: PRIVATE_EMAIL_KINDS } }] };
+
+/** What stands in for a sign-in code in what we keep. */
+export const CODE_MASK = '••••••';
+
+/** Replaces anything that looks like a sign-in code (six digits on their own) with CODE_MASK. */
+export const redactCodes = (text: string) => text.replace(/\b\d{6}\b/g, CODE_MASK);
