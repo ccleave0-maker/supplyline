@@ -166,7 +166,7 @@ async function detail(auth: AuthContext, m: MeetingRow): Promise<MeetingDetail> 
     audio: m.audio.map((a) => ({ id: a.id, url: fileUrl(a.id)!, createdAt: a.createdAt.toISOString(), sizeBytes: a.sizeBytes })),
     actions: m.actions.map((a) => aView(a, { meetingTitle: m.title, siteLabel: sites.get(m.siteId ?? '') ?? null })),
     carriedOver: carried.map((a) => aView(a, { meetingTitle: a.meeting?.title ?? null, siteLabel: sites.get(m.siteId ?? '') ?? null })),
-    canEdit: m.status !== 'DONE' || isAdmin(auth) || m.createdById === auth.userId,
+    canEdit: canEditMeeting(auth, m),
     canTranscribe: await canTranscribe(auth.orgId),
   };
 }
@@ -239,15 +239,21 @@ const sameText = (a: string | null | undefined, b: string | null | undefined) =>
 const sameTicks = (a: string[], b: string[]) => sameJson([...a].sort(), [...b].sort());
 const MEETING_CHANGED = staleEditMessage('meeting');
 
+/** Finished minutes can only be changed by the person who ran the meeting or an admin. */
+const canEditMeeting = (auth: AuthContext, m: { status: string; createdById: string | null }) => m.status !== 'DONE' || isAdmin(auth) || m.createdById === auth.userId;
+const MEETING_FINISHED = 'These minutes are finished. Ask the person who ran it or an admin.';
+
 export async function updateMeeting(auth: AuthContext, id: string, input: MeetingUpdateInput): Promise<MeetingDetail> {
   const first = await loadMeeting(auth, id);
-  if (!(await detail(auth, first)).canEdit) throw conflict('These minutes are finished. Ask the person who ran it or an admin.');
+  if (!canEditMeeting(auth, first)) throw conflict(MEETING_FINISHED);
   const base = input.base;
   await db.$transaction(async (tx) => {
     // Saves from several devices queue here, so each one merges with what the last one saved
     // (and with transcript text added from a recording).
     await lockRow(tx, 'Meeting', id);
-    const m = await tx.meeting.findUniqueOrThrow({ where: { id }, select: { status: true, steps: true, attendees: true, transcript: true, summary: true } });
+    const m = await tx.meeting.findUniqueOrThrow({ where: { id }, select: { status: true, createdById: true, steps: true, attendees: true, transcript: true, summary: true } });
+    // Checked again under the lock: the meeting may have been finished while this save waited.
+    if (!canEditMeeting(auth, m)) throw conflict(MEETING_FINISHED);
     const steps = m.steps as unknown as MeetingStepState[];
     // With `base`, a field this device didn't change keeps what is saved now, and a field both
     // this device and another changed is refused (core/domain/keyed-merge.ts mergeValue).

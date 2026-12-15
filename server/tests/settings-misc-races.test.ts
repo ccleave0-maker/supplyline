@@ -3,10 +3,12 @@
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { DEFAULT_ACCESS, DEFAULT_BOARD, DEFAULT_FILING, DEFAULT_HEALTH, DEFAULT_PM_WEEKLY, DEFAULT_SECURITY } from '@supplyline/core/models';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_ACCESS, DEFAULT_ACCOUNTING, DEFAULT_BOARD, DEFAULT_FILING, DEFAULT_HEALTH, DEFAULT_PM_WEEKLY, DEFAULT_PURCHASING, DEFAULT_SECURITY } from '@supplyline/core/models';
 import { db } from '../src/lib/db';
+import { renderArInvoicePdf } from '../src/pdf/ar-invoice-pdf';
 import { saveAccessSettings } from '../src/services/access-admin';
+import { saveAccountingSettings } from '../src/services/ap';
 import { getBudget, getSubHoldback, recordArPayment, saveArInvoice, saveBudget, saveCustomer, saveSubHoldback, sendArInvoice, voidArInvoice } from '../src/services/accounting';
 import { requestLoginCode, verifyLoginCode } from '../src/services/auth';
 import { saveBoardSettings } from '../src/services/board';
@@ -16,14 +18,31 @@ import { saveFilingSettings } from '../src/services/filing';
 import { runHealth, saveHealthSettings } from '../src/services/health';
 import { createMeeting, getMeeting, updateMeeting } from '../src/services/meetings';
 import { saveAppearance } from '../src/services/polish';
+import { savePurchasingSettings } from '../src/services/purchasing';
 import { todayLocal } from '../src/services/project';
 import { dispatchPushes, registerPush, setPushSenderForTests } from '../src/services/push';
 import { runPmWeekly, runScheduledReports, savePmWeekly, saveReport } from '../src/services/report-builder';
 import { runSecurityAlerts, saveSecuritySettings } from '../src/services/security';
 import { client, makeOrg, makeUser, uid } from './helpers';
 
+// The real AR invoice PDF, with a way to make one render fail (as a storage hiccup would).
+vi.mock('../src/pdf/ar-invoice-pdf', async (original) => {
+  const m = await original<typeof import('../src/pdf/ar-invoice-pdf')>();
+  return { ...m, renderArInvoicePdf: vi.fn(m.renderArInvoicePdf) };
+});
+
 afterAll(() => db.$disconnect());
 afterEach(() => setPushSenderForTests(null, false));
+
+/** Waits until some query in this test database is queued behind a row lock. */
+async function waitingOnLock() {
+  for (let i = 0; i < 400; i++) {
+    const [r] = await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+    if (r!.n > 0) return;
+    await new Promise((done) => setTimeout(done, 25));
+  }
+  throw new Error('Nothing ever waited for the lock.');
+}
 
 const settingsOf = async (orgId: string) => ((await db.organization.findUniqueOrThrow({ where: { id: orgId } })).settings ?? {}) as Record<string, unknown>;
 
@@ -58,11 +77,15 @@ describe('settings saves write only their own key', () => {
       saveFilingSettings(admin, o.a.id, { ...DEFAULT_FILING, enabled: true, root }),
       updateCompany(admin, o.a.id, { priceRoles: ['PROCUREMENT'] }),
       saveAppearance(admin, o.a.id, { fade: 40, decal: true }, null),
+      saveAccountingSettings(admin, o.a.id, { ...DEFAULT_ACCOUNTING, priceTolerancePct: 3 }),
+      savePurchasingSettings(admin, o.a.id, { ...DEFAULT_PURCHASING, poPrefix: 'AAA-' }),
     ]);
     const s = (await db.company.findUniqueOrThrow({ where: { id: o.a.id } })).settings as Record<string, unknown>;
     expect(s.filing).toMatchObject({ enabled: true, root });
     expect(s.priceRoles).toEqual(['PROCUREMENT']);
     expect(s.appearance).toMatchObject({ fade: 40, decal: true });
+    expect(s.accounting).toMatchObject({ priceTolerancePct: 3 });
+    expect(s.purchasing).toMatchObject({ poPrefix: 'AAA-' });
   });
 });
 
@@ -153,6 +176,39 @@ describe('AR invoices', () => {
     const sent = await sendArInvoice(s.ap, s.inv.id, { email: true });
     expect(sent.state).toBe('HELD');
     expect(await db.emailOutbox.count({ where: { relatedType: 'ar_invoice', relatedId: s.inv.id } })).toBe(1);
+  });
+
+  it('an email that was discarded can be sent again straight away', async () => {
+    const s = await arSetup();
+    expect((await sendArInvoice(s.ap, s.inv.id, { email: true })).state).toBe('HELD');
+    // The reviewer sees the address is wrong and discards it; nothing went out.
+    await db.emailOutbox.updateMany({ where: { relatedType: 'ar_invoice', relatedId: s.inv.id }, data: { status: 'DISCARDED' } });
+    expect((await sendArInvoice(s.ap, s.inv.id, { email: true })).state).toBe('HELD');
+    expect(await db.emailOutbox.count({ where: { relatedType: 'ar_invoice', relatedId: s.inv.id } })).toBe(2);
+  });
+
+  it('a send that fails part way puts a draft back as a draft', async () => {
+    const s = await arSetup();
+    vi.mocked(renderArInvoicePdf).mockRejectedValueOnce(new Error('storage hiccup'));
+    await expect(sendArInvoice(s.ap, s.inv.id, { email: false })).rejects.toThrow(/storage hiccup/);
+    const after = await db.arInvoice.findUniqueOrThrow({ where: { id: s.inv.id } });
+    expect(after.status).toBe('DRAFT');
+    expect(after.sentAt).toBeNull();
+  });
+
+  it('a re-send that fails part way does not undo a payment recorded meanwhile', async () => {
+    const s = await arSetup();
+    await sendArInvoice(s.ap, s.inv.id, { email: false });
+    const firstSent = (await db.arInvoice.findUniqueOrThrow({ where: { id: s.inv.id } })).sentAt;
+    vi.mocked(renderArInvoicePdf).mockImplementationOnce(async () => {
+      // Another clerk records the final payment while the PDF renders; then the render fails.
+      await recordArPayment(s.ap, s.inv.id, { paidOn: todayLocal(), amount: 10500 });
+      throw new Error('storage hiccup');
+    });
+    await expect(sendArInvoice(s.ap, s.inv.id, { email: false })).rejects.toThrow(/storage hiccup/);
+    const after = await db.arInvoice.findUniqueOrThrow({ where: { id: s.inv.id } });
+    expect(after.status).toBe('PAID');
+    expect(after.sentAt).toEqual(firstSent);
   });
 
   it('an edit saved at the moment it is sent never changes what was emailed', async () => {
@@ -281,6 +337,26 @@ describe('meeting notes from two devices', () => {
       status: 409,
       message: 'Someone else changed this meeting while you were editing. Reload to see their changes.',
     });
+  });
+
+  it('notes saved while the meeting is being finished are refused, not added to finished minutes', async () => {
+    const s = await meetingSetup();
+    let saving!: Promise<unknown>;
+    await db.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Meeting" WHERE "id" = ${s.m.id} FOR UPDATE`;
+        // The attendee's autosave passes the first check, then waits its turn; meanwhile the meeting is finished.
+        saving = updateMeeting(s.foreman, s.m.id, { steps: [{ key: 'readiness', notes: 'Late note', checked: [] }] }).catch((e: Error) => e);
+        await waitingOnLock();
+        await tx.meeting.update({ where: { id: s.m.id }, data: { status: 'DONE', endedAt: new Date() } });
+      },
+      { timeout: 20_000 },
+    );
+    expect(await saving).toMatchObject({ status: 409, message: 'These minutes are finished. Ask the person who ran it or an admin.' });
+    expect((await getMeeting(s.pm, s.m.id)).steps.find((x) => x.key === 'readiness')!.notes ?? '').toBe('');
+    // The person who ran it can still correct the finished minutes.
+    const fixed = await updateMeeting(s.pm, s.m.id, { steps: [{ key: 'readiness', notes: 'Corrected', checked: [] }] });
+    expect(fixed.steps.find((x) => x.key === 'readiness')!.notes).toBe('Corrected');
   });
 });
 

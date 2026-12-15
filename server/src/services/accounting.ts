@@ -439,7 +439,8 @@ export async function sendArInvoice(auth: AuthContext, id: string, opts: { email
   // checks DRAFT under the same row lock).
   const sentAt = new Date();
   // A second email within a minute is a retry of the first (e.g. the signal dropped), not a re-send.
-  if (opts.email && (await db.emailOutbox.count({ where: { relatedType: 'ar_invoice', relatedId: id, createdAt: { gt: new Date(sentAt.getTime() - RESEND_GAP_MS) } } }))) throw conflict(JUST_SENT);
+  // Only emails that are going out or have gone out count: one that was discarded or failed can be sent again.
+  if (opts.email && (await db.emailOutbox.count({ where: { relatedType: 'ar_invoice', relatedId: id, status: { in: ['QUEUED', 'SENT', 'REVIEW'] }, createdAt: { gt: new Date(sentAt.getTime() - RESEND_GAP_MS) } } }))) throw conflict(JUST_SENT);
   const claim = await db.arInvoice.updateMany({
     where: { id, status: before.status === 'DRAFT' ? 'DRAFT' : { notIn: ['DRAFT', 'VOID'] }, sentAt: before.sentAt },
     data: { status: before.status === 'DRAFT' ? 'SENT' : undefined, sentAt },
@@ -455,8 +456,11 @@ export async function sendArInvoice(auth: AuthContext, id: string, opts: { email
     const bytes = await renderArInvoicePdf(await arPdfData(i));
     asset = await saveUpload({ organizationId: auth.orgId, companyId: i.companyId, uploadedById: auth.userId, kind: 'AR_INVOICE', file: new File([new Uint8Array(bytes)], `Invoice-${i.invoiceNumber}.pdf`, { type: 'application/pdf' }), maxBytes: 20 * 1_048_576 });
   } catch (e) {
-    // Nothing went out: put it back as it was, so it can be sent again.
-    await db.arInvoice.updateMany({ where: { id, sentAt }, data: { status: before.status, sentAt: before.sentAt } });
+    // Nothing went out: put it back as it was, so it can be sent again. Only what the claim
+    // changed: a draft goes back to DRAFT only if it is still the SENT the claim made it (a
+    // payment or a void in the meantime stays), and a re-send only gets its old sentAt back.
+    if (before.status === 'DRAFT') await db.arInvoice.updateMany({ where: { id, sentAt, status: 'SENT' }, data: { status: 'DRAFT', sentAt: before.sentAt } });
+    else await db.arInvoice.updateMany({ where: { id, sentAt }, data: { sentAt: before.sentAt } });
     throw e;
   }
   await db.arInvoice.update({ where: { id }, data: { fileId: asset.id } });
