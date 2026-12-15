@@ -154,6 +154,8 @@ export interface RejectionLetterState {
 }
 
 export interface ApInvoiceDetail extends ApInvoiceSummary {
+  /** When it was last changed (sent back with an edit, so a save from an older copy is refused) */
+  updatedAt: string;
   /** Receiving reports for its PO (yard and site receipts) — check them before approving */
   receivingReports: { id: string; label: string; url: string; at: string }[];
   siteId: string | null;
@@ -219,6 +221,8 @@ export const apInvoiceEditInput = z.object({
     )
     .max(300)
     .optional(),
+  /** The invoice's updatedAt when the screen loaded it: the save is refused if someone else saved in between. */
+  baseUpdatedAt: z.string().max(40).nullable().optional(),
 });
 export type ApInvoiceEditInput = z.infer<typeof apInvoiceEditInput>;
 

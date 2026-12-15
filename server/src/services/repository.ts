@@ -38,6 +38,7 @@ import { can } from '@supplyline/core/permissions';
 import type { z } from 'zod';
 import type { Prisma } from '../generated/prisma/client';
 import { audit } from '../lib/audit';
+import { withNamedLock } from '../lib/claims';
 import type { AuthContext } from '../lib/auth';
 import { db } from '../lib/db';
 import { env } from '../lib/env';
@@ -643,43 +644,50 @@ export async function requestMissingInvoice(auth: AuthContext, poId: string, inp
   const [facts] = await factsFor(auth, [po]);
   if (facts!.fullyInvoiced) throw conflict('This PO is already invoiced in full (counting invoices still in approval).');
   if (!facts!.missing) throw conflict('Nothing has arrived on this PO yet and its ETA hasn’t passed, so there’s no invoice to ask for yet.');
-  // One request at a time: one waiting for review, or one sent in the last day, is enough.
-  const earlier = await db.emailOutbox.findFirst({
-    where: {
+  // One request at a time: one waiting for review, or one sent in the last day, is enough. Checked and sent while
+  // holding this PO's "invoice request" lock, so two people pressing it together (or one pressing twice) queue
+  // here and the second sees the first one's email.
+  const { r, contact } = await withNamedLock(`invoice-request:${po.id}`, async () => {
+    const since = new Date(Date.now() - REQUEST_GAP_HOURS * 3_600_000);
+    const earlier = await db.emailOutbox.findFirst({
+      where: {
+        relatedType: 'purchase_order',
+        relatedId: po.id,
+        templateKey: REQUEST_TEMPLATE,
+        // A request held for review and sent later counts from when it went (sentAt), not when it was held.
+        OR: [{ status: 'REVIEW' }, { status: { in: ['QUEUED', 'SENT'] }, OR: [{ createdAt: { gte: since } }, { sentAt: { gte: since } }] }],
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { status: true, createdAt: true, to: true },
+    });
+    if (earlier?.status === 'REVIEW') throw conflict('A request for this invoice is already waiting in Emails to review. Send it from there.');
+    if (earlier) throw conflict(`The vendor was asked for this invoice ${earlier.to.length ? `(${earlier.to.join(', ')}) ` : ''}less than a day ago. Give them a day before asking again.`);
+    const contact = await supplierInvoiceContactFor(po);
+    const r = await sendTemplated({
+      organizationId: po.organizationId,
+      companyId: po.companyId,
+      key: REQUEST_TEMPLATE,
+      vars: {
+        poNumber: displayPoNumber(po.poNumber),
+        target: targetLabel(po),
+        // An unpriced PO has no amount to quote.
+        amount: facts!.subtotal > 0 ? `${formatCad(facts!.totals.total)} (including tax)` : 'the material on this order',
+        vendorName: po.vendor.name,
+        vendorContact: contact?.name ?? po.vendor.name,
+        note: input.note ?? '',
+        senderName: auth.name,
+        companyName: po.company.name,
+        link: appLink(`/purchase-orders/view/?id=${po.id}`),
+      },
+      to: contact ? [contact.email] : [],
+      // No address anywhere: hold it so someone can add one and send it.
+      forceReview: !contact,
+      fromName: viaName(auth.name),
+      replyTo: auth.email,
       relatedType: 'purchase_order',
       relatedId: po.id,
-      templateKey: REQUEST_TEMPLATE,
-      OR: [{ status: 'REVIEW' }, { status: { in: ['QUEUED', 'SENT'] }, createdAt: { gte: new Date(Date.now() - REQUEST_GAP_HOURS * 3_600_000) } }],
-    },
-    orderBy: { createdAt: 'desc' },
-    select: { status: true, createdAt: true, to: true },
-  });
-  if (earlier?.status === 'REVIEW') throw conflict('A request for this invoice is already waiting in Emails to review. Send it from there.');
-  if (earlier) throw conflict(`The vendor was asked for this invoice ${earlier.to.length ? `(${earlier.to.join(', ')}) ` : ''}less than a day ago. Give them a day before asking again.`);
-  const contact = await supplierInvoiceContactFor(po);
-  const r = await sendTemplated({
-    organizationId: po.organizationId,
-    companyId: po.companyId,
-    key: REQUEST_TEMPLATE,
-    vars: {
-      poNumber: displayPoNumber(po.poNumber),
-      target: targetLabel(po),
-      // An unpriced PO has no amount to quote.
-      amount: facts!.subtotal > 0 ? `${formatCad(facts!.totals.total)} (including tax)` : 'the material on this order',
-      vendorName: po.vendor.name,
-      vendorContact: contact?.name ?? po.vendor.name,
-      note: input.note ?? '',
-      senderName: auth.name,
-      companyName: po.company.name,
-      link: appLink(`/purchase-orders/view/?id=${po.id}`),
-    },
-    to: contact ? [contact.email] : [],
-    // No address anywhere: hold it so someone can add one and send it.
-    forceReview: !contact,
-    fromName: viaName(auth.name),
-    replyTo: auth.email,
-    relatedType: 'purchase_order',
-    relatedId: po.id,
+    });
+    return { r, contact };
   });
   await audit(db, auth, 'po.invoice_request', 'PurchaseOrder', po.id, null, { to: contact?.email ?? null, via: contact?.via ?? null, state: r.state, note: input.note ?? null });
   const message =

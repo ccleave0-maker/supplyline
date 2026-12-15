@@ -227,25 +227,29 @@ function EditDetails({ inv, onSaved }: { inv: ApInvoiceDetail; onSaved: (v: ApIn
     kind: inv.kind,
   });
   const [lines, setLines] = useState<LineForm[]>(inv.lines.map((l) => ({ description: l.description, qty: l.qty == null ? '' : String(l.qty), uom: l.uom ?? '', unitPrice: l.unitPrice == null ? '' : String(l.unitPrice), amount: l.amount == null ? '' : String(l.amount) })));
-  const save = useAction(async () =>
-    onSaved(
-      await api.ap.edit(inv.id, {
-        kind: f.kind,
-        vendorName: f.vendorName,
-        invoiceNumber: f.invoiceNumber,
-        invoiceDate: f.invoiceDate || null,
-        dueDate: f.dueDate || null,
-        poNumberText: f.poNumberText,
-        subtotal: num(f.subtotal),
-        gst: num(f.gst),
-        pst: num(f.pst),
-        total: num(f.total),
-        costCode: f.costCode,
-        refInvoiceNumber: f.refInvoiceNumber,
-        lines: lines.filter((l) => l.description.trim()).map((l) => ({ description: l.description, qty: num(l.qty), uom: l.uom || null, unitPrice: num(l.unitPrice), amount: num(l.amount) })),
-      }),
-    ),
-  );
+  // The copy this form was opened on (moved on by our own saves): if a colleague saved in between, the server
+  // says so instead of overwriting their details and lines.
+  const [base, setBase] = useState(inv.updatedAt);
+  const save = useAction(async () => {
+    const saved = await api.ap.edit(inv.id, {
+      kind: f.kind,
+      vendorName: f.vendorName,
+      invoiceNumber: f.invoiceNumber,
+      invoiceDate: f.invoiceDate || null,
+      dueDate: f.dueDate || null,
+      poNumberText: f.poNumberText,
+      subtotal: num(f.subtotal),
+      gst: num(f.gst),
+      pst: num(f.pst),
+      total: num(f.total),
+      costCode: f.costCode,
+      refInvoiceNumber: f.refInvoiceNumber,
+      lines: lines.filter((l) => l.description.trim()).map((l) => ({ description: l.description, qty: num(l.qty), uom: l.uom || null, unitPrice: num(l.unitPrice), amount: num(l.amount) })),
+      baseUpdatedAt: base,
+    });
+    setBase(saved.updatedAt);
+    onSaved(saved);
+  });
   const set = (k: keyof typeof f, v: string) => setF((x) => ({ ...x, [k]: v }));
   return (
     <Card title="Invoice details" actions={<span className="text-sm text-muted">Fix anything read wrong, then save — it re-checks against the PO.</span>}>

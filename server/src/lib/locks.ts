@@ -7,6 +7,17 @@ const TABLE_OF: Partial<Record<Prisma.ModelName, string>> = { InventoryLot: 'Yar
 /** The table for a model. The name comes from the fixed list of model names, never from a request. */
 const tableOf = (model: Prisma.ModelName) => (TABLE_OF[model] ?? model).replace(/"/g, '');
 
+/*
+ * Lock order. A transaction that locks (or updates) rows of more than one of these tables takes
+ * them in this order, so two of them can't each hold a row the other is waiting for (a deadlock):
+ *
+ *   BillOfLading → PurchaseOrder → InventoryLot → OrderLine → OrderForm
+ *
+ * PurchaseOrder before OrderLine is what Purchasing already does (cancelPo, updatePo and issuing or
+ * approving a PO change the PO row, then its order lines); yard receiving, Buying and editing a PO
+ * line from Buying follow it. A BOL issue and a stock check take lots, then lines, then the list.
+ */
+
 /**
  * Locks one row until the transaction ends (SELECT … FOR UPDATE, as submitOrder and
  * issuing a BOL do) and says whether it exists. Everyone who checks-then-changes this

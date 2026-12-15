@@ -115,6 +115,11 @@ export const bolInput = z.object({
   /** Old single ship date; the first pickup's date is used when stops have dates. */
   scheduledDate: dateOnly,
   notes: optionalText,
+  /**
+   * Editing a draft: the `updatedAt` of the copy the editor loaded. The save is refused (409) when
+   * someone changed the load since, so the last save can't quietly wipe theirs. Left out by older apps.
+   */
+  baseUpdatedAt: z.string().max(40).nullable().optional(),
   /** Stops in route order. `key` ties lines to stops before they have ids. */
   stops: z
     .array(
@@ -215,6 +220,8 @@ export interface BolDetail extends BolSummary {
   canEdit: boolean;
   canIssue: boolean;
   canCancel: boolean;
+  /** Last change to the load (send it back as `baseUpdatedAt` when saving an edit). Missing from older servers. */
+  updatedAt?: string;
   /** When the shipper marked it as gone (the "shipped" notices went out) */
   shippedAt: string | null;
   canShip: boolean;
