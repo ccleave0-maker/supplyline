@@ -20,6 +20,7 @@ import { db, type Tx } from '../lib/db';
 import { audit } from '../lib/audit';
 import { isAdmin, requirePermission, type AuthContext } from '../lib/auth';
 import { nextCounter } from '../lib/counters';
+import { isStale, lockRow, staleEditMessage } from '../lib/locks';
 import { env } from '../lib/env';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { publish } from '../lib/events';
@@ -104,6 +105,7 @@ async function loadBol(auth: AuthContext, id: string): Promise<BolFull> {
 /** Can this person receive at this drop stop? Yard people anywhere; others at jobs they can see. */
 async function canReceiveAt(auth: AuthContext, b: BolFull, stop: BolFull['stops'][number]): Promise<boolean> {
   if (stop.kind !== 'DROP' || (b.status !== 'ISSUED' && b.status !== 'PARTIALLY_RECEIVED')) return false;
+  if (stop.completedAt) return false; // already received there
   if (!can(auth, 'bol:receive')) return false;
   if (can(auth, 'yard:work')) return true;
   const finals = new Set(b.lines.filter((l) => l.dropStopId === stop.id).map((l) => l.sourceLot?.finalSiteId ?? l.forSiteId).filter((x): x is string => !!x));
@@ -201,6 +203,7 @@ async function toDetail(auth: AuthContext, b: BolFull): Promise<BolDetail> {
         )
       : null,
     shippedAt: b.shippedAt?.toISOString() ?? null,
+    updatedAt: b.updatedAt.toISOString(),
     canShip: !b.shippedAt && (b.status === 'ISSUED' || b.status === 'PARTIALLY_RECEIVED') && can(auth, b.direction === 'RETURN' ? 'return:create' : 'bol:create'),
   };
 }
@@ -341,7 +344,12 @@ async function writeDraft(tx: Tx, auth: AuthContext, input: BolInput, direction:
     if (!c) throw badRequest('Carrier not found in contacts.');
   }
   let id = bolId;
+  // The stops are made again on every save. A stop that is still the same place, kind, day and time
+  // keeps its "delivery tomorrow" reminder, so adding the driver doesn't send that reminder twice.
+  // (A new date or time gets a new reminder, as when the load is moved on the schedule.)
+  let oldStops: { kind: string; locationId: string; plannedDate: Date | null; plannedTime: string | null; reminderSentAt: Date | null }[] = [];
   if (id) {
+    oldStops = await tx.bolStop.findMany({ where: { bolId: id }, orderBy: { seq: 'asc' } });
     await tx.bOLLine.deleteMany({ where: { bolId: id } });
     await tx.bolStop.deleteMany({ where: { bolId: id } });
     await tx.billOfLading.update({ where: { id }, data });
@@ -350,8 +358,14 @@ async function writeDraft(tx: Tx, auth: AuthContext, input: BolInput, direction:
   }
   const stopIds = new Map<string, string>();
   for (const [i, s] of input.stops.entries()) {
+    const plannedDate = toDate(s.plannedDate);
+    const plannedTime = s.plannedTime || null;
+    const same = oldStops.findIndex(
+      (o) => o.kind === s.kind && o.locationId === s.locationId && dateOnly(o.plannedDate) === dateOnly(plannedDate) && (o.plannedTime ?? null) === plannedTime,
+    );
+    const reminderSentAt = same >= 0 ? oldStops.splice(same, 1)[0]!.reminderSentAt : null;
     const st = await tx.bolStop.create({
-      data: { bolId: id, seq: i + 1, kind: s.kind, locationId: s.locationId, plannedDate: toDate(s.plannedDate), plannedTime: s.plannedTime || null },
+      data: { bolId: id, seq: i + 1, kind: s.kind, locationId: s.locationId, plannedDate, plannedTime, reminderSentAt },
     });
     stopIds.set(s.key, st.id);
   }
@@ -415,6 +429,11 @@ export async function updateBol(auth: AuthContext, id: string, input: BolInput):
   requirePermission(auth, b.direction === 'RETURN' ? 'return:create' : 'bol:create');
   if (b.status !== 'DRAFT') throw conflict('Only draft BOLs can be changed.');
   await db.$transaction(async (tx) => {
+    // Queue behind anyone issuing, moving or saving this load, then check again on what they left.
+    await lockRow(tx, 'BillOfLading', id);
+    const now = await tx.billOfLading.findUniqueOrThrow({ where: { id }, select: { status: true, updatedAt: true } });
+    if (now.status !== 'DRAFT') throw conflict('This load was issued while you were editing, so it can no longer be changed. Reload to see it.');
+    if (isStale(now.updatedAt, input.baseUpdatedAt)) throw conflict(staleEditMessage('load'));
     await writeDraft(tx, auth, input, b.direction, id);
     await audit(tx, auth, 'bol.update', 'BillOfLading', id, null, input);
   });
@@ -431,8 +450,11 @@ export async function deleteDraftBol(auth: AuthContext, id: string) {
   const b = await loadBol(auth, id);
   requirePermission(auth, b.direction === 'RETURN' ? 'return:create' : 'bol:create');
   if (b.status !== 'DRAFT') throw conflict('Issued BOLs can’t be deleted. Cancel it instead.');
-  const raw = await db.billOfLading.findUniqueOrThrow({ where: { id }, include: { stops: true, lines: true } });
   await db.$transaction(async (tx) => {
+    await lockRow(tx, 'BillOfLading', id);
+    const raw = await tx.billOfLading.findUnique({ where: { id }, include: { stops: true, lines: true } });
+    if (!raw) throw conflict('This draft has already been deleted.');
+    if (raw.status !== 'DRAFT') throw conflict('This BOL was issued a moment ago, so it can’t be deleted. Cancel it instead.');
     await moveToTrash(tx, auth, 'BOL_DRAFT', id, `${bolLabel(b)} (${toSummary(b).route})`, raw);
     await tx.billOfLading.delete({ where: { id } });  // stops and lines cascade
   });
@@ -480,20 +502,24 @@ export async function buildBolPdf(b: BolFull): Promise<Buffer> {
 
 /** Number it, take the material out of its pickup locations, file the PDF and tell the receivers. */
 async function issueInternal(auth: AuthContext, id: string): Promise<void> {
-  const b = await db.billOfLading.findUniqueOrThrow({ where: { id }, include: bolInclude });
-  if (b.status !== 'DRAFT') throw conflict('This BOL has already been issued.');
-  if (b.lines.length === 0) throw badRequest('Add at least one item.');
+  const first = await db.billOfLading.findUniqueOrThrow({ where: { id }, select: { status: true, _count: { select: { lines: true } } } });
+  if (first.status !== 'DRAFT') throw conflict('This BOL has already been issued.');
+  if (first._count.lines === 0) throw badRequest('Add at least one item.');
   await db.$transaction(async (tx) => {
-    const locked = await tx.$queryRaw<{ status: string }[]>`SELECT "status"::text FROM "BillOfLading" WHERE "id" = ${id} FOR UPDATE`;
-    if (locked[0]?.status !== 'DRAFT') throw conflict('This BOL has already been issued.');
+    // Lock first, then read the lines: a draft saved a moment ago is issued as saved, never an older copy.
+    await lockRow(tx, 'BillOfLading', id);
+    const b = await tx.billOfLading.findUniqueOrThrow({ where: { id }, include: bolInclude });
+    if (b.status !== 'DRAFT') throw conflict('This BOL has already been issued.');
+    if (b.lines.length === 0) throw badRequest('Add at least one item.');
     const bolNumber = await nextCounter(tx, counterKeys.companyBol(b.companyId));
     for (const l of b.lines) {
       if (!l.sourceLotId) continue; // typed-in item: nothing to take out of stock
+      // Take it out only if it's still there: two loads drawing on the same lot can't both have the last of it.
+      const took = await tx.inventoryLot.updateMany({ where: { id: l.sourceLotId, qtyAvailable: { gte: n(l.qty) - 1e-6 } }, data: { qtyAvailable: { decrement: n(l.qty) } } });
       const lot = await tx.inventoryLot.findUniqueOrThrow({ where: { id: l.sourceLotId } });
-      if (n(lot.qtyAvailable) + 1e-6 < n(l.qty)) {
+      if (took.count === 0) {
         throw conflict(`Only ${n(lot.qtyAvailable)} ${lot.uom} of "${lot.description}" is left at the pickup. Edit the BOL and try again.`);
       }
-      await tx.inventoryLot.update({ where: { id: lot.id }, data: { qtyAvailable: { decrement: n(l.qty) } } });
       // Leaving a yard toward the job counts as shipped on the site inventory list.
       const pickup = b.stops.find((s) => s.id === l.pickupStopId)!;
       // (and so does leaving the vendor straight for the job).
@@ -542,12 +568,18 @@ export async function shipBol(auth: AuthContext, id: string): Promise<BolDetail>
   if (b.status === 'DRAFT') throw conflict('Issue the BOL first.');
   if (b.status === 'CANCELLED') throw conflict('This BOL was cancelled.');
   if (b.shippedAt) throw conflict('This BOL is already marked on the way.');
-  await shipInternal(auth, id);
+  if (!(await shipInternal(auth, id))) throw conflict('Someone else marked this BOL on the way a moment ago. Reload to see it.');
   return toDetail(auth, await loadBol(auth, id));
 }
 
-async function shipInternal(auth: AuthContext, id: string) {
-  await db.billOfLading.update({ where: { id }, data: { shippedAt: new Date(), shippedById: auth.userId } });
+/** Marks it shipped and sends the notices, once: false (and nothing sent) when it was already marked or isn't issued. */
+async function shipInternal(auth: AuthContext, id: string): Promise<boolean> {
+  // Claim it first, so two presses (or two people) can't both send the "on the way" emails.
+  const claimed = await db.billOfLading.updateMany({
+    where: { id, shippedAt: null, status: { notIn: ['DRAFT', 'CANCELLED'] } },
+    data: { shippedAt: new Date(), shippedById: auth.userId },
+  });
+  if (claimed.count === 0) return false;
   await audit(db, auth, 'bol.ship', 'BillOfLading', id, null, null);
   const issued = await db.billOfLading.findUniqueOrThrow({ where: { id }, include: bolInclude });
   const label = bolLabel(issued);
@@ -589,6 +621,7 @@ async function shipInternal(auth: AuthContext, id: string) {
     }
   }
   publish(auth.orgId, { type: 'order.changed', orderId: '', siteId: issued.siteId ?? '', companyId: issued.companyId });
+  return true;
 }
 
 async function fileAttachments(ids: string[]) {
@@ -610,6 +643,12 @@ export async function cancelBol(auth: AuthContext, id: string): Promise<BolDetai
   }
   if (b.status !== 'ISSUED' || b.lines.some((l) => l.siteReceiptLines.length > 0)) throw conflict('Something on this BOL has been received, so it can’t be cancelled.');
   await db.$transaction(async (tx) => {
+    // Queue behind anyone receiving or cancelling it, then check again on what they left:
+    // the stock goes back once, and never while it's also being received at the job.
+    await lockRow(tx, 'BillOfLading', id);
+    const b = await tx.billOfLading.findUniqueOrThrow({ where: { id }, include: bolInclude });
+    if (b.status === 'CANCELLED') throw conflict('This BOL has already been cancelled.');
+    if (b.status !== 'ISSUED' || b.lines.some((l) => l.siteReceiptLines.length > 0)) throw conflict('Something on this BOL has been received, so it can’t be cancelled.');
     for (const l of b.lines) {
       if (!l.sourceLotId) continue; // typed-in item: no stock to put back
       const lot = await tx.inventoryLot.update({ where: { id: l.sourceLotId }, data: { qtyAvailable: { increment: n(l.qty) } } });
@@ -700,20 +739,38 @@ export async function lookupBol(auth: AuthContext, query: string): Promise<{ id:
 // ---------------------------------------------------------------------------
 // Receiving at a drop stop
 // ---------------------------------------------------------------------------
+/** Why this stop can't be received (again), or null when it still can. Checked before and again under the lock. */
+function alreadyReceived(b: BolFull, stop: BolFull['stops'][number], input: ReceiveBolInput) {
+  if (b.status === 'RECEIVED') return conflict('This BOL has already been received.');
+  if (b.status === 'DRAFT' || b.status === 'CANCELLED') return conflict('This BOL is not on its way.');
+  const last = stop.siteReceipts.at(-1);
+  const by = last ? ` by ${last.receivedBy.name} at ${last.receivedAt.toLocaleString('en-CA', { timeZone: env().SCHEDULE_TIMEZONE, dateStyle: 'medium', timeStyle: 'short' })}` : '';
+  if (stop.completedAt) return conflict(`This stop was already received${by}. Reload to see it.`);
+  const again = b.lines.find((l) => l.dropStopId === stop.id && l.siteReceiptLines.length > 0 && input.lines.some((e) => e.bolLineId === l.id));
+  if (again) return conflict(`"${again.description}" was already received at this stop${by}. Reload to see it.`);
+  return null;
+}
+
 export async function receiveBol(auth: AuthContext, id: string, input: ReceiveBolInput): Promise<{ receiptId: string; problems: number; status: BolStatus }> {
-  const b = await loadBol(auth, id);
-  const stop = b.stops.find((s) => s.id === input.stopId);
+  const before = await loadBol(auth, id);
+  const stop = before.stops.find((s) => s.id === input.stopId);
   if (!stop) throw notFound('Stop');
-  if (!(await canReceiveAt(auth, b, stop))) {
-    if (b.status === 'RECEIVED') throw conflict('This BOL has already been received.');
-    if (b.status === 'DRAFT' || b.status === 'CANCELLED') throw conflict('This BOL is not on its way.');
-    throw forbidden('You can’t receive at this stop.');
-  }
-  const lines = b.lines.filter((l) => l.dropStopId === stop.id);
-  for (const e of input.lines) if (!lines.some((l) => l.id === e.bolLineId)) throw badRequest('One of the lines isn’t delivered at this stop.');
+  if (!(await canReceiveAt(auth, before, stop))) throw alreadyReceived(before, stop, input) ?? forbidden('You can’t receive at this stop.');
+  for (const e of input.lines) if (!before.lines.some((l) => l.dropStopId === stop.id && l.id === e.bolLineId)) throw badRequest('One of the lines isn’t delivered at this stop.');
 
   let problems = 0;
+  // The BOL and this stop's lines as they were just before this receipt (read under the lock).
+  let b = before;
+  let lines = before.lines.filter((l) => l.dropStopId === stop.id);
   const receipt = await db.$transaction(async (tx) => {
+    // Queue behind anyone else receiving (or cancelling) this BOL, then check again on what they
+    // left: a retry after a lost reply, or a second person at the job, can't receive it twice.
+    await lockRow(tx, 'BillOfLading', id);
+    b = await tx.billOfLading.findUniqueOrThrow({ where: { id }, include: bolInclude });
+    const fresh = b.stops.find((s) => s.id === stop.id)!;
+    const why = alreadyReceived(b, fresh, input);
+    if (why) throw why;
+    lines = b.lines.filter((l) => l.dropStopId === stop.id);
     const r = await tx.siteReceipt.create({
       data: { organizationId: auth.orgId, bolId: id, stopId: stop.id, siteId: stop.location.siteId, receivedById: auth.userId, notes: input.notes ?? null },
     });

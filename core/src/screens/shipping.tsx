@@ -272,6 +272,8 @@ export function BolEditScreen() {
   const [allLots, setAllLots] = useState<Record<string, AvailableLot[]>>({});
   const [loaded, setLoaded] = useState(!id);
   const [loadError, setLoadError] = useState<unknown>(null);
+  /** The version of the draft this form was filled from: the server refuses the save if someone changed it since. */
+  const [baseUpdatedAt, setBaseUpdatedAt] = useState<string | null>(null);
 
   const locs = useAsync(() => api.locations.list(), [api]);
   // This company's jobs for typed-in items, loaded on their own so the full list's limit can't leave any out.
@@ -305,6 +307,7 @@ export function BolEditScreen() {
         setTruckUnit(b.truckUnit ?? '');
         setTrailerId(b.trailer?.id ?? '');
         setNotes(b.notes ?? '');
+        setBaseUpdatedAt(b.updatedAt ?? null);
         setLoaded(true);
       })
       .catch(setLoadError);
@@ -377,6 +380,7 @@ export function BolEditScreen() {
       truckUnit: truckUnit.trim() || null,
       trailerId: trailerId || null,
       notes: notes.trim() || null,
+      ...(id && baseUpdatedAt ? { baseUpdatedAt } : {}),
       stops: stops.map((s) => ({
         key: s.key,
         kind: s.kind,
@@ -391,6 +395,8 @@ export function BolEditScreen() {
   const save = useAction(async (issue: boolean) => {
     const input = buildInput();
     const b = id ? await api.bols.update(id, input) : await api.bols.create(input);
+    // Saved: if issuing fails below, saving again from this form is a save of our own copy, not a stale one.
+    setBaseUpdatedAt(b.updatedAt ?? null);
     if (issue) await api.bols.issue(b.id);
     router.replace(issue ? `${paths.bol(b.id)}&issued=1` : paths.bol(b.id));
   });
@@ -1137,12 +1143,19 @@ export function ReceiveBolScreen() {
       });
     setProgress('Saving…');
     const r = await api.bols.receive(bol.id, { stopId, notes: notes.trim() || null, lines });
+    // The receipt is saved now. A photo that doesn't upload must not make it look unsaved (pressing
+    // Save again would receive the load twice): go to the receipt, where photos can be added.
+    let photoFailed = false;
     for (let i = 0; i < photos.length; i++) {
       setProgress(`Uploading photo ${i + 1} of ${photos.length}…`);
-      await api.bols.addReceiptPhoto(r.receiptId, photos[i]!.blob, photos[i]!.name);
+      try {
+        await api.bols.addReceiptPhoto(r.receiptId, photos[i]!.blob, photos[i]!.name);
+      } catch {
+        photoFailed = true;
+      }
     }
     setProgress('');
-    router.replace(`${paths.bolReceipt(r.receiptId)}&saved=1`);
+    router.replace(`${paths.bolReceipt(r.receiptId)}&saved=1${photoFailed ? '&photoFailed=1' : ''}`);
   });
 
   const upd = (id: string, patch: Partial<LineState>) => setState((s) => ({ ...s, [id]: { ...s[id]!, ...patch } }));
@@ -1362,6 +1375,7 @@ export function BolReceiptScreen() {
     <div className="flex flex-col gap-4">
       <PageHeader back={paths.bol(d.bolId)} title={`${d.bolLabel} received`} subtitle={`${d.locationName} · ${dateLabel(d.receivedAt)} · ${d.receivedByName}`} />
       {params.get('saved') && <Notice tone="ok">Saved. Anything short or damaged has been emailed to the yard and procurement.</Notice>}
+      {params.get('photoFailed') && <Notice>The receipt is saved, but a photo didn’t upload. Add it again with “Add photo” below.</Notice>}
       <Card title="Items">
         <ul className="flex flex-col divide-y divide-line">
           {d.lines.map((l, i) => (

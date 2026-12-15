@@ -5,15 +5,16 @@
 import type { PoForBol, PoShipping, PostPoLoadInput } from '@supplyline/core/models';
 import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
-import { db } from '../lib/db';
-import { badRequest, notFound } from '../lib/errors';
+import { db, type Tx } from '../lib/db';
+import { badRequest, conflict, notFound } from '../lib/errors';
+import { lockRow } from '../lib/locks';
 import { accessibleCompanyIds } from './access';
 
 const n = (d: { toString(): string } | null | undefined) => (d == null ? 0 : Number(d));
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 
-async function loadPo(auth: AuthContext, poId: string) {
-  const po = await db.purchaseOrder.findFirst({
+async function loadPo(auth: AuthContext, poId: string, client: Tx | typeof db = db) {
+  const po = await client.purchaseOrder.findFirst({
     where: { id: poId, organizationId: auth.orgId, companyId: { in: await accessibleCompanyIds(auth) } },
     include: {
       vendor: { select: { id: true, name: true } },
@@ -45,16 +46,17 @@ export async function poForBol(auth: AuthContext, poId: string): Promise<PoForBo
   return viewFor(auth, poId);
 }
 
-async function viewFor(auth: AuthContext, poId: string): Promise<PoForBol> {
-  const po = await loadPo(auth, poId);
+/** `client`: pass the transaction (after locking the PO) to count what's set up as of now. */
+async function viewFor(auth: AuthContext, poId: string, client: Tx | typeof db = db): Promise<PoForBol> {
+  const po = await loadPo(auth, poId, client);
   const lineIds = po.lines.map((l) => l.id);
   // What's in yards from this PO (received, still there) and what's waiting at the vendor.
-  const received = await db.inventoryLot.findMany({
+  const received = await client.inventoryLot.findMany({
     where: { organizationId: auth.orgId, qtyAvailable: { gt: 0 }, status: { in: ['IN_STOCK', 'STAGED'] }, yardReceiptLine: { purchaseOrderLineId: { in: lineIds } } },
     include: { location: { select: { businessName: true } }, yardReceiptLine: { select: { purchaseOrderLineId: true } } },
   });
-  const vendorLots = await db.inventoryLot.findMany({ where: { organizationId: auth.orgId, source: 'VENDOR', purchaseOrderLineId: { in: lineIds } }, include: { location: { select: { businessName: true } } } });
-  const vendorLoc = await db.shippingLocation.findFirst({ where: { organizationId: auth.orgId, vendorId: po.vendor.id } });
+  const vendorLots = await client.inventoryLot.findMany({ where: { organizationId: auth.orgId, source: 'VENDOR', purchaseOrderLineId: { in: lineIds } }, include: { location: { select: { businessName: true } } } });
+  const vendorLoc = await client.shippingLocation.findFirst({ where: { organizationId: auth.orgId, vendorId: po.vendor.id } });
   return {
     po: { id: po.id, poNumber: po.poNumber, vendorName: po.vendor.name, companyId: po.companyId, siteId: po.siteId, siteLabel: po.site ? `JOB#${po.site.jobNumber} ${po.site.name}` : null },
     vendorLocationId: vendorLoc?.id ?? null,
@@ -86,8 +88,20 @@ export async function pickUpAtVendor(auth: AuthContext, poId: string, lines: { p
 async function stage(auth: AuthContext, poId: string, lines: { poLineId: string; qty: number }[]) {
   const po = await loadPo(auth, poId);
   if (!po.siteId && !po.equipmentId) throw badRequest('Only purchase orders for a job or a piece of equipment can be picked up at the vendor.');
-  const view = await viewFor(auth, poId);
+  const seen = await viewFor(auth, poId);
   return db.$transaction(async (tx) => {
+    // Queue behind anyone else setting this PO up at the vendor, then count what's left as of now:
+    // two people posting the same PO at once can't make two loads of the same material.
+    await lockRow(tx, 'PurchaseOrder', poId);
+    const view = await viewFor(auth, poId, tx);
+    const left = (v: PoForBol, poLineId: string) => v.lines.find((l) => l.poLineId === poLineId)?.canPickUpAtVendor ?? 0;
+    if (lines.some((w) => w.qty > 0 && w.qty <= left(seen, w.poLineId) + 1e-6 && w.qty > left(view, w.poLineId) + 1e-6)) {
+      throw conflict(
+        view.lines.every((l) => l.canPickUpAtVendor <= 0)
+          ? 'Everything on this PO is already received or on a load. Reload to see it.'
+          : 'Someone else just put part of this PO on a load. Reload to see what’s left.',
+      );
+    }
     let loc = await tx.shippingLocation.findFirst({ where: { organizationId: auth.orgId, vendorId: po.vendor.id } });
     if (!loc) {
       const v = await tx.vendor.findUnique({ where: { id: po.vendor.id }, include: { contact: true } });

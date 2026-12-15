@@ -9,6 +9,7 @@ import { requirePermission, type AuthContext } from '../lib/auth';
 import { db } from '../lib/db';
 import { env } from '../lib/env';
 import { badRequest, conflict, notFound } from '../lib/errors';
+import { lockRow } from '../lib/locks';
 import { publish } from '../lib/events';
 import { sendEmail, viaName } from '../integrations/email';
 import { appLink, bolLabel, bolWhereFor } from './bols';
@@ -119,23 +120,37 @@ export async function rescheduleBol(auth: AuthContext, id: string, input: Resche
   if (!b) throw notFound('Load');
   if (!(OPEN as readonly string[]).includes(b.status)) throw conflict('This load is finished and can’t be moved.');
 
-  const changes = new Map<string, { plannedDate: Date | null; plannedTime?: string | null }>();
-  for (const s of b.stops) {
-    if (s.completedAt) continue; // already delivered there
-    if (input.stops) {
-      const e = input.stops.find((x) => x.stopId === s.id);
-      if (e) changes.set(s.id, { plannedDate: e.plannedDate ? toDate(e.plannedDate) : null, ...(e.plannedTime !== undefined ? { plannedTime: e.plannedTime } : {}) });
-    } else if (input.setDate && !s.plannedDate) {
-      changes.set(s.id, { plannedDate: toDate(input.setDate) });
-    } else if (input.shiftDays && s.plannedDate) {
-      changes.set(s.id, { plannedDate: toDate(addDays(day(s.plannedDate)!, input.shiftDays)) });
+  /** What moves, worked out from the load's stops (as read under the lock when saving). */
+  const changesFor = (cur: LoadRow) => {
+    const changes = new Map<string, { plannedDate: Date | null; plannedTime?: string | null }>();
+    for (const s of cur.stops) {
+      if (s.completedAt) continue; // already delivered there
+      if (input.stops) {
+        const e = input.stops.find((x) => x.stopId === s.id);
+        if (e) changes.set(s.id, { plannedDate: e.plannedDate ? toDate(e.plannedDate) : null, ...(e.plannedTime !== undefined ? { plannedTime: e.plannedTime } : {}) });
+      } else if (input.setDate && !s.plannedDate) {
+        changes.set(s.id, { plannedDate: toDate(input.setDate) });
+      } else if (input.shiftDays && s.plannedDate) {
+        changes.set(s.id, { plannedDate: toDate(addDays(day(s.plannedDate)!, input.shiftDays)) });
+      }
     }
-  }
+    return changes;
+  };
   if (input.stops?.some((x) => !b.stops.some((s) => s.id === x.stopId))) throw badRequest('That stop isn’t on this load.');
-  if (changes.size === 0) return toLoad(auth, b);
+  if (changesFor(b).size === 0) return toLoad(auth, b);
 
-  const before = b.stops.map((s) => ({ id: s.id, plannedDate: day(s.plannedDate), plannedTime: s.plannedTime }));
+  let changes = new Map<string, { plannedDate: Date | null; plannedTime?: string | null }>();
   await db.$transaction(async (tx) => {
+    // Queue behind anyone saving or issuing this load, then move the stops it has now: a draft
+    // saved a moment ago (which makes its stops again) or a second move isn't undone or doubled.
+    await lockRow(tx, 'BillOfLading', id);
+    const cur = await tx.billOfLading.findUniqueOrThrow({ where: { id }, include: loadInclude });
+    if (!(OPEN as readonly string[]).includes(cur.status)) throw conflict('This load is finished and can’t be moved.');
+    if (input.stops?.some((x) => !cur.stops.some((s) => s.id === x.stopId))) {
+      throw conflict('Someone else changed this load while you were moving it. Reload to see their changes.');
+    }
+    changes = changesFor(cur);
+    const before = cur.stops.map((s) => ({ id: s.id, plannedDate: day(s.plannedDate), plannedTime: s.plannedTime }));
     for (const [stopId, data] of changes) await tx.bolStop.update({ where: { id: stopId }, data: { ...data, reminderSentAt: null } });
     const firstPickup = await tx.bolStop.findFirst({ where: { bolId: id, kind: 'PICKUP', plannedDate: { not: null } }, orderBy: { seq: 'asc' } });
     await tx.billOfLading.update({ where: { id }, data: { scheduledDate: firstPickup?.plannedDate ?? null } });
@@ -195,15 +210,26 @@ export async function sendDeliveryReminders(now = new Date(), opts: { anyHour?: 
       bol: { status: { in: ['DRAFT', 'ISSUED', 'PARTIALLY_RECEIVED'] } },
       location: { site: { type: 'JOB' } },
     },
-    include: {
-      location: { select: { businessName: true, siteId: true } },
-      bol: { select: { id: true, organizationId: true, bolNumber: true, direction: true, status: true, driverName: true, truckUnit: true, carrier: { select: { name: true, businessName: true } } } },
-      dropLines: { select: { description: true, qty: true, uom: true } },
-    },
+    select: { id: true },
   });
+  const include = {
+    location: { select: { businessName: true, siteId: true } },
+    bol: { select: { id: true, organizationId: true, bolNumber: true, direction: true, status: true, driverName: true, truckUnit: true, carrier: { select: { name: true, businessName: true } } } },
+    dropLines: { select: { description: true, qty: true, uom: true } },
+  } satisfies Prisma.BolStopInclude;
   let sent = 0;
-  for (const s of stops) {
-    {
+  for (const { id } of stops) {
+    // Claim the stop before sending, and only while it's still unreminded, still for tomorrow and
+    // still open: a second run at the same time (the timer and the cron route) can't send it twice,
+    // and a load moved to another day while this run was going isn't marked reminded for the new day.
+    const claimed = await db.bolStop.updateMany({
+      where: { id, reminderSentAt: null, completedAt: null, plannedDate: tomorrow, bol: { status: { in: ['DRAFT', 'ISSUED', 'PARTIALLY_RECEIVED'] } } },
+      data: { reminderSentAt: now },
+    });
+    if (claimed.count === 0) continue;
+    try {
+      // Read it now that it's ours, so the reminder has the latest time, truck and items.
+      const s = await db.bolStop.findUniqueOrThrow({ where: { id }, include });
       const label = scheduleLabel(s.bol);
       const truck = [s.bol.carrier ? (s.bol.carrier.businessName ?? s.bol.carrier.name) : null, s.bol.driverName, s.bol.truckUnit && `unit ${s.bol.truckUnit}`].filter(Boolean).join(', ');
       const items = s.dropLines.length
@@ -223,8 +249,11 @@ export async function sendDeliveryReminders(now = new Date(), opts: { anyHour?: 
         relatedType: 'bol',
         relatedId: s.bol.id,
       });
+    } catch (e) {
+      // Not sent: let the next run try again (unless the stop has changed since).
+      await db.bolStop.updateMany({ where: { id, reminderSentAt: now }, data: { reminderSentAt: null } });
+      throw e;
     }
-    await db.bolStop.update({ where: { id: s.id }, data: { reminderSentAt: now } });
     sent++;
   }
   return sent;
