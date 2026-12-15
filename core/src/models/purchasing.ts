@@ -192,7 +192,12 @@ export const poIssueInput = z.object({ emailVendor: z.boolean().optional() });
 /** Admin only: issue (and number) a PO without emailing the supplier, with the reason why. */
 export const poIssueWithoutEmailInput = z.object({ reason: z.string().trim().min(5, 'Give the reason (at least 5 characters)').max(500) });
 export type PoIssueWithoutEmailInput = z.infer<typeof poIssueWithoutEmailInput>;
-export const poApprovalInput = z.object({ approve: z.boolean(), note: optionalText });
+export const poApprovalInput = z.object({
+  approve: z.boolean(),
+  note: optionalText,
+  /** Approving: the PO's `version` the approver was shown. Refused if the PO changed since (older screens send nothing). */
+  version: z.string().max(64).optional(),
+});
 export type PoApprovalInput = z.infer<typeof poApprovalInput>;
 
 export interface PoDashboard {

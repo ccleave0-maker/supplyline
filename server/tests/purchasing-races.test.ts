@@ -1,7 +1,9 @@
 // Two people (or two runs of a timer) acting on the same purchase order at the same moment.
 import { afterAll, describe, expect, it } from 'vitest';
+import { rebaseEditorLines } from '@supplyline/core/domain';
 import { DEFAULT_PURCHASING, emptyDraftRow, type PoInput } from '@supplyline/core/models';
 import { db } from '../src/lib/db';
+import { lockRow } from '../src/lib/locks';
 import { saveTemplate } from '../src/services/mail';
 import { createDraft, saveDraft, submitOrder } from '../src/services/orders';
 import { assignPo } from '../src/services/procurement';
@@ -50,6 +52,28 @@ const editorInput = (s: S, po: Awaited<ReturnType<typeof getPo>>, over: Partial<
   baseVersion: po.version,
   ...over,
 });
+
+/**
+ * Another transaction that has started writing and not finished yet: `write` runs, then it waits
+ * until `finish()` is called, then `after` runs and it commits. `holding` resolves once `write` ran.
+ */
+function openTransaction(write: (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => Promise<unknown>, after?: (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => Promise<unknown>) {
+  let finish!: () => void;
+  let ready!: () => void;
+  const gate = new Promise<void>((r) => (finish = r));
+  const holding = new Promise<void>((r) => (ready = r));
+  const done = db.$transaction(
+    async (tx) => {
+      await write(tx);
+      ready();
+      await gate;
+      if (after) await after(tx);
+    },
+    { timeout: 30_000 },
+  );
+  return { holding, finish, done };
+}
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const settled = async (ps: Promise<unknown>[]) => {
   const r = await Promise.allSettled(ps);
@@ -121,6 +145,84 @@ describe('PO editor saves over the PO it opened (F2, Q5)', () => {
     po = await updatePo(s.buyer, po.id, editorInput(s, po, { notes: 'three' }));
     expect(po.notes).toBe('three');
   });
+
+  it('a colleague pressing "Send to vendor" while the editor is open doesn’t block the save', async () => {
+    const s = await setup();
+    const po = await issuePo(s.buyer, (await createPo(s.buyer, s.input({ emailVendor: false }))).id);
+    expect(po.emailVendor).toBe(false);
+    const opened = await getPo(s.buyer, po.id);
+    await sendPoToVendor(s.buyer2, po.id);
+    const saved = await updatePo(s.buyer, po.id, editorInput(s, opened, { notes: 'Deliver after 7 AM' }));
+    expect(saved.notes).toBe('Deliver after 7 AM');
+  });
+
+  it('the screen saves again over its own save when issuing fails (no false "someone else changed it")', async () => {
+    const s = await setup({ approvalLimit: 10_000 });
+    const opened = await getPo(s.buyer, (await createPo(s.buyer, s.input())).id);
+    // The screen's rows: the two lines it opened, a blank row, and a new line with no price yet.
+    type Row = { id?: string; orderLineId: string | null; orderLabel: string | null; description: string; qty: string; cost: string };
+    const blank = (r: Row) => !r.description.trim() && !r.qty.trim();
+    let rows: Row[] = [
+      ...opened.lines.map((l) => ({ id: l.id, orderLineId: l.orderLineId, orderLabel: l.orderLabel, description: l.description, qty: String(l.qty), cost: String(l.unitCost) })),
+      { orderLineId: null, orderLabel: null, description: '', qty: '', cost: '' },
+      { orderLineId: null, orderLabel: null, description: 'Shackle', qty: '2', cost: '' },
+    ];
+    let version = opened.version;
+    const send = () =>
+      editorInput(s, opened, {
+        baseVersion: version,
+        lines: rows.filter((r) => !blank(r)).map((r) => ({ id: r.id, orderLineId: r.orderLineId, description: r.description, qty: Number(r.qty), uom: 'EA', unitCost: r.cost ? Number(r.cost) : null })),
+      });
+    // Save & issue: the save goes through, issuing is refused (a line has no price).
+    const first = await updatePo(s.buyer, opened.id, send());
+    rows = rebaseEditorLines(rows, blank, first.lines)!;
+    version = first.version;
+    await expect(issuePo(s.buyer, opened.id)).rejects.toThrow(/Enter a unit price on every line/);
+    // They type the price and press Save & issue again: their own save is the starting point.
+    rows = rows.map((r) => (r.description === 'Shackle' ? { ...r, cost: '30' } : r));
+    const second = await updatePo(s.buyer, opened.id, send());
+    expect(second.lines.map((l) => [l.description, l.unitCost])).toEqual([['Pipe pile 324 mm', 100], ['Splice plate', 25], ['Shackle', 30]]);
+    expect(second.lines.find((l) => l.description === 'Shackle')!.id).toBe(first.lines.find((l) => l.description === 'Shackle')!.id);
+    expect((await issuePo(s.buyer, opened.id)).status).toBe('ISSUED');
+  });
+
+  it('a line change from Buying still being saved when the editor saves: the editor is refused, the change is kept', async () => {
+    const s = await setup();
+    const po = await issuePo(s.buyer, (await createPo(s.buyer, s.input())).id);
+    const opened = await getPo(s.buyer, po.id);
+    const first = opened.lines[0]!;
+    // Buying changes line 1's quantity 10 -> 12 (the line is written, the rest of its save still running).
+    const buying = openTransaction((tx) => tx.purchaseOrderLine.update({ where: { id: first.id }, data: { qty: 12 } }));
+    await buying.holding;
+    const save = updatePo(s.buyer, po.id, editorInput(s, opened, { notes: 'Call before delivery' }));
+    const result = save.then(
+      () => 'saved',
+      (e: Error) => e.message,
+    );
+    await pause(300);
+    buying.finish();
+    await buying.done;
+    expect(await result).toBe('Someone else changed this PO while you were editing. Reload to see their changes.');
+    expect(Number((await db.purchaseOrderLine.findUniqueOrThrow({ where: { id: first.id } })).qty)).toBe(12);
+  });
+
+  it('a line removed from Buying while the editor saves: a plain "someone else changed it", not a server error', async () => {
+    const s = await setup();
+    const po = await issuePo(s.buyer, (await createPo(s.buyer, s.input())).id);
+    const opened = await getPo(s.buyer, po.id);
+    const second = opened.lines[1]!;
+    const buying = openTransaction((tx) => tx.purchaseOrderLine.delete({ where: { id: second.id } }));
+    await buying.holding;
+    const result = updatePo(s.buyer, po.id, editorInput(s, opened, { notes: 'Call before delivery' })).then(
+      () => 'saved',
+      (e: Error) => e.message,
+    );
+    await pause(300);
+    buying.finish();
+    await buying.done;
+    expect(await result).toBe('Someone else changed this PO while you were editing. Reload to see their changes.');
+    expect(await db.purchaseOrderLine.count({ where: { purchaseOrderId: po.id } })).toBe(1);
+  });
 });
 
 describe('PO status changes are claimed in one step (F16, F17)', () => {
@@ -132,6 +234,72 @@ describe('PO status changes are claimed in one step (F16, F17)', () => {
     const po = await db.purchaseOrder.findUniqueOrThrow({ where: { id: pending.id } });
     if (po.status === 'ISSUED') expect(po.issuedAt).toBeTruthy();
     else expect([po.status, po.issuedAt]).toEqual(['DRAFT', null]);
+    // The audit log says "approved" only if it was.
+    expect(await db.auditLog.count({ where: { entityId: pending.id, action: 'po.approve' } })).toBe(po.status === 'ISSUED' ? 1 : 0);
+  });
+
+  it('approving from a screen opened before the PO was edited and sent again is refused', async () => {
+    const s = await setup({ approvalLimit: 500 });
+    const pending = await issuePo(s.buyer, (await createPo(s.buyer, s.input())).id);
+    const seen = await getPo(s.pm, pending.id);
+    expect(seen.totals?.subtotal).toBe(1100);
+    // The issuer edits it (back to Draft), quadruples the quantities and issues it again.
+    const editing = await getPo(s.buyer, pending.id);
+    await updatePo(s.buyer, pending.id, editorInput(s, editing, { lines: editorInput(s, editing).lines.map((l) => ({ ...l, qty: l.qty * 4 })) }));
+    expect((await issuePo(s.buyer, pending.id)).status).toBe('PENDING_APPROVAL');
+    await expect(decideApproval(s.pm, pending.id, { approve: true, version: seen.version })).rejects.toThrow('This PO changed after you opened it. Reload to see the changes.');
+    expect((await db.purchaseOrder.findUniqueOrThrow({ where: { id: pending.id } })).status).toBe('PENDING_APPROVAL');
+    expect(await db.auditLog.count({ where: { entityId: pending.id, action: 'po.approve' } })).toBe(0);
+    // Reloaded, the PM approves what they now see.
+    const now = await getPo(s.pm, pending.id);
+    expect(now.totals?.subtotal).toBe(4400);
+    expect((await decideApproval(s.pm, pending.id, { approve: true, version: now.version })).status).toBe('ISSUED');
+  });
+
+  it('lines added to a draft while it is being issued are not issued past the approval limit', async () => {
+    const s = await setup({ approvalLimit: 1500 });
+    const draft = await createPo(s.buyer, s.input()); // $1,100: under the limit
+    // A colleague's save is adding $1,000 of lines (written, not finished) when the buyer presses Issue.
+    const edit = openTransaction(async (tx) => {
+      await lockRow(tx, 'PurchaseOrder', draft.id);
+      await tx.purchaseOrderLine.create({ data: { purchaseOrderId: draft.id, lineNo: 3, description: 'Crane hire', qty: 1, uom: 'DAY', unitCost: 1000 } });
+    });
+    await edit.holding;
+    const result = issuePo(s.buyer, draft.id).then(
+      (p) => p.status,
+      (e: Error) => e.message,
+    );
+    await pause(300);
+    edit.finish();
+    await edit.done;
+    expect(await result).toBe('This PO changed after you opened it. Reload to see the changes.');
+    const po = await db.purchaseOrder.findUniqueOrThrow({ where: { id: draft.id } });
+    expect([po.status, po.approvedById]).toEqual(['DRAFT', null]);
+    // Pressed again, the $2,100 PO goes for approval.
+    expect((await issuePo(s.buyer, draft.id)).status).toBe('PENDING_APPROVAL');
+  });
+
+  it('approving while Buying changes the price of one of its list lines: both go through (no deadlock)', async () => {
+    const s = await setup({ approvalLimit: 500 });
+    const { id: draftId } = await createDraft(s.site, s.jobA.id);
+    await saveDraft(s.site, draftId, { rows: [{ ...emptyDraftRow('JS'), description: 'Tie wire', quantity: '5', uom: 'ROLL' }] });
+    const order = (await submitOrder(s.site, draftId)).order;
+    const listLine = order.lines[0]!;
+    // One line from the job's list, one typed (issuing adds it to the same list).
+    const po = await createPo(s.buyer, s.input({ lines: [{ orderLineId: listLine.id, description: 'Tie wire', qty: 5, uom: 'ROLL', unitCost: 20 }, { description: 'Form oil', qty: 10, uom: 'PAIL', unitCost: 60 }] }));
+    expect((await issuePo(s.buyer, po.id)).status).toBe('PENDING_APPROVAL');
+    // Buying's price change: the order line first, then the list (as recomputeLines does).
+    const buying = openTransaction(
+      (tx) => tx.orderLine.update({ where: { id: listLine.id }, data: { unitCost: 19 } }),
+      (tx) => tx.orderForm.update({ where: { id: order.id }, data: { updatedAt: new Date() } }),
+    );
+    await buying.holding;
+    const approve = decideApproval(s.pm, po.id, { approve: true });
+    await pause(500);
+    buying.finish();
+    const r = await settled([approve, buying.done]);
+    expect(r).toEqual({ ok: 2, errors: [] });
+    expect((await db.purchaseOrder.findUniqueOrThrow({ where: { id: po.id } })).status).toBe('ISSUED');
   });
 
   it('two Issue presses on an over-limit PO send one approval request', async () => {
@@ -179,6 +347,19 @@ describe('sending the PO to the vendor (F15)', () => {
     await updatePo(s.buyer, po.id, editorInput(s, opened, { notes: 'Changed the delivery time' }));
     expect((await sendPoToVendor(s.buyer, po.id)).state).toBe('SENT');
     expect(await db.emailOutbox.count({ where: { relatedId: po.id, templateKey: 'PO_TO_VENDOR', status: 'SENT' } })).toBe(2);
+  });
+
+  it('sent to an old address: once the contact is corrected it can be sent again straight away', async () => {
+    const s = await setup();
+    await saveTemplate(s.admin, s.a.id, 'PO_TO_VENDOR', { subject: 'PO {{poNumber}}', body: 'Please supply the attached PO.', mode: 'AUTO' });
+    const po = await issuePo(s.buyer, (await createPo(s.buyer, s.input())).id);
+    expect((await sendPoToVendor(s.buyer, po.id)).state).toBe('SENT');
+    // Same address again: still refused.
+    await expect(sendPoToVendor(s.buyer, po.id)).rejects.toThrow('This PO was just sent to the vendor. Wait a couple of minutes before sending it again.');
+    const corrected = `orders-${uid()}@example.com`;
+    await db.contact.update({ where: { id: s.vendor.id }, data: { email: corrected } });
+    const again = await sendPoToVendor(s.buyer, po.id);
+    expect([again.state, again.to]).toEqual(['SENT', corrected]);
   });
 });
 

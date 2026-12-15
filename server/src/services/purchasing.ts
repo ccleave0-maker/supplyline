@@ -31,7 +31,7 @@ import { db, type Tx } from '../lib/db';
 import { env } from '../lib/env';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { publish } from '../lib/events';
-import { lockRow, staleEditMessage } from '../lib/locks';
+import { lockRow, lockRows, staleEditMessage } from '../lib/locks';
 import { viaName } from '../integrations/email';
 import { renderPoPdf, type PoPdfData } from '../pdf/po-pdf';
 import { accessibleCompanyIds, assertCompanyAccessible } from './access';
@@ -219,14 +219,17 @@ async function loadPo(auth: AuthContext, id: string, scope?: Prisma.PurchaseOrde
  * someone added lines from Buying, moved the ETA, changed a line, or the PO was approved meanwhile.
  * Background markers (chase-ups, "sent to the vendor") are left out so they never block a save.
  */
-export function poVersion(po: Pick<PoFull, 'status' | 'poNumber' | 'vendorId' | 'revision' | 'emailVendor' | keyof ReturnType<typeof poData>> & { lines: Pick<PoFull['lines'][number], 'id' | 'lineNo' | 'orderLineId' | 'description' | 'qty' | 'uom' | 'unitCost' | 'costCode' | 'offListReason'>[] }): string {
-  const header = [po.status, po.poNumber, po.vendorId, po.revision, po.emailVendor, po.siteId, po.equipmentId, day(po.orderedDate), day(po.expectedDate), po.deliverToYardId, po.shipToText, po.shipViaId, po.shipToLocationId, po.siteContact1Id, po.siteContact2Id, po.supplierContactId, po.shipDirect, po.notes];
+export function poVersion(po: Pick<PoFull, 'status' | 'poNumber' | 'vendorId' | 'revision' | keyof ReturnType<typeof poData>> & { lines: Pick<PoFull['lines'][number], 'id' | 'lineNo' | 'orderLineId' | 'description' | 'qty' | 'uom' | 'unitCost' | 'costCode' | 'offListReason'>[] }): string {
+  // Not `emailVendor`: "Send to vendor", issuing and approving set it, so it's a "sent" marker too.
+  const header = [po.status, po.poNumber, po.vendorId, po.revision, po.siteId, po.equipmentId, day(po.orderedDate), day(po.expectedDate), po.deliverToYardId, po.shipToText, po.shipViaId, po.shipToLocationId, po.siteContact1Id, po.siteContact2Id, po.supplierContactId, po.shipDirect, po.notes];
   const lines = [...po.lines].sort((a, b) => (a.lineNo ?? 0) - (b.lineNo ?? 0) || a.id.localeCompare(b.id)).map((l) => [l.id, l.lineNo, l.orderLineId, l.description, n(l.qty), l.uom, l.unitCost == null ? null : n(l.unitCost), l.costCode, l.offListReason]);
   return createHash('sha256').update(JSON.stringify([header, lines])).digest('base64url').slice(0, 22);
 }
 
 /** The answer when the PO editor was opened on an older copy (the screen offers to reload). */
 const stalePo = () => new ApiError(409, 'conflict', staleEditMessage('PO'), { stale: true });
+/** The answer when a PO was approved (or issued) from an older copy than the one saved now. */
+const changedPo = () => new ApiError(409, 'conflict', 'This PO changed after you opened it. Reload to see the changes.', { stale: true });
 
 /** "JOB#2249 Job A" or "Unit EX-101 · 320 excavator". */
 export const targetLabel = (po: { site: { jobNumber: string; name: string } | null; equipment: { unitNumber: string; description: string } | null }) =>
@@ -594,6 +597,9 @@ export async function updatePo(auth: AuthContext, id: string, input: PoInput) {
   // editor's list is only written over the PO it was opened on.
   const po = await db.$transaction(async (tx) => {
     await lockRow(tx, 'PurchaseOrder', id);
+    // And its lines: a line change from Buying (or a removed line) that hasn't finished saving is
+    // waited for here, so the check below sees it, instead of this save writing over it afterwards.
+    await lockRows(tx, 'PurchaseOrderLine', (await tx.purchaseOrderLine.findMany({ where: { purchaseOrderId: id }, select: { id: true } })).map((l) => l.id));
     const po = await tx.purchaseOrder.findUniqueOrThrow({ where: { id }, include: poInclude });
     editable(po.status);
     if (input.baseVersion && input.baseVersion !== poVersion(po)) throw stalePo();
@@ -709,7 +715,8 @@ export async function issuePo(auth: AuthContext, id: string, opts: { emailVendor
     return getPo(auth, id);
   }
   const selfApproved = limit != null && subtotal > limit;
-  await finalizeIssue(auth, id, selfApproved ? { approvedById: auth.userId, approvedAt: new Date() } : {});
+  // Issued only if it's still the PO checked above (limit, prices): an edit saved meanwhile is refused, not issued unchecked.
+  await finalizeIssue(auth, id, selfApproved ? { approvedById: auth.userId, approvedAt: new Date() } : {}, { version: poVersion(po) });
   return getPo(auth, id);
 }
 
@@ -735,7 +742,7 @@ export async function issuePoWithoutEmail(auth: AuthContext, id: string, reason:
     numberBypassReason: why,
     numberBypassedById: auth.userId,
     numberBypassedAt: now,
-  });
+  }, { version: poVersion(po) });
   return getPo(auth, id);
 }
 
@@ -795,14 +802,20 @@ export async function decideApproval(auth: AuthContext, id: string, input: PoApp
   if (po.status !== 'PENDING_APPROVAL') throw conflict('This PO is not waiting for approval.');
   if (!canApprove(auth, po)) throw forbidden('Only an admin or the job’s project manager can approve this PO.');
   if (input.approve) {
+    // Approving what the approver saw: if the PO was edited (and sent again) since, they look again first.
+    if (input.version && input.version !== poVersion(po)) throw changedPo();
     // Numbers held until emailed: approving issues it, numbers it and emails the supplier straight away.
     if (await getsNumberByEmail(po)) {
       await requireSupplierEmail(po);
       await db.purchaseOrder.updateMany({ where: { id, status: 'PENDING_APPROVAL' }, data: { emailVendor: true } });
     }
-    await audit(db, auth, 'po.approve', 'PurchaseOrder', id, null, input);
     const issuer = po.issuedById ? await db.user.findUnique({ where: { id: po.issuedById } }) : null;
-    await finalizeIssue(issuer ? { ...auth, userId: issuer.id, name: issuer.name, email: issuer.email } : auth, id, { approvedById: auth.userId, approvedAt: new Date(), approvalNote: input.note ?? null }, ['PENDING_APPROVAL']);
+    await finalizeIssue(
+      issuer ? { ...auth, userId: issuer.id, name: issuer.name, email: issuer.email } : auth,
+      id,
+      { approvedById: auth.userId, approvedAt: new Date(), approvalNote: input.note ?? null },
+      { from: ['PENDING_APPROVAL'], version: input.version, approvedBy: { auth, input } },
+    );
   } else {
     // Only while it's still waiting: a send-back can't undo an approval (and issue) that just went through.
     await claimOrConflict(
@@ -828,8 +841,18 @@ type IssueStamp = {
   numberBypassedAt?: Date;
 };
 
+type IssueOptions = {
+  /** The statuses it may be issued from (default: Draft or Pending approval). */
+  from?: PoStatus[];
+  /** The PO's `version` the caller checked (approval limit, prices, what the approver saw): refused if it changed since. */
+  version?: string;
+  /** Approving: the approver's audit row is written with the issue, so it never says "approved" for a PO that wasn't. */
+  approvedBy?: { auth: AuthContext; input: PoApprovalInput };
+};
+
 /** Make the PO real: its number (if it was waiting for one), tax snapshot, order lines for typed job lines, status ISSUED, PDFs filed, emails out. */
-async function finalizeIssue(auth: AuthContext, id: string, approval: IssueStamp, from: PoStatus[] = ['DRAFT', 'PENDING_APPROVAL']) {
+async function finalizeIssue(auth: AuthContext, id: string, approval: IssueStamp, opts: IssueOptions = {}) {
+  const from = opts.from ?? ['DRAFT', 'PENDING_APPROVAL'];
   const orderLineIds: string[] = [];
   let madeOrderId: string | null = null;
   const po = await db.$transaction(async (tx) => {
@@ -839,6 +862,8 @@ async function finalizeIssue(auth: AuthContext, id: string, approval: IssueStamp
     if (!from.includes(status)) throw conflict(status === 'DRAFT' ? 'This PO is no longer waiting for approval. Reload to see what happened.' : 'This PO is waiting for approval.');
     // Read after the lock, so the lines issued are the ones saved last (an edit may have just gone through).
     const po = await tx.purchaseOrder.findUniqueOrThrow({ where: { id }, include: poInclude });
+    if (opts.version && poVersion(po) !== opts.version) throw changedPo();
+    if (opts.approvedBy) await audit(tx, opts.approvedBy.auth, 'po.approve', 'PurchaseOrder', id, null, opts.approvedBy.input);
     const t = liveTax(po);
     // An admin is numbering it without emailing the supplier: recorded here, with the issue, or not at all.
     if (approval.numberBypassReason) await audit(tx, auth, 'po.number_without_email', 'PurchaseOrder', id, { status: locked[0]!.status }, { reason: approval.numberBypassReason });
@@ -846,6 +871,12 @@ async function finalizeIssue(auth: AuthContext, id: string, approval: IssueStamp
     const poNumber = isHeldPoNumber(po.poNumber)
       ? await takeNextPoNumber(tx, await poNumberContext(tx, { organizationId: po.organizationId, companyId: po.companyId, companySettings: po.company.settings, siteId: po.siteId, equipmentId: po.equipmentId }))
       : po.poNumber;
+    // Lines already on an order list carry the PO's price. Done before the list below is locked: order
+    // lines first, then their list, the order every other writer (recomputeLines) takes them in.
+    for (const l of po.lines) if (l.orderLineId) {
+      orderLineIds.push(l.orderLineId);
+      if (l.unitCost != null) await tx.orderLine.update({ where: { id: l.orderLineId }, data: { unitCost: l.unitCost } });
+    }
     // Lines typed straight onto a job PO become an order list on that job, so they show on
     // site inventory and flow through the yard, BOLs and site receiving like everything else.
     const typed = po.lines.filter((l) => !l.orderLineId);
@@ -900,10 +931,6 @@ async function finalizeIssue(auth: AuthContext, id: string, approval: IssueStamp
         await tx.purchaseOrderLine.update({ where: { id: l.id }, data: { orderLineId: ol.id } });
         orderLineIds.push(ol.id);
       }
-    }
-    for (const l of po.lines) if (l.orderLineId) {
-      orderLineIds.push(l.orderLineId);
-      if (l.unitCost != null) await tx.orderLine.update({ where: { id: l.orderLineId }, data: { unitCost: l.unitCost } });
     }
     await tx.purchaseOrder.update({
       where: { id },
@@ -1079,11 +1106,16 @@ async function sendIssueEmails(auth: AuthContext, id: string, opts: { numberedFo
  * `straightOut` (numbers held until emailed): the PO goes to the supplier now, never held for
  * review, to the PO's supplier contact or else the vendor's contact — only when the PO PDF is attached.
  */
+/** Where the PO email goes: straight out, the PO's supplier contact (else the vendor's); otherwise the vendor's contact. */
+async function vendorAddressFor(po: PoFull, straightOut: boolean): Promise<string | null> {
+  return (straightOut ? await supplierEmailFor(po) : po.vendor.contact?.email) ?? null;
+}
+
 async function queueVendorEmail(auth: AuthContext, po: PoFull, pricedFileId: string | null, straightOut: boolean) {
   const exemption = po.site ?? po.equipment;
   const files = [pricedFileId, po.pstExempt || rates(po).pstExempt ? exemption?.pstExemptionFileId : null].filter((x): x is string => !!x);
   const hold = straightOut && !!pricedFileId;
-  const email = hold ? await supplierEmailFor(po) : po.vendor.contact?.email;
+  const email = await vendorAddressFor(po, hold);
   // An earlier copy still waiting in Emails to review (e.g. held with no address) is replaced by this one,
   // so a reviewer can't send the PO a second time later.
   await discardWaitingEmails('purchase_order', po.id, 'PO_TO_VENDOR');
@@ -1103,7 +1135,7 @@ async function queueVendorEmail(auth: AuthContext, po: PoFull, pricedFileId: str
     relatedId: po.id,
   });
   if (r.state === 'SENT') await db.purchaseOrder.update({ where: { id: po.id }, data: { vendorSentAt: new Date() } });
-  return r;
+  return { ...r, to: email };
 }
 
 /** How long a PO revision that went to the vendor can't be sent again (a double press, or two people at once). */
@@ -1117,14 +1149,18 @@ export async function sendPoToVendor(auth: AuthContext, id: string) {
   const r = await withNamedLock(`po-send-vendor:${id}`, async () => {
     const po = await loadPo(auth, id);
     if (po.status !== 'ISSUED') throw conflict('Issue the PO first.');
-    // This revision went to the vendor moments ago: don't send it twice. (A revised PO, or one held for review or failed, can go again.)
+    const straightOut = (await orgPoNumbering(po.organizationId)).holdUntilEmailed;
+    // This revision went to this address moments ago: don't send it twice. (A revised PO, a corrected
+    // address, or one held for review or failed, can go again.)
     const recent = await db.auditLog.findFirst({ where: { organizationId: po.organizationId, entityType: 'PurchaseOrder', entityId: id, action: 'po.send_vendor', at: { gte: new Date(Date.now() - RESEND_GAP_MS) } }, orderBy: { id: 'desc' }, select: { after: true } });
-    const last = recent?.after as { state?: string; revision?: number } | null | undefined;
-    if (last?.state === 'SENT' && last.revision === po.revision) throw conflict('This PO was just sent to the vendor. Wait a couple of minutes before sending it again.');
+    const last = recent?.after as { state?: string; revision?: number; to?: string | null } | null | undefined;
+    const sameAddress = (a: string | null | undefined, b: string | null) => (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+    if (last?.state === 'SENT' && last.revision === po.revision && sameAddress(last.to, await vendorAddressFor(po, straightOut)))
+      throw conflict('This PO was just sent to the vendor. Wait a couple of minutes before sending it again.');
     const priced = await filePdf(po, auth.userId, false);
     await db.purchaseOrder.update({ where: { id }, data: { emailVendor: true } });
-    const r = await queueVendorEmail(auth, po, priced, (await orgPoNumbering(po.organizationId)).holdUntilEmailed);
-    await audit(db, auth, 'po.send_vendor', 'PurchaseOrder', id, null, { state: r.state, revision: po.revision });
+    const r = await queueVendorEmail(auth, po, priced, straightOut);
+    await audit(db, auth, 'po.send_vendor', 'PurchaseOrder', id, null, { state: r.state, revision: po.revision, to: r.to });
     return r;
   });
   // Say exactly what happened: sent to whom, held in Emails to review (with or without an address), or failed.
