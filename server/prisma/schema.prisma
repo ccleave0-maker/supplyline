@@ -603,6 +603,14 @@ model Counter {
   value Int
 }
 
+/// A short lease on a named lock (lib/claims.ts withNamedLock): held while a check-then-send step runs, without
+/// keeping a database connection open. A holder that dies just lets it run out at expiresAt.
+model NamedLease {
+  key       String   @id
+  holder    String
+  expiresAt DateTime
+}
+
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Orders â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 model OrderForm {
@@ -859,6 +867,9 @@ model YardReceipt {
   notes           String?
   /// Receiving report PDF (made on receipt; goes with the vendor invoice for approval)
   reportFileId    String?
+  /// Sent by the receiving screen, one per delivery it is filling in: tapping Receive again (a lost
+  /// reply, a failed photo upload) returns this receipt instead of making a second one.
+  clientRef       String?
 
   yard          Site              @relation(fields: [yardId], references: [id])
   purchaseOrder PurchaseOrder?    @relation(fields: [purchaseOrderId], references: [id])
@@ -869,6 +880,7 @@ model YardReceipt {
   photos        FileAsset[]
   scans         DocumentScan[]
 
+  @@unique([receivedById, clientRef])
   @@index([orderFormId])
   @@index([purchaseOrderId])
   @@index([receivedById])

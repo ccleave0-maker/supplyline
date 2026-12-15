@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { formatCad, formatQty, parseQty } from '../domain/inventory';
 import { displayPoNumber, HELD_PO_LABEL, poFileName, poRef, printedPoNumber, withJobNumber } from '../domain/numbering';
+import { rebaseEditorLines } from '../domain/po-edit';
 import { LOAD_PRIORITIES, PO_LIST_LIMIT, PO_SHIPPING_LABELS, PO_STATUS_LABELS, type PoDefaults, type PoDetail, type PoInput, type PoNumberStyle, type PoNumberSuggestion, type PoStatus, type PoSummary } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
@@ -325,6 +326,11 @@ const PO_FORM_LABELS: Record<string, string> = { poNumber: 'PO #', vendorName: '
 
 type LineForm = { id?: string; orderLineId: string | null; orderLabel: string | null; description: string; qty: string; uom: string; cost: string; why?: string };
 const blankLine = (): LineForm => ({ orderLineId: null, orderLabel: null, description: '', qty: '', uom: 'EA', cost: '', why: '' });
+/** A row the save leaves out (nothing typed in it). */
+const isBlankLine = (l: LineForm) => !l.description.trim() && !l.qty.trim();
+
+/** The server refused a save because the PO changed after this screen opened it. */
+const isStaleEdit = (e: unknown) => (e as { details?: { stale?: unknown } } | null)?.details?.stale === true;
 
 export function PurchaseOrderEditScreen() {
   const params = useSearchParams();
@@ -356,6 +362,9 @@ export function PurchaseOrderEditScreen() {
   const [picking, setPicking] = useState(false);
   const [loadedStatus, setLoadedStatus] = useState<PoStatus>('DRAFT');
   const [revision, setRevision] = useState(0);
+  // The PO as this screen opened it: the save is refused if someone changed it since (reload to see their changes).
+  const [baseVersion, setBaseVersion] = useState<string | undefined>(undefined);
+  const [reloads, setReloads] = useState(0);
   const [sendRevised, setSendRevised] = useState(true);
   const [documentIds, setDocumentIds] = useState<string[]>([]);
   const committed = loadedStatus === 'ISSUED';
@@ -427,6 +436,7 @@ export function PurchaseOrderEditScreen() {
       .then((po) => {
         if (!po.can.edit) throw new Error('This PO is complete or cancelled, so it can’t be edited.');
         setLoadedStatus(po.status);
+        setBaseVersion(po.version);
         setDocumentIds(po.documents.map((d) => d.id));
         setRevision(po.revision);
         setCompanyId(po.companyId);
@@ -457,7 +467,7 @@ export function PurchaseOrderEditScreen() {
         setLoaded(true);
       })
       .catch(setLoadError);
-  }, [api, id]);
+  }, [api, id, reloads]);
 
   // Picking the vendor from contacts fills the name; a known vendor fills its contact.
   useEffect(() => {
@@ -487,9 +497,10 @@ export function PurchaseOrderEditScreen() {
     notes: notes.trim() || null,
     emailVendor,
     documentIds: target === 'JOB' && siteId ? documentIds : [],
+    ...(id && baseVersion ? { baseVersion } : {}),
     lines: lines
       .map((l, i) => ({ l, i }))
-      .filter(({ l }) => l.description.trim() || l.qty.trim())
+      .filter(({ l }) => !isBlankLine(l))
       .map(({ l, i }) => ({ id: l.id, orderLineId: l.orderLineId, description: l.description.trim(), qty: parseQty(l.qty) ?? 0, uom: l.uom.trim() || 'EA', unitCost: lineCost(l), offListReason: l.orderLineId ? null : l.why?.trim() || null })),
   });
   // Checked here first so every problem is marked on its field at once (the server checks again).
@@ -514,6 +525,18 @@ export function PurchaseOrderEditScreen() {
     checkForm();
     const input = buildInput();
     let po = id ? await api.purchaseOrders.update(id, input) : await api.purchaseOrders.create(input);
+    // Saved: this is now the PO the screen works from. If the next step (issuing, sending to the
+    // vendor) fails and the person fixes something and saves again, that save is over their own.
+    if (id) {
+      const saved = po;
+      const rebased = rebaseEditorLines(lines, isBlankLine, saved.lines);
+      if (rebased) {
+        setBaseVersion(saved.version);
+        setRevision(saved.revision);
+        setLoadedStatus(saved.status);
+        setLines((now) => (now === lines ? rebased : (rebaseEditorLines(now, isBlankLine, saved.lines) ?? now)));
+      }
+    }
     if (committed) {
       if (sendRevised) await api.purchaseOrders.sendToVendor(po.id);
       router.replace(paths.po(po.id));
@@ -654,6 +677,20 @@ export function PurchaseOrderEditScreen() {
       <ErrorBanner error={quote.error} />
       {quoteNote && <Notice>{quoteNote}</Notice>}
       {!isFormError(save.error) && <ErrorBanner error={save.error} />}
+      {isStaleEdit(save.error) && (
+        <Notice>
+          Your changes on this screen are not saved. Reload to start again from the PO as it is now.{' '}
+          <Button
+            variant="secondary"
+            onClick={() => {
+              save.setError(null);
+              setReloads((k) => k + 1);
+            }}
+          >
+            Reload the PO
+          </Button>
+        </Notice>
+      )}
       <Card title="PO">
         <div className="grid gap-3 sm:grid-cols-2">
           {!id && me.companies.length > 1 && (
@@ -1050,7 +1087,20 @@ export function PurchaseOrderScreen() {
           {byEmail && <p className="mb-2 text-sm text-muted">Approving gives the PO its number and emails it to the supplier{p.supplierEmail ? ` (${p.supplierEmail})` : ' — add the supplier’s email address first'}.</p>}
           <TextField label="Note (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
           <div className="mt-2 flex gap-2">
-            <Button busy={act.busy} onClick={() => void act.run(() => api.purchaseOrders.decide(p.id, { approve: true, note: note || null }))}>
+            <Button
+              busy={act.busy}
+              onClick={() =>
+                void act.run(async () => {
+                  try {
+                    // Approves the PO as shown here: if it was edited since, the server says so and the new copy is shown.
+                    await api.purchaseOrders.decide(p.id, { approve: true, note: note || null, version: p.version });
+                  } catch (e) {
+                    if (isStaleEdit(e)) await po.reload();
+                    throw e;
+                  }
+                })
+              }
+            >
               Approve & issue
             </Button>
             <Button variant="secondary" busy={act.busy} onClick={() => void act.run(() => api.purchaseOrders.decide(p.id, { approve: false, note: note || null }))}>

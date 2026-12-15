@@ -1,7 +1,7 @@
 // Procurement: what still needs buying, RFQs, assigning PO numbers / vendors /
 // ETAs / costs to lines, vendors, and company-wide custom columns.
 
-import { extendedCost, formatListLabel, poRef, qtyToProcure, type LineStatus } from '@supplyline/core/domain';
+import { alreadyOnPoMessage, extendedCost, formatLineNo, formatListLabel, poRef, poTotals, qtyToProcure, type LineStatus } from '@supplyline/core/domain';
 import type {
   AssignPoInput,
   CustomColumn,
@@ -13,15 +13,16 @@ import type {
   ProcurementOrderSummary,
 } from '@supplyline/core/models';
 import type { Prisma } from '../generated/prisma/client';
-import { db } from '../lib/db';
+import { db, type Tx } from '../lib/db';
 import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
 import { badRequest, conflict, notFound } from '../lib/errors';
 import { publish } from '../lib/events';
+import { lockRow, lockRows } from '../lib/locks';
 import { assertCompanyAccessible, assertSiteVisible, siteWhereFor, yardsFor } from './access';
 import { lineFacts, lineFactsInclude, recomputeLines } from './line-status';
 import { orgPoNumbering, poNumberFieldError, poNumberForSave } from './po-numbers';
-import { issueFromBuying, poNumberContext, purchasingOf, requireSupplierEmail } from './purchasing';
+import { canApprove, issueFromBuying, poNumberContext, purchasingOf, requireSupplierEmail } from './purchasing';
 import { moveToTrash } from './trash';
 
 const n = (d: { toString(): string } | null | undefined) => (d == null ? 0 : Number(d));
@@ -210,10 +211,18 @@ export async function markRfq(auth: AuthContext, orderId: string, lineIds: strin
   return getProcurementOrder(auth, orderId);
 }
 
-export async function assignPo(auth: AuthContext, orderId: string, input: AssignPoInput) {
+/**
+ * What the Buying screen sends: each line can also say which PO lines it was already on when the
+ * buyer opened the panel (`seenPoLineIds`). If someone has put it on another PO since, the save is
+ * refused instead of buying it twice. Leaving it out (older apps) skips that check.
+ */
+export type AssignPoRequest = Omit<AssignPoInput, 'lines'> & { lines: (AssignPoInput['lines'][number] & { seenPoLineIds?: string[] })[] };
+
+export async function assignPo(auth: AuthContext, orderId: string, input: AssignPoRequest) {
   requirePermission(auth, 'procurement:work');
   const o = await loadOrder(auth, orderId);
-  await orderLines(orderId, input.lines.map((l) => l.lineId));
+  const lineIds = input.lines.map((l) => l.lineId);
+  await orderLines(orderId, lineIds);
   if (input.yardId && !(await yardsFor(auth, o.companyId)).some((y) => y.id === input.yardId)) throw badRequest('That yard does not serve this company.');
 
   let createdPoId: string | null = null;
@@ -222,13 +231,34 @@ export async function assignPo(auth: AuthContext, orderId: string, input: Assign
   const typed = input.poNumber.trim();
   // Kept the suggested number: always a new PO, numbered with the next free count when saved (two buyers can't collide).
   const auto = !!input.poNumberAuto && !hold;
+  // An existing PO's number adds to that PO.
+  const findTypedPo = (tx: Tx) =>
+    typed && !auto ? tx.purchaseOrder.findFirst({ where: { companyId: o.companyId, poNumber: { equals: typed, mode: 'insensitive' } } }) : Promise.resolve(null);
   await db.$transaction(async (tx) => {
+    // Adding to an existing PO: lock it first (POs before order lines, as Purchasing takes them; see
+    // lib/locks.ts), then read it fresh below.
+    const existing = await findTypedPo(tx);
+    if (existing) await lockRow(tx, 'PurchaseOrder', existing.id);
+    // Buyers putting the same lines on POs go one at a time; then check the lines again, fresh.
+    await lockRows(tx, 'OrderLine', lineIds);
+    const fresh = await tx.orderLine.findMany({
+      where: { id: { in: lineIds }, orderFormId: orderId },
+      select: { id: true, lineNo: true, cancelledAt: true, poLines: { where: { purchaseOrder: { status: { not: 'CANCELLED' } } }, select: { id: true, purchaseOrder: { select: { poNumber: true } } }, orderBy: { createdAt: 'desc' } } },
+    });
+    if (fresh.some((l) => l.cancelledAt)) throw conflict('One of these lines was just cancelled. Reload to see the list as it is now.');
+    for (const l of input.lines) {
+      if (!l.seenPoLineIds) continue;
+      const f = fresh.find((x) => x.id === l.lineId)!;
+      const added = f.poLines.find((p) => !l.seenPoLineIds!.includes(p.id));
+      if (added)
+        throw conflict(alreadyOnPoMessage(formatLineNo(f.lineNo), poRef(added.purchaseOrder.poNumber)));
+    }
+
     // Vendors are matched by name (case-insensitive) within the company.
     let vendor = await tx.vendor.findFirst({ where: { companyId: o.companyId, name: { equals: input.vendorName, mode: 'insensitive' } } });
     vendor ??= await tx.vendor.create({ data: { companyId: o.companyId, name: input.vendorName } });
 
-    // An existing PO's number adds to that PO.
-    let po = typed && !auto ? await tx.purchaseOrder.findFirst({ where: { companyId: o.companyId, poNumber: { equals: typed, mode: 'insensitive' } } }) : null;
+    let po = existing ? await tx.purchaseOrder.findUnique({ where: { id: existing.id } }) : null;
     if (po && po.vendorId !== vendor.id) {
       const other = await tx.vendor.findUniqueOrThrow({ where: { id: po.vendorId } });
       throw conflict(`PO ${po.poNumber} is already used for ${other.name}.`);
@@ -295,10 +325,48 @@ async function loadPoLine(auth: AuthContext, poLineId: string) {
   return { ...pl, orderLine: pl.orderLine, orderLineId: pl.orderLineId };
 }
 
+/** Same price (both empty, or equal to the tenth of a cent). */
+const sameCost = (a: number | null, b: { toString(): string } | null) => (a == null || b == null ? a == null && b == null : Math.abs(a - n(b)) < 0.0005);
+
 export async function updatePoLine(auth: AuthContext, poLineId: string, input: PoLineUpdate) {
   requirePermission(auth, 'procurement:work');
   const pl = await loadPoLine(auth, poLineId);
   await db.$transaction(async (tx) => {
+    // The same rules as editing the whole PO, checked against the PO as it is now (locked until we're done).
+    // (The PO first, then the order line: the order Purchasing, yard receiving and Buying take them in. See lib/locks.ts.)
+    await lockRow(tx, 'PurchaseOrder', pl.purchaseOrderId);
+    await lockRow(tx, 'OrderLine', pl.orderLineId);
+    const po = await tx.purchaseOrder.findUniqueOrThrow({
+      where: { id: pl.purchaseOrderId },
+      include: {
+        site: { select: { projectManagerId: true } },
+        company: { select: { settings: true } },
+        lines: { select: { id: true, qty: true, unitCost: true, yardReceiptLines: { select: { qtyReceived: true } } } },
+      },
+    });
+    if (po.status === 'CLOSED' || po.status === 'CANCELLED')
+      throw conflict(`${poRef(po.poNumber)} is ${po.status === 'CLOSED' ? 'complete' : 'cancelled'}, so its lines can’t be changed.${po.status === 'CLOSED' ? ' An admin can reopen it.' : ''}`);
+    const line = po.lines.find((l) => l.id === poLineId);
+    if (!line) throw notFound('PO line');
+    const qtyChanges = input.qty !== undefined && Math.abs(input.qty - n(line.qty)) > 1e-9;
+    const costChanges = input.unitCost !== undefined && !sameCost(input.unitCost, line.unitCost);
+    if (qtyChanges) {
+      const received = line.yardReceiptLines.reduce((a, r) => a + n(r.qtyReceived), 0);
+      if (input.qty! + 1e-6 < received) throw conflict(`${received} already received on this PO line — the quantity can’t go below that.`);
+    }
+    // A committed PO: going over the approval limit needs an admin or the job's PM, and a price or quantity change is a new revision.
+    const committed = po.status === 'ISSUED' && (qtyChanges || costChanges);
+    const limit = purchasingOf(po.company.settings).approvalLimit;
+    if (committed && limit != null && !canApprove(auth, po)) {
+      const sub = (lines: { qty: number; unitCost: number | null }[]) => poTotals(lines, { gstRate: 0, pstRate: 0, hstRate: 0 }).subtotal;
+      const before = po.lines.map((l) => ({ qty: n(l.qty), unitCost: l.unitCost == null ? null : n(l.unitCost) }));
+      const after = po.lines.map((l, i) =>
+        l.id === poLineId ? { qty: qtyChanges ? input.qty! : before[i]!.qty, unitCost: costChanges ? (input.unitCost ?? null) : before[i]!.unitCost } : before[i]!,
+      );
+      const newSub = sub(after);
+      if (newSub > limit && newSub > sub(before) + 0.005)
+        throw conflict(`This change takes the PO over the approval limit ($${limit.toLocaleString('en-CA')}). Ask an admin or the job’s PM to make it.`);
+    }
     await tx.purchaseOrderLine.update({
       where: { id: poLineId },
       data: {
@@ -307,9 +375,10 @@ export async function updatePoLine(auth: AuthContext, poLineId: string, input: P
         ...(input.vendorEta !== undefined ? { vendorEta: input.vendorEta ? new Date(`${input.vendorEta}T00:00:00Z`) : null } : {}),
       },
     });
+    if (committed) await tx.purchaseOrder.update({ where: { id: po.id }, data: { revision: { increment: 1 } } });
     if (input.unitCost != null) await tx.orderLine.update({ where: { id: pl.orderLineId }, data: { unitCost: input.unitCost } });
     await recomputeLines(tx, [pl.orderLineId]);
-    await audit(tx, auth, 'procurement.update_po_line', 'PurchaseOrderLine', poLineId, null, input);
+    await audit(tx, auth, 'procurement.update_po_line', 'PurchaseOrderLine', poLineId, committed ? { revision: po.revision, qty: n(line.qty), unitCost: line.unitCost == null ? null : n(line.unitCost) } : null, input);
   });
   publish(auth.orgId, { type: 'order.changed', orderId: pl.orderLine.orderFormId, siteId: pl.orderLine.siteId, companyId: pl.orderLine.companyId });
   return getProcurementOrder(auth, pl.orderLine.orderFormId);

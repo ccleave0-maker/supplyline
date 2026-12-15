@@ -92,6 +92,11 @@ export const receiptInput = z.object({
   purchaseOrderId: idSchema.nullable().optional(),
   orderId: idSchema.nullable().optional(),
   notes: z.string().trim().max(2000).nullable().optional(),
+  /**
+   * One per delivery the screen is filling in (made when the PO is looked up), sent again when
+   * Receive is tapped again: the server then hands back the receipt it already made.
+   */
+  clientRef: z.string().trim().min(8).max(64).nullable().optional(),
   lines: z
     .array(
       z.object({
