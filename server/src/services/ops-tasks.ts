@@ -143,6 +143,7 @@
 // AssistantConversation    clear     assistant chats
 // AssistantMessage         clear     assistant chats
 // Nickname                 keep      what people call things: set-up
+// VoiceMemory              keep      each person's voice words (what they say -> what they mean): set-up
 // SuggestionEvent          clear     log of kept / changed suggestions
 // ProjectDocument          keep      ask: drawings etc. attached to a project (kept with their files)
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -379,7 +380,7 @@ export const CLEAR_RECORDS_RULES: Rule[] = [
   ...['Site', 'YardCompany', 'SiteMembership', 'CompanyEmailRecipient', 'SiteEmailRoute', 'SiteContact', 'CostCode', 'CustomColumn'].map(KEEP),
   ...['Vendor', 'ShippingLocation', 'Contact', 'Equipment', 'StorageConnection', 'MailboxConnection', 'AiConfig', 'AiToggle'].map(KEEP),
   ...['ExportMapping', 'NetworkSyncSetting', 'EmailTemplate', 'SiteNotifyRule', 'SubHoldback', 'Customer', 'SyncDevice', 'Trailer'].map(KEEP),
-  ...['MeetingTemplate', 'ShipVia', 'SavedReport', 'Nickname'].map(KEEP),
+  ...['MeetingTemplate', 'ShipVia', 'SavedReport', 'Nickname', 'VoiceMemory'].map(KEEP),
   // Kept until the owner says otherwise (see the questions in the table above).
   ...['SubcontractDocument', 'ComplianceRecord', 'JobBudget', 'JobEquipmentNeed', 'ProjectDocument'].map(KEEP),
 
