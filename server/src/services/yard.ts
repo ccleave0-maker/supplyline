@@ -398,24 +398,16 @@ function notReceivable(po: { poNumber: string; status: string }): string | null 
   return null;
 }
 
-/** A save that repeats this person's receipt from the last couple of minutes exactly (a retry after a lost reply). */
-const RETRY_WINDOW_MS = 2 * 60_000;
-async function sameReceiptJustMade(tx: Tx, auth: AuthContext, input: ReceiptInput) {
-  const recent = await tx.yardReceipt.findMany({
-    where: { receivedById: auth.userId, yardId: input.yardId, returnBolId: null, receivedAt: { gte: new Date(Date.now() - RETRY_WINDOW_MS) } },
-    include: { lines: { select: { purchaseOrderLineId: true, qtyReceived: true, qtyExpected: true, problem: true } } },
-    orderBy: { receivedAt: 'desc' },
-  });
-  const key = (rows: { poLineId: string | null; qty: number; problem: boolean }[]) =>
-    rows.map((r) => `${r.poLineId}|${r.qty}|${r.problem}`).sort().join(',');
-  const want = key(input.lines.map((l) => ({ poLineId: l.poLineId, qty: l.qtyReceived, problem: !!l.problem })));
-  return (
-    recent.find(
-      (r) =>
-        (r.notes ?? null) === (input.notes ?? null) &&
-        key(r.lines.map((l) => ({ poLineId: l.purchaseOrderLineId, qty: n(l.qtyReceived), problem: l.problem }))) === want,
-    ) ?? null
-  );
+/**
+ * The receipt this save already made, if any. The receiving screen sends one `clientRef` per
+ * delivery it is filling in and keeps it when Receive is tapped again (a lost reply, or a photo that
+ * failed to upload), so a retry gets the first receipt back. A new delivery gets a new ref, so a
+ * second receipt with the same numbers (the second pallet of a split load) is always saved.
+ * Older apps send no ref, and every save is a new receipt.
+ */
+async function receiptForClientRef(tx: Tx, auth: AuthContext, clientRef: string | null | undefined) {
+  if (!clientRef) return null;
+  return tx.yardReceipt.findUnique({ where: { receivedById_clientRef: { receivedById: auth.userId, clientRef } } });
 }
 
 export async function createReceipt(auth: AuthContext, input: ReceiptInput): Promise<{ id: string; problems: number }> {
@@ -434,17 +426,18 @@ export async function createReceipt(auth: AuthContext, input: ReceiptInput): Pro
   const { receipt, poLines, repeat } = await db.$transaction(async (tx) => {
     // Lock the POs, then read their status and what has been received so far fresh: a PO cancelled
     // (or received by someone else) since this screen loaded is seen, and two saves of one delivery
-    // go one after the other. (Order lines before POs, as Buying takes them, so the two can't deadlock.)
-    await lockRows(tx, 'OrderLine', found.map((p) => p.orderLineId).filter((x): x is string => !!x));
+    // go one after the other. (POs, then order lines: the order Purchasing takes them in when it
+    // cancels, edits or issues a PO, so the two can't deadlock. See lib/locks.ts.)
     await lockRows(tx, 'PurchaseOrder', [...poIds]);
+    await lockRows(tx, 'OrderLine', found.map((p) => p.orderLineId).filter((x): x is string => !!x));
     const poLines = await tx.purchaseOrderLine.findMany({ where: lineWhere, include: poLineInclude });
+    // The same save again (the reply was lost, or a photo failed and Receive was tapped again): no second receipt.
+    const same = await receiptForClientRef(tx, auth, input.clientRef);
+    if (same) return { receipt: same, poLines, repeat: true };
     for (const pl of poLines) {
       const why = notReceivable(pl.purchaseOrder);
       if (why) throw conflict(why);
     }
-    // The same save again (the reply was lost, or a photo failed and Receive was tapped again): no second receipt.
-    const same = await sameReceiptJustMade(tx, auth, input);
-    if (same) return { receipt: same, poLines, repeat: true };
 
     const yardLocationId = await locationIdForSite(tx, input.yardId);
     const r = await tx.yardReceipt.create({
@@ -456,6 +449,7 @@ export async function createReceipt(auth: AuthContext, input: ReceiptInput): Pro
         orderFormId: input.orderId ?? null,
         receivedById: auth.userId,
         notes: input.notes ?? null,
+        clientRef: input.clientRef ?? null,
       },
     });
     for (const entry of input.lines) {

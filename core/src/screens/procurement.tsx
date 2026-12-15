@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useId, useState } from 'react';
 import { formatCad, formatQty, parseQty } from '../domain/inventory';
-import { formatLineNo, poRef } from '../domain/numbering';
+import { alreadyOnPoMessage, formatLineNo, poRef } from '../domain/numbering';
 import { LINE_STATUS_LABELS, ORDER_STATUS_LABELS } from '../domain/status';
 import { CUSTOM_COLUMN_TYPES, type CustomColumn, type CustomValue, type ProcurementLine, type ProcurementOrder } from '../models';
 import { paths } from '../routes';
@@ -247,8 +247,10 @@ function AssignPoPanel({ order, lines, onDone, onCancel }: { order: ProcurementO
     if (Object.keys(bad).length) throw formError(bad);
     // Check the list as it is now (the screen doesn't reload while this panel is open).
     const now = await api.procurement.order(order.orderId);
-    const changed = now.lines.find((l) => seen[l.id] && l.pos.some((p) => !seen[l.id]!.includes(p.poLineId)));
-    if (changed) throw new Error(`Someone else just put ${formatLineNo(changed.lineNo)} on a PO while you were editing. Reload to see what’s left to buy.`);
+    for (const l of now.lines) {
+      const added = seen[l.id] && l.pos.find((p) => !seen[l.id]!.includes(p.poLineId));
+      if (added) throw new Error(alreadyOnPoMessage(formatLineNo(l.lineNo), poRef(added.poNumber)));
+    }
     // Kept the suggested job-style number: the server takes the next free count, so two buyers never get the same one.
     const poNumberAuto = !held && !numberTyped && next.data?.style === 'JOB' && !!suggested && poNumber.trim() === suggested;
     try {

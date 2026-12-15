@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  alreadyOnPoMessage,
   bolLineRef,
   sameVendor,
   sameVendorExact,
@@ -39,6 +40,8 @@ describe('PO numbers', () => {
     expect([isHeldPoNumber('DRAFT-2'), displayPoNumber('Draft-2')]).toEqual([false, 'Draft-2']);
     expect(displayPoNumber('~HELD~1A2B3C')).toBe(HELD_PO_LABEL);
     expect([poRef('FCP-1001'), poRef('~HELD~1A2B3C')]).toEqual(['PO FCP-1001', 'PO (no number yet — given when emailed to the supplier)']);
+    // Buying's 'already on a PO' answer doesn't blame someone else (it may have been the buyer's own last save).
+    expect(alreadyOnPoMessage(formatLineNo(3), poRef('0101'))).toBe('L3 was just put on PO 0101 (maybe by your last save). Reload to see what’s left to buy.');
     expect([poFileName('26-BC265-PO0123'), poFileName('FCP 1001/A', true), poFileName('~HELD~1A2B3C'), poFileName('~held~1a', true)]).toEqual([
       'PO-26-BC265-PO0123.pdf',
       'Packing-list-FCP-1001-A.pdf',

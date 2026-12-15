@@ -1,7 +1,7 @@
 // Procurement: what still needs buying, RFQs, assigning PO numbers / vendors /
 // ETAs / costs to lines, vendors, and company-wide custom columns.
 
-import { extendedCost, formatLineNo, formatListLabel, poRef, poTotals, qtyToProcure, type LineStatus } from '@supplyline/core/domain';
+import { alreadyOnPoMessage, extendedCost, formatLineNo, formatListLabel, poRef, poTotals, qtyToProcure, type LineStatus } from '@supplyline/core/domain';
 import type {
   AssignPoInput,
   CustomColumn,
@@ -13,16 +13,16 @@ import type {
   ProcurementOrderSummary,
 } from '@supplyline/core/models';
 import type { Prisma } from '../generated/prisma/client';
-import { db } from '../lib/db';
+import { db, type Tx } from '../lib/db';
 import { audit } from '../lib/audit';
-import { isAdmin, requirePermission, type AuthContext } from '../lib/auth';
+import { requirePermission, type AuthContext } from '../lib/auth';
 import { badRequest, conflict, notFound } from '../lib/errors';
 import { publish } from '../lib/events';
 import { lockRow, lockRows } from '../lib/locks';
 import { assertCompanyAccessible, assertSiteVisible, siteWhereFor, yardsFor } from './access';
 import { lineFacts, lineFactsInclude, recomputeLines } from './line-status';
 import { orgPoNumbering, poNumberFieldError, poNumberForSave } from './po-numbers';
-import { issueFromBuying, poNumberContext, purchasingOf, requireSupplierEmail } from './purchasing';
+import { canApprove, issueFromBuying, poNumberContext, purchasingOf, requireSupplierEmail } from './purchasing';
 import { moveToTrash } from './trash';
 
 const n = (d: { toString(): string } | null | undefined) => (d == null ? 0 : Number(d));
@@ -231,7 +231,14 @@ export async function assignPo(auth: AuthContext, orderId: string, input: Assign
   const typed = input.poNumber.trim();
   // Kept the suggested number: always a new PO, numbered with the next free count when saved (two buyers can't collide).
   const auto = !!input.poNumberAuto && !hold;
+  // An existing PO's number adds to that PO.
+  const findTypedPo = (tx: Tx) =>
+    typed && !auto ? tx.purchaseOrder.findFirst({ where: { companyId: o.companyId, poNumber: { equals: typed, mode: 'insensitive' } } }) : Promise.resolve(null);
   await db.$transaction(async (tx) => {
+    // Adding to an existing PO: lock it first (POs before order lines, as Purchasing takes them; see
+    // lib/locks.ts), then read it fresh below.
+    const existing = await findTypedPo(tx);
+    if (existing) await lockRow(tx, 'PurchaseOrder', existing.id);
     // Buyers putting the same lines on POs go one at a time; then check the lines again, fresh.
     await lockRows(tx, 'OrderLine', lineIds);
     const fresh = await tx.orderLine.findMany({
@@ -244,15 +251,14 @@ export async function assignPo(auth: AuthContext, orderId: string, input: Assign
       const f = fresh.find((x) => x.id === l.lineId)!;
       const added = f.poLines.find((p) => !l.seenPoLineIds!.includes(p.id));
       if (added)
-        throw conflict(`Someone else just put ${formatLineNo(f.lineNo)} on ${poRef(added.purchaseOrder.poNumber)} while you were editing. Reload to see what’s left to buy.`);
+        throw conflict(alreadyOnPoMessage(formatLineNo(f.lineNo), poRef(added.purchaseOrder.poNumber)));
     }
 
     // Vendors are matched by name (case-insensitive) within the company.
     let vendor = await tx.vendor.findFirst({ where: { companyId: o.companyId, name: { equals: input.vendorName, mode: 'insensitive' } } });
     vendor ??= await tx.vendor.create({ data: { companyId: o.companyId, name: input.vendorName } });
 
-    // An existing PO's number adds to that PO.
-    let po = typed && !auto ? await tx.purchaseOrder.findFirst({ where: { companyId: o.companyId, poNumber: { equals: typed, mode: 'insensitive' } } }) : null;
+    let po = existing ? await tx.purchaseOrder.findUnique({ where: { id: existing.id } }) : null;
     if (po && po.vendorId !== vendor.id) {
       const other = await tx.vendor.findUniqueOrThrow({ where: { id: po.vendorId } });
       throw conflict(`PO ${po.poNumber} is already used for ${other.name}.`);
@@ -327,9 +333,9 @@ export async function updatePoLine(auth: AuthContext, poLineId: string, input: P
   const pl = await loadPoLine(auth, poLineId);
   await db.$transaction(async (tx) => {
     // The same rules as editing the whole PO, checked against the PO as it is now (locked until we're done).
-    // (The order line first, then the PO: the order Buying and yard receiving take them in.)
-    await lockRow(tx, 'OrderLine', pl.orderLineId);
+    // (The PO first, then the order line: the order Purchasing, yard receiving and Buying take them in. See lib/locks.ts.)
     await lockRow(tx, 'PurchaseOrder', pl.purchaseOrderId);
+    await lockRow(tx, 'OrderLine', pl.orderLineId);
     const po = await tx.purchaseOrder.findUniqueOrThrow({
       where: { id: pl.purchaseOrderId },
       include: {
@@ -351,7 +357,7 @@ export async function updatePoLine(auth: AuthContext, poLineId: string, input: P
     // A committed PO: going over the approval limit needs an admin or the job's PM, and a price or quantity change is a new revision.
     const committed = po.status === 'ISSUED' && (qtyChanges || costChanges);
     const limit = purchasingOf(po.company.settings).approvalLimit;
-    if (committed && limit != null && !(isAdmin(auth) || po.site?.projectManagerId === auth.userId)) {
+    if (committed && limit != null && !canApprove(auth, po)) {
       const sub = (lines: { qty: number; unitCost: number | null }[]) => poTotals(lines, { gstRate: 0, pstRate: 0, hstRate: 0 }).subtotal;
       const before = po.lines.map((l) => ({ qty: n(l.qty), unitCost: l.unitCost == null ? null : n(l.unitCost) }));
       const after = po.lines.map((l, i) =>

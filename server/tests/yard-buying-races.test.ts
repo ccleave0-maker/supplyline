@@ -5,7 +5,7 @@ import { db } from '../src/lib/db';
 import { availableLots, createBol, issueBol } from '../src/services/bols';
 import { createDraft, saveDraft, submitOrder } from '../src/services/orders';
 import { assignPo, getProcurementOrder, updatePoLine } from '../src/services/procurement';
-import { cancelPo, savePurchasingSettings } from '../src/services/purchasing';
+import { cancelPo, decideApproval, savePurchasingSettings } from '../src/services/purchasing';
 import { createReceipt, lookupForReceiving, saveStockCheck } from '../src/services/yard';
 import { makeOrg, makeUser, uid } from './helpers';
 
@@ -98,13 +98,39 @@ describe('yard receiving (F5, Q2)', () => {
   it('the same receipt saved twice at once (a retried save) is one receipt and one lot', async () => {
     const s = await setup();
     const { poLineId, purchaseOrderId } = await bought(s);
-    const input = { yardId: s.yardSite.id, purchaseOrderId, lines: [{ poLineId, qtyReceived: 10, problem: false }] };
+    const input = { yardId: s.yardSite.id, purchaseOrderId, clientRef: `ref-${uid()}`, lines: [{ poLineId, qtyReceived: 10, problem: false }] };
     const [a, b] = await Promise.all([createReceipt(s.yard, input), createReceipt(s.yard, input)]);
     expect(a.id).toBe(b.id);
     expect(await db.yardReceipt.count({ where: { purchaseOrderId } })).toBe(1);
     expect(await db.inventoryLot.count({ where: { orderLineId: s.l1.id, source: 'PO_RECEIPT' } })).toBe(1);
     // And again after the reply was lost (one after the other): still the same receipt.
     expect((await createReceipt(s.yard, input)).id).toBe(a.id);
+  });
+
+  it('a second delivery with the same numbers (a split load) is a second receipt, not taken for a retry', async () => {
+    const s = await setup();
+    const { poLineId, purchaseOrderId } = await bought(s);
+    // Pallet 1 and pallet 2, 5 each, received one after the other: a new lookup each time (a new ref),
+    // and an older app that sends no ref at all.
+    const pallet = (clientRef?: string) => createReceipt(s.yard, { yardId: s.yardSite.id, purchaseOrderId, clientRef, lines: [{ poLineId, qtyReceived: 5, problem: false }] });
+    const first = await pallet(`ref-${uid()}`);
+    const second = await pallet(`ref-${uid()}`);
+    expect(second.id).not.toBe(first.id);
+    const third = await pallet(undefined);
+    const fourth = await pallet(undefined);
+    expect(new Set([first.id, second.id, third.id, fourth.id]).size).toBe(4);
+    const lines = await db.yardReceiptLine.findMany({ where: { purchaseOrderLineId: poLineId } });
+    expect(lines.reduce((a, l) => a + Number(l.qtyReceived), 0)).toBe(20);
+    expect(await db.inventoryLot.count({ where: { orderLineId: s.l1.id, source: 'PO_RECEIPT' } })).toBe(4);
+  });
+
+  it('one person’s ref never returns someone else’s receipt', async () => {
+    const s = await setup();
+    const { poLineId, purchaseOrderId } = await bought(s);
+    const input = { yardId: s.yardSite.id, purchaseOrderId, clientRef: `ref-${uid()}`, lines: [{ poLineId, qtyReceived: 5, problem: false }] };
+    const a = await createReceipt(s.yard, input);
+    const b = await createReceipt(s.yard2, input);
+    expect(b.id).not.toBe(a.id);
   });
 
   it('two yard people receiving the same PO at once: the second sees what the first received', async () => {
@@ -137,7 +163,7 @@ describe('Buying (F3, Q3)', () => {
     const results = await Promise.allSettled([buy(s.buyer, 'Coastal Steel'), buy(s.buyer2, 'Harbour Supply')]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const failed = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
-    expect(String(failed.reason)).toMatch(/Someone else just put L\d+ on PO .* while you were editing\. Reload/);
+    expect(String(failed.reason)).toMatch(/L\d+ was just put on PO .* \(maybe by your last save\)\. Reload to see what’s left to buy\./);
     expect(await db.purchaseOrderLine.count({ where: { orderLineId: s.l1.id } })).toBe(1);
   });
 
@@ -147,7 +173,7 @@ describe('Buying (F3, Q3)', () => {
     await assignPo(s.buyer, s.order.id, { poNumber: `R-${uid()}`, vendorName: 'Coastal Steel', lines: [{ lineId: s.l1.id, qty: 10, seenPoLineIds: seen }] });
     await expect(
       assignPo(s.buyer2, s.order.id, { poNumber: `R-${uid()}`, vendorName: 'Harbour Supply', lines: [{ lineId: s.l1.id, qty: 10, seenPoLineIds: seen }] }),
-    ).rejects.toThrow(/Someone else just put/);
+    ).rejects.toThrow(/was just put on PO/);
     const now = (await getProcurementOrder(s.buyer2, s.order.id)).lines.find((l) => l.id === s.l1.id)!.pos.map((p) => p.poLineId);
     await assignPo(s.buyer2, s.order.id, { poNumber: `R-${uid()}`, vendorName: 'Harbour Supply', lines: [{ lineId: s.l1.id, qty: 2, seenPoLineIds: now }] });
     await assignPo(s.buyer2, s.order.id, { poNumber: `R-${uid()}`, vendorName: 'Harbour Supply', lines: [{ lineId: s.l1.id, qty: 1 }] });
@@ -194,5 +220,45 @@ describe('editing one PO line from Buying (F4)', () => {
     const results = await Promise.allSettled([updatePoLine(s.buyer, p1.poLineId, { unitCost: 55 }), updatePoLine(s.buyer2, p2.poLineId, { unitCost: 110 })]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     expect(String((results.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason)).toMatch(/over the approval limit/);
+  });
+});
+
+describe('lock order: POs before order lines, as Purchasing takes them (no deadlocks)', () => {
+  const ROUNDS = 6;
+  const reasons = (results: PromiseSettledResult<unknown>[]) => results.filter((r): r is PromiseRejectedResult => r.status === 'rejected').map((r) => String(r.reason));
+
+  it('receiving a PO while a buyer cancels it: one wins, the other gets a plain answer', async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const s = await setup();
+      const { poLineId, purchaseOrderId } = await bought(s);
+      const results = await Promise.allSettled([
+        createReceipt(s.yard, { yardId: s.yardSite.id, purchaseOrderId, lines: [{ poLineId, qtyReceived: 10, problem: false }] }),
+        cancelPo(s.buyer, purchaseOrderId),
+      ]);
+      for (const why of reasons(results)) expect(why).toMatch(/was cancelled|been received/);
+    }
+  });
+
+  it('editing a line price from Buying while the PM approves the PO', async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const s = await setup({ approvalLimit: 50 });
+      const view = await assignPo(s.buyer, s.order.id, { poNumber: `R-${uid()}`, vendorName: 'Coastal Steel', lines: [{ lineId: s.l1.id, qty: 10, unitCost: 10 }] });
+      const p1 = view.lines.find((l) => l.id === s.l1.id)!.pos[0]!;
+      expect(p1.poStatus).toBe('PENDING_APPROVAL');
+      const results = await Promise.allSettled([updatePoLine(s.buyer, p1.poLineId, { unitCost: 11 }), decideApproval(s.admin, p1.purchaseOrderId, { approve: true })]);
+      for (const why of reasons(results)) expect(why).toMatch(/approval limit/);
+    }
+  });
+
+  it('adding more of a line to an existing PO while a buyer cancels that PO', async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const s = await setup();
+      const { poNumber, purchaseOrderId } = await bought(s);
+      const results = await Promise.allSettled([
+        assignPo(s.buyer2, s.order.id, { poNumber, vendorName: 'Coastal Steel', yardId: s.yardSite.id, lines: [{ lineId: s.l1.id, qty: 2, unitCost: 10 }] }),
+        cancelPo(s.buyer, purchaseOrderId),
+      ]);
+      for (const why of reasons(results)) expect(why).toMatch(/cancelled|can’t/);
+    }
   });
 });

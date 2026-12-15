@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
 import { formatQty, parseQty } from '../domain/inventory';
 import { formatLineNo } from '../domain/numbering';
@@ -413,6 +413,14 @@ interface RecvState {
   note: string;
 }
 
+/** A random id for one delivery being received (randomUUID needs https, so fall back to getRandomValues). */
+function newClientRef(): string {
+  const c = globalThis.crypto;
+  if (typeof c?.randomUUID === 'function') return c.randomUUID();
+  const bytes = c.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export function ReceiveScreen() {
   const params = useSearchParams();
   const router = useRouter();
@@ -425,10 +433,18 @@ export function ReceiveScreen() {
   const [notes, setNotes] = useState('');
   const [photos, setPhotos] = useState<{ name: string; blob: Blob; url: string }[]>([]);
   const [progress, setProgress] = useState('');
+  // One ref per delivery being filled in (new on every lookup). Tapping Receive again after a lost
+  // reply or a failed photo sends the same ref, so the server hands back the receipt it already made;
+  // the next delivery (even with the same numbers, like a second pallet) gets a new one.
+  const [clientRef, setClientRef] = useState('');
+  // Photos already uploaded to this delivery's receipt, so tapping Receive again doesn't add them twice.
+  const uploaded = useRef(new Set<string>());
 
   const search = useAction(async (query: string) => {
     setFound(null);
     const r = await api.yard.lookup(query);
+    setClientRef(newClientRef());
+    uploaded.current = new Set();
     setFound(r);
     setYardId(r.defaultYardId ?? r.yards[0]?.id ?? '');
     const s: Record<string, RecvState> = {};
@@ -489,10 +505,13 @@ export function ReceiveScreen() {
       });
     if (!lines.length) throw new Error('Tick the lines that came in.');
     setProgress('Saving…');
-    const r = await api.yard.receive({ yardId, purchaseOrderId: found.purchaseOrderId, orderId: found.orderId, notes: notes.trim() || null, lines });
+    const r = await api.yard.receive({ yardId, purchaseOrderId: found.purchaseOrderId, orderId: found.orderId, notes: notes.trim() || null, clientRef: clientRef || null, lines });
     for (let i = 0; i < photos.length; i++) {
+      const key = `${r.id}|${photos[i]!.url}`;
+      if (uploaded.current.has(key)) continue;
       setProgress(`Uploading photo ${i + 1} of ${photos.length}…`);
       await api.yard.addPhoto(r.id, photos[i]!.blob, photos[i]!.name);
+      uploaded.current.add(key);
     }
     setProgress('');
     router.replace(`${paths.yardReceipt(r.id)}&saved=1`);
