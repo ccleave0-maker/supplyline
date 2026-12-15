@@ -4,6 +4,7 @@
 import { EMAIL_TEMPLATES, renderTemplate, templateDef } from '@supplyline/core/domain';
 import type { EmailTemplateInput, EmailTemplateView, OutboxEditInput, OutboxItem } from '@supplyline/core/models';
 import { audit } from '../lib/audit';
+import { claimed, withNamedLock } from '../lib/claims';
 import { requirePermission, type AuthContext } from '../lib/auth';
 import { db } from '../lib/db';
 import { badRequest, conflict, notFound } from '../lib/errors';
@@ -202,20 +203,53 @@ async function loadOutbox(auth: AuthContext, id: string) {
   return r;
 }
 
+/** Held or failed: the only states a reviewer can still edit, send or discard. */
+const WAITING = ['REVIEW', 'FAILED'] as const;
+
+/** Why a reviewer can't act on this email any more (read after a claim was lost). */
+async function goneMessage(id: string) {
+  const now = await db.emailOutbox.findUnique({ where: { id }, select: { status: true } });
+  return now?.status === 'DISCARDED' ? 'This email was discarded, so it won’t be sent. Reload to see the list as it is now.' : 'This email has already gone.';
+}
+
 export async function editOutbox(auth: AuthContext, id: string, input: OutboxEditInput) {
   const r = await loadOutbox(auth, id);
   if (r.status !== 'REVIEW' && r.status !== 'FAILED') throw conflict('This email has already gone.');
-  const updated = await db.emailOutbox.update({ where: { id }, data: { to: input.to, cc: input.cc, subject: input.subject, bodyText: input.body } });
-  return toItem(updated);
+  // Only while it is still waiting, checked in the same write: an edit can't land on an email that has just been sent.
+  const data = { to: input.to, cc: input.cc, subject: input.subject, bodyText: input.body };
+  if (!(await claimed(db.emailOutbox.updateMany({ where: { id, status: { in: [...WAITING] } }, data })))) throw conflict(await goneMessage(id));
+  return toItem(await db.emailOutbox.findUniqueOrThrow({ where: { id } }));
 }
 
 /** Send a held (or failed) email now, as it stands. */
 export async function sendOutbox(auth: AuthContext, id: string, edits?: OutboxEditInput) {
-  if (edits) await editOutbox(auth, id, edits);
   const r = await loadOutbox(auth, id);
   if (r.status !== 'REVIEW' && r.status !== 'FAILED') throw conflict('This email has already gone.');
-  if (!r.to.length) throw badRequest('Add a recipient first.');
-  await db.emailOutbox.update({ where: { id }, data: { status: 'QUEUED', reviewedById: auth.userId, error: null } });
+  if (!(edits ? edits.to : r.to).length) throw badRequest('Add a recipient first.');
+  // A rejection letter waits for "Send rejection" on the invoice (and the other way round), so the two can't both go out.
+  if (r.templateKey === 'AP_REJECTION' && r.relatedType === 'ap_invoice' && r.relatedId) return withNamedLock(rejectionLockKey(r.relatedId), () => sendClaimed(auth, id, edits));
+  return sendClaimed(auth, id, edits);
+}
+
+/** The lock "Send rejection" on an invoice and sending its held letter both take. */
+export const rejectionLockKey = (invoiceId: string) => `ap-rejection:${invoiceId}`;
+
+async function sendClaimed(auth: AuthContext, id: string, edits?: OutboxEditInput) {
+  // Claim it: still waiting (and with someone to send to) → on its way, in one write. Two reviewers pressing
+  // Send together, or Send against Discard, can't both win, so it goes out once (or not at all).
+  const won = await claimed(
+    db.emailOutbox.updateMany({
+      where: { id, status: { in: [...WAITING] }, ...(edits ? {} : { NOT: { to: { isEmpty: true } } }) },
+      data: { status: 'QUEUED', reviewedById: auth.userId, error: null, ...(edits ? { to: edits.to, cc: edits.cc, subject: edits.subject, bodyText: edits.body } : {}) },
+    }),
+  );
+  if (!won) {
+    const now = await db.emailOutbox.findUnique({ where: { id }, select: { status: true, to: true } });
+    if (now && WAITING.includes(now.status as (typeof WAITING)[number]) && !now.to.length) throw badRequest('Add a recipient first.');
+    throw conflict(await goneMessage(id));
+  }
+  // What it says now (with any edits, as claimed).
+  const r = await db.emailOutbox.findUniqueOrThrow({ where: { id } });
   const ok = await deliverRecord(id, {
     fromName: r.fromName,
     replyTo: r.replyTo,
@@ -239,7 +273,8 @@ export async function sendOutbox(auth: AuthContext, id: string, edits?: OutboxEd
 export async function discardOutbox(auth: AuthContext, id: string) {
   const r = await loadOutbox(auth, id);
   if (r.status !== 'REVIEW' && r.status !== 'FAILED') throw conflict('This email has already gone.');
-  await db.emailOutbox.update({ where: { id }, data: { status: 'DISCARDED', reviewedById: auth.userId } });
+  // Only while it is still waiting: a discard that loses to a Send is refused rather than reported as done.
+  if (!(await claimed(db.emailOutbox.updateMany({ where: { id, status: { in: [...WAITING] } }, data: { status: 'DISCARDED', reviewedById: auth.userId } })))) throw conflict(await goneMessage(id));
   await audit(db, auth, 'email.discard', 'EmailOutbox', id, null, { subject: r.subject });
   return { ok: true };
 }

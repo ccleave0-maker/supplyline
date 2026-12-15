@@ -27,6 +27,8 @@ import {
 import { can } from '@supplyline/core/permissions';
 import type { Prisma } from '../generated/prisma/client';
 import { audit } from '../lib/audit';
+import { claimOrConflict, claimed, withNamedLock } from '../lib/claims';
+import { isStale, staleEditMessage } from '../lib/locks';
 import { isAdmin, requirePermission, type AuthContext } from '../lib/auth';
 import { db } from '../lib/db';
 import { env } from '../lib/env';
@@ -39,7 +41,7 @@ import { readInvoice } from './ai';
 import { fileUrl, logoForPdf, saveUpload } from './files';
 import { invoiceWithReports, reportsForPo } from './receiving-report';
 import { fileDocument, jobLabel } from './filing';
-import { discardWaitingEmails, lastTemplatedEmail, sendTemplated } from './mail';
+import { discardWaitingEmails, lastTemplatedEmail, rejectionLockKey, sendTemplated } from './mail';
 import { todayLocal } from './project';
 import { renderRejectionLetterPdf } from '../pdf/rejection-letter-pdf';
 
@@ -209,6 +211,12 @@ async function nameMap(invs: Inv[], extra: string[] = []) {
 
 /** Statuses an invoice can be rejected from (the same list the Reject button uses). */
 const REJECTABLE: ApStatus[] = ['RECEIVED', 'NEEDS_REVIEW', 'ON_HOLD', 'IN_APPROVAL', 'APPROVED'];
+/** Statuses an invoice can be put on hold from (never paid, rejected or replaced). */
+const HOLDABLE: ApStatus[] = ['RECEIVED', 'NEEDS_REVIEW', 'IN_APPROVAL', 'APPROVED'];
+/** Statuses AP can still fix the details in, or send to approval from. */
+const EDITABLE: ApStatus[] = ['RECEIVED', 'NEEDS_REVIEW', 'ON_HOLD'];
+/** Waiting for review: what matching (rematch) may move on. */
+const IN_REVIEW: ApStatus[] = ['RECEIVED', 'NEEDS_REVIEW'];
 
 type ApContact = { id: string; name: string; businessName: string | null; email: string | null; linked: boolean };
 
@@ -336,10 +344,10 @@ async function toDetail(auth: AuthContext, inv: Inv): Promise<ApInvoiceDetail> {
     notes: inv.notes,
     folderState: inv.folderState,
     can: {
-      edit: ap && ['RECEIVED', 'NEEDS_REVIEW', 'ON_HOLD'].includes(inv.status),
-      sendToApproval: ap && ['RECEIVED', 'NEEDS_REVIEW', 'ON_HOLD'].includes(inv.status),
+      edit: ap && EDITABLE.includes(inv.status),
+      sendToApproval: ap && EDITABLE.includes(inv.status),
       reject: ap && REJECTABLE.includes(inv.status),
-      hold: ap && ['RECEIVED', 'NEEDS_REVIEW', 'IN_APPROVAL', 'APPROVED'].includes(inv.status),
+      hold: ap && HOLDABLE.includes(inv.status),
       markPaid: ap && inv.status === 'APPROVED',
       sendRejection: ap && inv.status === 'REJECTED',
       releaseHoldback: ap && n0(inv.holdbackAmount) > 0 && !inv.holdbackReleasedAt && inv.status === 'PAID',
@@ -400,10 +408,14 @@ export async function receiveInvoice(auth: AuthContext, companyId: string, file:
   // Read it with the AI if that's on; otherwise someone types the details in.
   try {
     const r = await readInvoice(auth, file, companyId);
-    await db.$transaction(async (tx) => {
-      await tx.apInvoice.update({
-        where: { id: inv.id },
-        data: {
+    // The invoice is in the inbox while the AI reads it (that can take a while), so someone may have typed the
+    // details in (or moved it on) meanwhile. The reading is applied only if nobody has touched it since it came
+    // in, checked in the same write; otherwise their work stands and only the raw reading is kept.
+    const applied = await db.$transaction(async (tx) => {
+      const untouched = await claimed(
+        tx.apInvoice.updateMany({
+          where: { id: inv.id, status: 'RECEIVED', updatedAt: inv.updatedAt },
+          data: {
           kind: r.documentType === 'CREDIT' ? 'CREDIT' : 'INVOICE',
           vendorName: r.vendorName,
           invoiceNumber: r.invoiceNumber,
@@ -415,15 +427,24 @@ export async function receiveInvoice(auth: AuthContext, companyId: string, file:
           pst: r.pst,
           total: r.total,
           refInvoiceNumber: r.documentType !== 'INVOICE' ? r.refInvoiceNumber : null,
-          readByAi: true,
-          aiRaw: r as unknown as object,
-        },
-      });
+            readByAi: true,
+            aiRaw: r as unknown as object,
+          },
+        }),
+      );
+      if (!untouched) {
+        await tx.apInvoice.update({ where: { id: inv.id }, data: { aiRaw: r as unknown as object } });
+        return false;
+      }
       for (const [i, l] of (r.lines ?? []).entries())
         await tx.apInvoiceLine.create({ data: { invoiceId: inv.id, lineNo: i + 1, description: String(l.description ?? '').slice(0, 500) || `Line ${i + 1}`, qty: l.qty, uom: l.uom, unitPrice: l.unitPrice, amount: l.amount } });
+      return true;
     });
+    // Whoever changed it has already matched it (saving the details re-checks it).
+    if (!applied) return getApInvoice(auth, inv.id);
   } catch (e) {
-    await db.apInvoice.update({ where: { id: inv.id }, data: { matchIssues: [`Not read automatically (${(e as Error).message.slice(0, 120)}). Type in the details.`], status: 'NEEDS_REVIEW' } });
+    // Same rule: a note to type the details in, unless someone already has.
+    await db.apInvoice.updateMany({ where: { id: inv.id, status: 'RECEIVED', updatedAt: inv.updatedAt }, data: { matchIssues: [`Not read automatically (${(e as Error).message.slice(0, 120)}). Type in the details.`], status: 'NEEDS_REVIEW' } });
     return getApInvoice(auth, inv.id);
   }
   await linkRevision(auth, inv.id);
@@ -479,11 +500,13 @@ export async function rematch(auth: AuthContext, id: string) {
   const fresh = await loadRaw(id);
   const p = fresh.purchaseOrder;
   // A complete PO is locked: credits still post, but a new invoice goes to the rejection area to be investigated.
-  if (p?.status === 'CLOSED' && fresh.kind !== 'CREDIT' && ['RECEIVED', 'NEEDS_REVIEW'].includes(fresh.status)) {
+  if (p?.status === 'CLOSED' && fresh.kind !== 'CREDIT' && IN_REVIEW.includes(fresh.status)) {
     const reason = `PO ${p.poNumber} is complete (invoiced in full). A new invoice against it needs investigating — an admin can reopen the PO if it’s genuine.`;
     // The supplier's letter says it in plain words, without our internal note (kept for every resend too).
     const letterReason = `PO ${p.poNumber} is already complete: it has been invoiced in full, so another invoice against it can’t be paid.`;
-    await db.apInvoice.update({ where: { id }, data: { status: 'REJECTED', rejectedReason: reason, letterReason, rejectedAt: new Date() } });
+    // Still waiting for review, checked in the same write (as in reject()): two re-checks at once (or a
+    // re-check and a save) can't both reject it and send the supplier two letters.
+    if (!(await claimed(db.apInvoice.updateMany({ where: { id, status: { in: IN_REVIEW } }, data: { status: 'REJECTED', rejectedReason: reason, letterReason, rejectedAt: new Date() } })))) return;
     await audit(db, auth, 'ap.complete_po_invoice', 'ApInvoice', id, null, { poNumber: p.poNumber });
     await moveFile(id, 'REJECTED');
     await notifyAp(fresh.organizationId, fresh.companyId, `Invoice against complete PO ${p.poNumber}`, reason, apLink(id));
@@ -555,17 +578,27 @@ export async function rematch(auth: AuthContext, id: string) {
     });
     for (const [i, l] of fresh.lines.entries()) await tx.apInvoiceLine.update({ where: { id: l.id }, data: { poLineId: result.lineMatches[i] ?? l.poLineId } });
   });
-  if (['RECEIVED', 'NEEDS_REVIEW'].includes(fresh.status)) {
-    if (result.issues.length) await db.apInvoice.update({ where: { id }, data: { status: 'NEEDS_REVIEW' } });
-    else await startApproval(auth, id);
+  if (IN_REVIEW.includes(fresh.status)) {
+    // Only while it is still waiting for review: never pulls back an invoice someone moved on meanwhile.
+    if (result.issues.length) await db.apInvoice.updateMany({ where: { id, status: { in: IN_REVIEW } }, data: { status: 'NEEDS_REVIEW' } });
+    else await startApproval(auth, id, null, IN_REVIEW);
   }
 }
 
-/** Build the approval chain from the company settings and tell the first approver. */
-async function startApproval(auth: AuthContext, id: string, note?: string | null) {
+/**
+ * Build the approval chain from the company settings and tell the first approver. Only from `from`
+ * (checked in the same write): when two people send it at once, or it moves on meanwhile, the second
+ * gets a 409 (AP pressing Send to approval) or nothing happens (`quiet`, from matching).
+ */
+async function startApproval(auth: AuthContext, id: string, note?: string | null, from: ApStatus[] = EDITABLE, quiet = from === IN_REVIEW) {
   const inv = await loadRaw(id);
   const { s, company } = await settingsFor(inv.companyId);
-  await db.$transaction(async (tx) => {
+  const started = await db.$transaction(async (tx) => {
+    // The claim: the row stays locked until the chain is rebuilt, so a decision can't be wiped by a second start.
+    if (!(await claimed(tx.apInvoice.updateMany({ where: { id, status: { in: from } }, data: { status: 'IN_APPROVAL' } })))) {
+      if (quiet) return false;
+      throw conflict('This invoice has already been sent to approval (or has moved on). Reload the page to see where it is.');
+    }
     await tx.apApproval.deleteMany({ where: { invoiceId: id } });
     const steps: { approverType: string; userId: string | null }[] = [];
     if (s.procurementStep) steps.push({ approverType: 'PROCUREMENT', userId: null });
@@ -574,7 +607,9 @@ async function startApproval(auth: AuthContext, id: string, note?: string | null
     for (const [i, r] of s.sideReviews.entries()) await tx.apApproval.create({ data: { invoiceId: id, kind: 'SIDE', step: i + 1, approverType: r.type, userId: r.userId ?? null } });
     await tx.apInvoice.update({ where: { id }, data: { status: steps.length ? 'IN_APPROVAL' : 'APPROVED', approvedAt: steps.length ? null : new Date(), holdReason: null, ...(note ? { notes: [inv.notes, `Sent to approval: ${note}`].filter(Boolean).join('\n') } : {}) } });
     await audit(tx, auth, 'ap.to_approval', 'ApInvoice', id, null, { steps: steps.length, note });
+    return true;
   });
+  if (!started) return;
   const after = await loadRaw(id);
   if (after.status === 'APPROVED') {
     await moveFile(id, 'APPROVED');
@@ -634,7 +669,7 @@ export async function decide(auth: AuthContext, id: string, input: ApDecisionInp
   const { company } = await settingsFor(inv.companyId);
   if (a.kind === 'SIDE') {
     if (!['REVIEWED', 'FLAGGED'].includes(input.decision)) throw badRequest('Side reviews are “Looks OK” or “Flag a concern”.');
-    await db.apApproval.update({ where: { id: a.id }, data: { decision: input.decision, note: input.note ?? null, decidedById: auth.userId, decidedAt: new Date() } });
+    await claimOrConflict(db.apApproval.updateMany({ where: { id: a.id, decision: 'PENDING' }, data: { decision: input.decision, note: input.note ?? null, decidedById: auth.userId, decidedAt: new Date() } }), 'That step has already been done.');
     if (input.decision === 'FLAGGED') await notifyAp(inv.organizationId, inv.companyId, `Concern flagged on invoice ${inv.invoiceNumber ?? ''}`, `${auth.name}: ${input.note ?? '(no note)'}`, apLink(id));
     await audit(db, auth, 'ap.side_review', 'ApInvoice', id, null, input);
     return getApInvoice(auth, id);
@@ -643,13 +678,19 @@ export async function decide(auth: AuthContext, id: string, input: ApDecisionInp
   if (!['APPROVED', 'PASSED', 'REJECTED', 'HOLD'].includes(input.decision)) throw badRequest('Choose approve, pass, reject or hold.');
   if (input.decision === 'PASSED' && a.approverType !== 'PROCUREMENT') throw badRequest('Only procurement can pass on an invoice.');
   if ((input.decision === 'REJECTED' || input.decision === 'HOLD') && !input.note) throw badRequest('Say why, so AP / the vendor know what to fix.');
-  await db.apApproval.update({ where: { id: a.id }, data: { decision: input.decision, note: input.note ?? null, decidedById: auth.userId, decidedAt: new Date() } });
+  // Record the step only if it is still waiting and the invoice is still in approval, in one write: two people
+  // sharing a step can't both approve it, and an approval can't land on an invoice AP has just rejected.
+  await claimOrConflict(
+    db.apApproval.updateMany({ where: { id: a.id, decision: 'PENDING', invoice: { status: 'IN_APPROVAL' } }, data: { decision: input.decision, note: input.note ?? null, decidedById: auth.userId, decidedAt: new Date() } }),
+    'That step has already been done (or the invoice has moved on). Reload the page to see where it is.',
+  );
   await audit(db, auth, 'ap.decide', 'ApInvoice', id, null, input);
   if (input.decision === 'REJECTED') return reject(auth, id, input.note!);
   if (input.decision === 'HOLD') return hold(auth, id, input.note!);
   const after = await loadRaw(id);
   if (!currentMain(after)) {
-    await db.apInvoice.update({ where: { id }, data: { status: 'APPROVED', approvedAt: new Date() } });
+    // The last step: approved only if it is still in approval (it may have been rejected or held meanwhile).
+    if (!(await claimed(db.apInvoice.updateMany({ where: { id, status: 'IN_APPROVAL' }, data: { status: 'APPROVED', approvedAt: new Date() } })))) return getApInvoice(auth, id);
     await moveFile(id, 'APPROVED');
     await fileApproved(id);
     if (inv.purchaseOrderId) await completeIfConsumed(inv.purchaseOrderId);
@@ -787,14 +828,31 @@ export async function sendRejection(auth: AuthContext, id: string, input: { to?:
   const recipient = await rejectionRecipientFor(inv);
   const to = input.to ?? recipient?.email;
   if (!to) throw badRequest('Add the supplier’s email address in Contacts, or type an email address.');
-  // Pressed by a person who saw where it goes (or typed the address): no further check needed.
-  const state = await sendRejectionLetter(auth, id, { to: { email: to, name: input.to && input.to !== recipient?.email ? null : (recipient?.name ?? null) } });
+  // One at a time per invoice (sending its held letter from Emails to review waits here too), and not the same
+  // letter to the same address twice in a few minutes: a second press, or a colleague pressing it too, is refused.
+  const state = await withNamedLock(rejectionLockKey(id), async () => {
+    const now = await loadRaw(id);
+    if (now.status !== 'REJECTED') throw conflict('Only rejected invoices.');
+    const since = new Date(Date.now() - RESEND_GAP_MINUTES * 60_000);
+    const just = await db.emailOutbox.findFirst({
+      where: { relatedType: 'ap_invoice', relatedId: id, templateKey: 'AP_REJECTION', status: { in: ['QUEUED', 'SENT'] }, to: { has: to.trim().toLowerCase() }, OR: [{ createdAt: { gte: since } }, { sentAt: { gte: since } }] },
+      select: { id: true },
+    });
+    if (just) throw conflict(`The rejection letter was sent to ${to} a moment ago. To send it again, wait a few minutes (or send it to a different address).`);
+    // Pressed by a person who saw where it goes (or typed the address): no further check needed.
+    return sendRejectionLetter(auth, id, { to: { email: to, name: input.to && input.to !== recipient?.email ? null : (recipient?.name ?? null) } });
+  });
   await audit(db, auth, 'ap.rejection_send', 'ApInvoice', id, null, { to, state });
   return getApInvoice(auth, id);
 }
 
+/** "Send rejection" to the same address again within this many minutes is taken as a second press. */
+const RESEND_GAP_MINUTES = 5;
+
 async function hold(auth: AuthContext, id: string, reason: string) {
-  await db.apInvoice.update({ where: { id }, data: { status: 'ON_HOLD', holdReason: reason } });
+  // Only from a status that can be held, checked in the same write: a page opened before the invoice was paid
+  // (or rejected, or replaced by a revision) can't pull it back into approval.
+  await claimOrConflict(db.apInvoice.updateMany({ where: { id, status: { in: HOLDABLE } }, data: { status: 'ON_HOLD', holdReason: reason } }), 'This invoice can’t be put on hold now (it’s already paid, rejected or replaced). Reload the page to see where it is.');
   await audit(db, auth, 'ap.hold', 'ApInvoice', id, null, { reason });
   await moveFile(id, 'ON_HOLD');
   return getApInvoice(auth, id);
@@ -806,11 +864,11 @@ export async function apAction(auth: AuthContext, id: string, input: ApActionInp
   const inv = await load(auth, id);
   switch (input.action) {
     case 'REMATCH':
-      if (!['RECEIVED', 'NEEDS_REVIEW'].includes(inv.status)) throw conflict('Only invoices waiting for review can be re-checked.');
+      if (!IN_REVIEW.includes(inv.status)) throw conflict('Only invoices waiting for review can be re-checked.');
       await rematch(auth, id);
       break;
     case 'SEND_TO_APPROVAL':
-      if (!['RECEIVED', 'NEEDS_REVIEW', 'ON_HOLD'].includes(inv.status)) throw conflict('This invoice is already past review.');
+      if (!EDITABLE.includes(inv.status)) throw conflict('This invoice is already past review.');
       if (inv.matchIssues.length && !input.note) throw badRequest('It doesn’t match the PO — add a note saying why it can go ahead anyway.');
       await startApproval(auth, id, input.note);
       break;
@@ -819,20 +877,25 @@ export async function apAction(auth: AuthContext, id: string, input: ApActionInp
       if (!input.note) throw badRequest('Say why it’s rejected (this goes to the vendor).');
       return reject(auth, id, input.note);
     case 'HOLD':
+      if (!HOLDABLE.includes(inv.status)) throw conflict('This invoice can’t be put on hold now (it’s already paid, rejected or replaced). Reload the page to see where it is.');
       if (!input.note) throw badRequest('Say what information is needed.');
       return hold(auth, id, input.note);
     case 'RELEASE_HOLD':
       if (inv.status !== 'ON_HOLD') throw conflict('This invoice isn’t on hold.');
-      await db.apInvoice.update({ where: { id }, data: { status: 'NEEDS_REVIEW', holdReason: null } });
+      await claimOrConflict(db.apInvoice.updateMany({ where: { id, status: 'ON_HOLD' }, data: { status: 'NEEDS_REVIEW', holdReason: null } }), 'This invoice isn’t on hold any more. Reload the page to see where it is.');
       await rematch(auth, id);
       break;
     case 'MARK_PAID':
       if (inv.status !== 'APPROVED') throw conflict('Only approved invoices can be paid.');
-      await db.apInvoice.update({ where: { id }, data: { status: 'PAID', paidAt: toDate(input.paidOn) ?? toDate(todayLocal()), paymentRef: input.paymentRef ?? null } });
+      // Still approved at the moment it's marked paid (not rejected meanwhile), and only once.
+      await claimOrConflict(db.apInvoice.updateMany({ where: { id, status: 'APPROVED' }, data: { status: 'PAID', paidAt: toDate(input.paidOn) ?? toDate(todayLocal()), paymentRef: input.paymentRef ?? null } }), 'This invoice is no longer approved (it may have been paid or rejected). Reload the page to see where it is.');
       break;
     case 'RELEASE_HOLDBACK':
       if (!n0(inv.holdbackAmount) || inv.holdbackReleasedAt) throw conflict('No holdback to release on this invoice.');
-      await db.apInvoice.update({ where: { id }, data: { holdbackReleasedAt: new Date(), notes: [inv.notes, `Holdback ${money(n(inv.holdbackAmount))} released${input.paymentRef ? ` (${input.paymentRef})` : ''}`].filter(Boolean).join('\n') } });
+      await claimOrConflict(
+        db.apInvoice.updateMany({ where: { id, holdbackReleasedAt: null }, data: { holdbackReleasedAt: new Date(), notes: [inv.notes, `Holdback ${money(n(inv.holdbackAmount))} released${input.paymentRef ? ` (${input.paymentRef})` : ''}`].filter(Boolean).join('\n') } }),
+        'The holdback on this invoice has already been released.',
+      );
       break;
   }
   await audit(db, auth, `ap.${input.action.toLowerCase()}`, 'ApInvoice', id, null, input);
@@ -840,14 +903,19 @@ export async function apAction(auth: AuthContext, id: string, input: ApActionInp
 }
 
 /** AP fixes the details (after a bad read, or before re-checking). */
-export async function editApInvoice(auth: AuthContext, id: string, input: ApInvoiceEditInput) {
+export async function editApInvoice(auth: AuthContext, id: string, input: ApInvoiceEditInput & { baseUpdatedAt?: string | null }) {
   requirePermission(auth, 'ap:work');
   const inv = await load(auth, id);
-  if (!['RECEIVED', 'NEEDS_REVIEW', 'ON_HOLD'].includes(inv.status)) throw conflict('This invoice is already in approval or done.');
-  const { lines, invoiceDate, dueDate, ...rest } = input;
-  await db.$transaction(async (tx) => {
-    await tx.apInvoice.update({
-      where: { id },
+  if (!EDITABLE.includes(inv.status)) throw conflict('This invoice is already in approval or done.');
+  const { lines, invoiceDate, dueDate, baseUpdatedAt, ...rest } = input;
+  const status = await db.$transaction(async (tx) => {
+    // Still editable, checked in the same write (it locks the row until the lines are replaced), so a save
+    // can't land on an invoice someone has just sent to approval, or mix with the AI's reading of it.
+    const now = await tx.apInvoice.findUniqueOrThrow({ where: { id }, select: { status: true, updatedAt: true } });
+    // A screen that sends the version it loaded is told when someone else saved in between.
+    if (isStale(now.updatedAt, baseUpdatedAt)) throw conflict(staleEditMessage('invoice'));
+    const editable = await tx.apInvoice.updateMany({
+      where: { id, status: { in: EDITABLE }, updatedAt: now.updatedAt },
       data: {
         ...rest,
         ...(invoiceDate !== undefined ? { invoiceDate: toDate(invoiceDate) } : {}),
@@ -855,14 +923,16 @@ export async function editApInvoice(auth: AuthContext, id: string, input: ApInvo
         ...(rest.vendorName !== undefined ? { vendorId: null } : {}),
       },
     });
+    if (!editable.count) throw conflict(EDITABLE.includes(now.status) ? staleEditMessage('invoice') : 'This invoice is already in approval or done.');
     if (lines) {
       await tx.apInvoiceLine.deleteMany({ where: { invoiceId: id } });
       for (const [i, l] of lines.entries()) await tx.apInvoiceLine.create({ data: { invoiceId: id, lineNo: i + 1, description: l.description, qty: l.qty ?? null, uom: l.uom ?? null, unitPrice: l.unitPrice ?? null, amount: l.amount ?? null, poLineId: l.poLineId ?? null } });
     }
-    await audit(tx, auth, 'ap.edit', 'ApInvoice', id, null, input);
+    await audit(tx, auth, 'ap.edit', 'ApInvoice', id, null, { ...rest, invoiceDate, dueDate, lines });
+    return now.status;
   });
   if (input.refInvoiceNumber) await linkRevision(auth, id);
-  if (inv.status !== 'ON_HOLD') await rematch(auth, id);
+  if (status !== 'ON_HOLD') await rematch(auth, id);
   return getApInvoice(auth, id);
 }
 

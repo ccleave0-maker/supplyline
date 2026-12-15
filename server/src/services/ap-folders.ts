@@ -33,8 +33,33 @@ export function isSystemAuth(auth: Pick<AuthContext, 'sessionId'>): boolean {
   return auth.sessionId === 'ap-folder';
 }
 
-/** Look in every company's AP inbox folder once. Returns how many invoices came in. */
-export async function scanApFolders(onlyOrgId?: string): Promise<{ imported: number; problems: string[] }> {
+type ScanResult = { imported: number; problems: string[] };
+/** The scan running now (or waiting its turn); scans run one after another, never on top of each other. */
+let queue: Promise<unknown> = Promise.resolve();
+/** The full (every organization) scan running or waiting, if there is one: the timer joins it rather than adding another. */
+let fullScan: Promise<ScanResult> | null = null;
+
+/**
+ * Look in every company's AP inbox folder once (or one organization's, for "Check the folder now").
+ * Returns how many invoices came in. A scan can take longer than the 2 minutes between timed scans
+ * (each invoice is read by the AI), so scans take turns: two scans can't both bring in the same file
+ * before either has saved it. A timed scan while one is already running or waiting just joins it.
+ */
+export function scanApFolders(onlyOrgId?: string): Promise<ScanResult> {
+  if (!onlyOrgId && fullScan) return fullScan;
+  const run = queue.then(() => scanOnce(onlyOrgId));
+  queue = run.catch(() => undefined);
+  if (!onlyOrgId) {
+    fullScan = run;
+    const done = () => {
+      if (fullScan === run) fullScan = null;
+    };
+    run.then(done, done);
+  }
+  return run;
+}
+
+async function scanOnce(onlyOrgId?: string): Promise<ScanResult> {
   const companies = await db.company.findMany({ where: onlyOrgId ? { organizationId: onlyOrgId } : {}, select: { id: true, name: true, organizationId: true, settings: true } });
   let imported = 0;
   const found: string[] = [];
