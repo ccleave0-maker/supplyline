@@ -70,6 +70,8 @@ export const poInput = z
     /** The job's project documents to attach (added at the end of the PO); leave out to keep what's there */
     documentIds: z.array(idSchema).max(30).optional(),
     lines: z.array(poLineInput).min(1, 'Add at least one line').max(300),
+    /** Editing: the PO's `version` when the editor opened it. The save is refused if someone changed the PO since (older screens send nothing). */
+    baseVersion: z.string().max(64).optional(),
   })
   .superRefine((v, ctx) => {
     if (!v.siteId && !v.equipmentId) ctx.addIssue({ code: 'custom', path: ['siteId'], message: 'Choose the job / project or the piece of equipment this PO is for' });
@@ -179,6 +181,8 @@ export interface PoDetail extends PoSummary {
   documents: { id: string; linkName: string; url: string }[];
   /** Edits after it was committed (0 = none) */
   revision: number;
+  /** What the editor opened (send it back as `baseVersion` when saving): changes when the PO's header or lines change */
+  version?: string;
   completedAt: string | null;
 }
 
@@ -188,7 +192,12 @@ export const poIssueInput = z.object({ emailVendor: z.boolean().optional() });
 /** Admin only: issue (and number) a PO without emailing the supplier, with the reason why. */
 export const poIssueWithoutEmailInput = z.object({ reason: z.string().trim().min(5, 'Give the reason (at least 5 characters)').max(500) });
 export type PoIssueWithoutEmailInput = z.infer<typeof poIssueWithoutEmailInput>;
-export const poApprovalInput = z.object({ approve: z.boolean(), note: optionalText });
+export const poApprovalInput = z.object({
+  approve: z.boolean(),
+  note: optionalText,
+  /** Approving: the PO's `version` the approver was shown. Refused if the PO changed since (older screens send nothing). */
+  version: z.string().max(64).optional(),
+});
 export type PoApprovalInput = z.infer<typeof poApprovalInput>;
 
 export interface PoDashboard {
