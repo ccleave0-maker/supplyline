@@ -181,6 +181,18 @@ function ActionRow({ a, onDone }: { a: ActionItemView; onDone?: (a: ActionItemVi
   );
 }
 
+/** The editable parts of a meeting, as this device last had them from the server. */
+interface Synced {
+  steps: MeetingStepState[];
+  attendees: MeetingAttendee[];
+  summary: string;
+  transcript: string;
+}
+const syncedOf = (d: MeetingDetail): Synced => ({ steps: d.steps, attendees: d.attendees, summary: d.summary ?? '', transcript: d.transcript ?? '' });
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const sameStep = (a: MeetingStepState, b: MeetingStepState) => a.notes === b.notes && sameJson([...a.checked].sort(), [...b.checked].sort());
+const stepUpdate = (s: MeetingStepState) => ({ key: s.key, notes: s.notes, checked: s.checked });
+
 export function MeetingRunScreen() {
   const params = useSearchParams();
   const id = params.get('id') ?? '';
@@ -198,6 +210,9 @@ export function MeetingRunScreen() {
   const [msg, setMsg] = useState('');
   const [emailMinutes, setEmailMinutes] = useState(true);
   const dirty = useRef(false);
+  // What this device last had from the server. Saves send only what differs from it (with it, so
+  // the server keeps what another device changed meanwhile, e.g. transcript added on a phone).
+  const synced = useRef<Synced | null>(null);
 
   const take = useCallback((d: MeetingDetail) => {
     setM(d);
@@ -206,6 +221,7 @@ export function MeetingRunScreen() {
     setAttendees(d.attendees);
     setSummary(d.summary ?? '');
     setTranscript(d.transcript ?? '');
+    synced.current = syncedOf(d);
     dirty.current = false;
   }, []);
   useEffect(() => {
@@ -214,14 +230,38 @@ export function MeetingRunScreen() {
 
   const save = useAction(async (extra: { currentStep?: number } = {}) => {
     if (!m) return;
+    const was = synced.current ?? syncedOf(m);
+    const sent: Synced = { steps, attendees, summary, transcript };
+    const changedSteps = steps.filter((s) => {
+      const o = was.steps.find((x) => x.key === s.key);
+      return !o || !sameStep(o, s);
+    });
+    const peopleChanged = !sameJson(attendees, was.attendees);
     const d = await api.meetings.update(m.id, {
       ...extra,
-      attendees: attendees.map((a) => ({ ...a, userId: a.userId ?? null })),
-      steps: steps.map((s) => ({ key: s.key, notes: s.notes, checked: s.checked })),
-      summary: summary || null,
-      transcript: transcript || null,
+      ...(peopleChanged ? { attendees: attendees.map((a) => ({ ...a, userId: a.userId ?? null })) } : {}),
+      ...(changedSteps.length ? { steps: changedSteps.map(stepUpdate) } : {}),
+      ...(summary !== was.summary ? { summary: summary || null } : {}),
+      ...(transcript !== was.transcript ? { transcript: transcript || null } : {}),
+      base: {
+        ...(peopleChanged ? { attendees: was.attendees.map((a) => ({ ...a, userId: a.userId ?? null })) } : {}),
+        steps: was.steps.filter((o) => changedSteps.some((s) => s.key === o.key)).map(stepUpdate),
+        summary: was.summary || null,
+        transcript: was.transcript || null,
+      },
     });
     setM(d);
+    // Take the saved copy (others' changes included) wherever nothing was typed while saving.
+    const now = syncedOf(d);
+    synced.current = now;
+    setSteps((cur) => cur.map((s) => {
+      const before = sent.steps.find((x) => x.key === s.key);
+      const saved = now.steps.find((x) => x.key === s.key);
+      return before && saved && sameStep(before, s) ? { ...s, notes: saved.notes, checked: saved.checked } : s;
+    }));
+    setAttendees((cur) => (sameJson(cur, sent.attendees) ? now.attendees : cur));
+    setSummary((cur) => (cur === sent.summary ? now.summary : cur));
+    setTranscript((cur) => (cur === sent.transcript ? now.transcript : cur));
     dirty.current = false;
   });
   const go = (i: number) => {
@@ -236,7 +276,12 @@ export function MeetingRunScreen() {
   const onPiece = useCallback(
     async (blob: Blob, n: number) => {
       const r = await api.meetings.audio(id, blob, `meeting-part-${n}.webm`);
-      if (r.text) setTranscript((t) => [t, r.text].filter(Boolean).join('\n\n'));
+      if (!r.text) return;
+      const text = r.text.trim();
+      const add = (t: string) => (t.endsWith(text) ? t : [t, text].filter(Boolean).join('\n\n'));
+      // The server added it too, so it isn't a change made on this device.
+      if (synced.current) synced.current = { ...synced.current, transcript: add(synced.current.transcript) };
+      setTranscript(add);
     },
     [api, id],
   );

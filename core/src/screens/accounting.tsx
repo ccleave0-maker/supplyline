@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
+import { offlineCopyAt, OFFLINE_EDIT_MESSAGE } from '../api-client';
 import { taxProfile } from '../domain/tax';
 import { formatCad } from '../domain/inventory';
 import {
@@ -15,6 +16,8 @@ import {
   type ArState,
   type CustomerInput,
   type CustomerItem,
+  type JobBudgetInput,
+  type SubHoldbackInput,
 } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
@@ -44,12 +47,22 @@ export function AccountingSettingsScreen() {
   const [s, setS] = useState<AccountingSettings>(DEFAULT_ACCOUNTING);
   const [payDays, setPayDays] = useState('15, 31');
   const [saved, setSaved] = useState('');
+  // Which company the form was filled for. After picking another company the form still holds the
+  // last one's settings until the new ones arrive, so saving waits for them.
+  const [formFor, setFormFor] = useState<string | null>(null);
+  // Filled from the copy saved on this device (no signal): saving it could undo newer changes.
+  const offline = offlineCopyAt(loaded.data) != null;
+  const ready = formFor === companyId && !offline;
   useEffect(() => {
     if (!loaded.data) return;
     setS(loaded.data);
     setPayDays(loaded.data.payDays.join(', '));
+    setFormFor(companyId); // useAsync only hands over the latest load, which is for this company
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded.data]);
   const save = useAction(async () => {
+    if (offline) throw new Error(OFFLINE_EDIT_MESSAGE);
+    if (!ready) throw new Error('This company’s settings haven’t loaded yet. Wait a moment, or reload the page.');
     const days = payDays.split(/[,\s]+/).map((x) => Number(x)).filter((x) => x >= 1 && x <= 31);
     if (!days.length) throw new Error('Enter at least one pay day (1–31; 31 = month end).');
     await api.ap.saveSettings(companyId, { ...s, payDays: days });
@@ -68,6 +81,7 @@ export function AccountingSettingsScreen() {
       <PageHeader back={paths.ap()} title="AP & billing settings" subtitle="Who approves vendor invoices, when you pay, the network folders, and customer invoice numbers." />
       {me.companies.length > 1 && <SelectField label="Company" value={companyId} onChange={(e) => setCompanyId(e.target.value)} options={me.companies.map((c) => ({ value: c.id, label: c.name }))} />}
       <ErrorBanner error={loaded.error || save.error || check.error} />
+      {offline ? <Notice tone="warn">{OFFLINE_EDIT_MESSAGE}</Notice> : !ready && !loaded.error && <Notice>Loading this company’s settings…</Notice>}
       {saved && <Notice tone={saved === 'Saved.' ? 'ok' : 'warn'}>{saved}</Notice>}
 
       <Card title="Approving vendor invoices">
@@ -163,7 +177,7 @@ export function AccountingSettingsScreen() {
         </div>
       </Card>
       <div>
-        <Button busy={save.busy} onClick={() => void save.run()}>
+        <Button busy={save.busy} disabled={!ready} onClick={() => void save.run()}>
           Save settings
         </Button>
       </div>
@@ -669,8 +683,10 @@ export function SubHoldbackCard({ siteId }: { siteId: string }) {
   const [editing, setEditing] = useState(false);
   const [def, setDef] = useState('');
   const [over, setOver] = useState<{ contactId: string; pct: string }[]>([]);
+  // The setup as it was when "Set up" was pressed, so the server saves only what changed here.
+  const [base, setBase] = useState<SubHoldbackInput['base']>(undefined);
   const save = useAction(async () => {
-    await api.projectMoney.saveHoldback(siteId, { defaultPct: def.trim() ? Number(def) : null, overrides: over.filter((o) => o.contactId && o.pct.trim()).map((o) => ({ contactId: o.contactId, pct: Number(o.pct) })) });
+    await api.projectMoney.saveHoldback(siteId, { defaultPct: def.trim() ? Number(def) : null, overrides: over.filter((o) => o.contactId && o.pct.trim()).map((o) => ({ contactId: o.contactId, pct: Number(o.pct) })), base });
     setEditing(false);
     await data.reload();
   });
@@ -687,6 +703,7 @@ export function SubHoldbackCard({ siteId }: { siteId: string }) {
             onClick={() => {
               setDef(d.defaultPct == null ? '' : String(d.defaultPct));
               setOver(d.overrides.map((o) => ({ contactId: o.contactId, pct: String(o.pct) })));
+              setBase({ defaultPct: d.defaultPct, overrides: d.overrides.map((o) => ({ contactId: o.contactId, pct: o.pct })) });
               setEditing(true);
             }}
           >
@@ -750,8 +767,10 @@ export function BudgetCard({ siteId }: { siteId: string }) {
   const { api } = useAuthed();
   const data = useAsync(() => api.projectMoney.budget(siteId), [api, siteId]);
   const [editing, setEditing] = useState<{ costCode: string; amount: string }[] | null>(null);
+  // The budget as it was when "Edit budget" was pressed, so the server saves only the rows changed here.
+  const [base, setBase] = useState<JobBudgetInput['base']>(undefined);
   const save = useAction(async () => {
-    await api.projectMoney.saveBudget(siteId, { rows: (editing ?? []).filter((r) => r.costCode.trim()).map((r) => ({ costCode: r.costCode.trim(), amount: Number(r.amount.replace(/[$,]/g, '')) || 0 })) });
+    await api.projectMoney.saveBudget(siteId, { rows: (editing ?? []).filter((r) => r.costCode.trim()).map((r) => ({ costCode: r.costCode.trim(), amount: Number(r.amount.replace(/[$,]/g, '')) || 0 })), base });
     setEditing(null);
     await data.reload();
   });
@@ -763,7 +782,14 @@ export function BudgetCard({ siteId }: { siteId: string }) {
       actions={
         d?.canEdit &&
         !editing && (
-          <Button variant="secondary" onClick={() => setEditing(d.rows.filter((r) => r.costCode !== 'Uncoded').map((r) => ({ costCode: r.costCode, amount: r.budget ? String(r.budget) : '' })))}>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              const rows = d.rows.filter((r) => r.costCode !== 'Uncoded');
+              setBase(rows.map((r) => ({ costCode: r.costCode, amount: r.budget })));
+              setEditing(rows.map((r) => ({ costCode: r.costCode, amount: r.budget ? String(r.budget) : '' })));
+            }}
+          >
             Edit budget
           </Button>
         )

@@ -7,6 +7,7 @@ import { audit } from '../lib/audit';
 import { accessOf, requirePermission, type AuthContext } from '../lib/auth';
 import { db } from '../lib/db';
 import { badRequest, conflict, notFound } from '../lib/errors';
+import { setOrgSetting } from '../lib/settings';
 
 /** The organization's settings JSON (empty object when unset). */
 export async function orgSettings(orgId: string) {
@@ -21,8 +22,7 @@ export async function getAccessSettings(auth: AuthContext): Promise<AccessSettin
 
 export async function saveAccessSettings(auth: AuthContext, input: AccessSettings) {
   requirePermission(auth, 'org:manage');
-  const s = await orgSettings(auth.orgId);
-  await db.organization.update({ where: { id: auth.orgId }, data: { settings: { ...s, access: input } as Prisma.InputJsonValue } });
+  await setOrgSetting(db, auth.orgId, 'access', input);
   await audit(db, auth, 'org.access_settings', 'Organization', auth.orgId, null, input);
   return input;
 }
@@ -50,8 +50,7 @@ export async function saveNavSettings(auth: AuthContext, input: NavSettings) {
   requirePermission(auth, 'org:manage');
   const ids = input.groups.map((g) => g.id);
   if (new Set(ids).size !== ids.length) throw badRequest('Two menu areas have the same id.');
-  const s = await orgSettings(auth.orgId);
-  await db.organization.update({ where: { id: auth.orgId }, data: { settings: { ...s, nav: input } as Prisma.InputJsonValue } });
+  await setOrgSetting(db, auth.orgId, 'nav', input);
   await audit(db, auth, 'org.nav_settings', 'Organization', auth.orgId, null, input);
   return input;
 }

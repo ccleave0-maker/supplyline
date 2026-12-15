@@ -616,7 +616,9 @@ class SampleBuilder {
         const found = await find();
         if (found) return found;
         await assignPo(this.auth, orderId, { poNumber: '', poNumberAuto: true, vendorName, vendorEta: eta, yardId: this.yard.id, lines });
-        return (await find())!;
+        const made = (await find())!;
+        await this.quietPo(made);
+        return made;
       });
     const form = await db.orderForm.findUniqueOrThrow({ where: { id: orderId }, select: { companyId: true, site: { select: { jobNumber: true } } } });
     const ols = await db.orderLine.findMany({ where: { id: { in: lines.map((l) => l.lineId) } }, select: { id: true, description: true, uom: true } });
@@ -690,6 +692,7 @@ class SampleBuilder {
     if (!opts.draft)
       await this.step(`${key}:issue`, async () => {
         if ((await db.purchaseOrder.findUniqueOrThrow({ where: { id }, select: { status: true } })).status === 'DRAFT') await issuePo(this.auth, id, { emailVendor: true });
+        await this.quietPo(id);
         return true;
       });
     return id;
@@ -752,6 +755,7 @@ class SampleBuilder {
         ],
         lines: lots.map((l) => ({ lotId: l.lotId, qty: l.qty, pickupKey: 'p', dropKey: 'd' })),
       });
+      await this.quietBols([b.id]);
       return b.id;
     });
     if (!id) return null;
@@ -1315,9 +1319,26 @@ class SampleBuilder {
     const today = new Date(`${this.today}T00:00:00Z`);
     const poIds = (await db.auditLog.findMany({ where: { organizationId: this.orgId, entityType: 'PurchaseOrder', action: { in: PO_CREATED }, clientApp: SAMPLE_CLIENT }, select: { entityId: true } })).map((r) => r.entityId);
     const bolIds = (await db.auditLog.findMany({ where: { organizationId: this.orgId, entityType: 'BillOfLading', action: { in: BOL_CREATED }, clientApp: SAMPLE_CLIENT }, select: { entityId: true } })).map((r) => r.entityId);
-    const pos = await db.purchaseOrder.findMany({ where: { id: { in: poIds }, organizationId: this.orgId, status: 'ISSUED', expectedDate: { lte: today } }, select: { id: true, expectedDate: true } });
-    for (const p of pos)
-      await db.purchaseOrder.update({ where: { id: p.id }, data: { chasedForDate: p.expectedDate, ...(p.expectedDate! < today ? { overdueNotifiedAt: now } : {}) } });
+    const pos = await db.purchaseOrder.findMany({ where: { id: { in: poIds }, organizationId: this.orgId, status: 'ISSUED', expectedDate: { lte: today } }, select: { id: true } });
+    for (const p of pos) await this.quietPo(p.id, now);
+    await this.quietBols(bolIds, now);
+  }
+
+  /**
+   * One sample PO marked as already chased (and told overdue), if it is issued and already due.
+   * Done in the step that issues it, not only at the end: the hourly follow-up job runs while the
+   * sample data is still being made (or straight after a restart part-way through), and would
+   * otherwise email the vendor and the yard about it. quietFollowUps repeats it as a safety net.
+   */
+  private async quietPo(id: string, now = new Date()) {
+    const today = new Date(`${this.today}T00:00:00Z`);
+    const p = await db.purchaseOrder.findFirst({ where: { id, organizationId: this.orgId, status: 'ISSUED', expectedDate: { lte: today } }, select: { expectedDate: true } });
+    if (p) await db.purchaseOrder.update({ where: { id }, data: { chasedForDate: p.expectedDate, ...(p.expectedDate! < today ? { overdueNotifiedAt: now } : {}) } });
+  }
+
+  /** Sample loads' stops that are already due, marked as reminded (see quietPo). */
+  private async quietBols(bolIds: string[], now = new Date()) {
+    const today = new Date(`${this.today}T00:00:00Z`);
     await db.bolStop.updateMany({ where: { bolId: { in: bolIds }, bol: { organizationId: this.orgId }, reminderSentAt: null, plannedDate: { lte: today } }, data: { reminderSentAt: now } });
   }
 }

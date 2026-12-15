@@ -12,6 +12,7 @@ import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
 import { env } from '../lib/env';
 import { conflict, notFound } from '../lib/errors';
+import { setCompanySetting } from '../lib/settings';
 import { assertCompanyAccessible } from './access';
 import { saveUpload } from './files';
 import { buildMe, toCompanySummary } from './me';
@@ -58,9 +59,10 @@ export async function updateCompany(auth: AuthContext, id: string, input: Compan
     if (clash) throw conflict(`Company code ${input.code} is already used.`);
   }
   const { priceRoles, ...fields } = input;
-  const settings = priceRoles ? { ...((before.settings as Record<string, unknown>) ?? {}), priceRoles: [...new Set(priceRoles)] } : undefined;
   return db.$transaction(async (tx) => {
-    const c = await tx.company.update({ where: { id }, data: { ...fields, ...(settings ? { settings } : {}) } });
+    // Only the priceRoles key is written, so other settings saved meanwhile are kept.
+    if (priceRoles) await setCompanySetting(tx, id, 'priceRoles', [...new Set(priceRoles)]);
+    const c = await tx.company.update({ where: { id }, data: fields });
     await audit(tx, auth, 'company.update', 'Company', id, { name: before.name, code: before.code, themeColor: before.themeColor }, input);
     return toCompanySummary(c);
   });

@@ -25,6 +25,27 @@ function tag(token: string | null) {
   return (h >>> 0).toString(36);
 }
 
+/** Answers that came from an offline copy, with when that copy was saved (see offlineCopyAt). */
+const copies = new WeakMap<object, number>();
+
+/** Marks a parsed answer as an offline copy saved at `at`. */
+export function markOfflineCopy<T>(value: T, at: number): T {
+  if (value && typeof value === 'object') copies.set(value as object, at);
+  return value;
+}
+
+/**
+ * When `value` was served from the copy saved on this device because there was no signal: the
+ * time that copy was saved (ms), else null. Editors that save whole lists use it to refuse to
+ * fill a form from an old copy, which would put old data over other people's newer changes.
+ */
+export function offlineCopyAt(value: unknown): number | null {
+  return value && typeof value === 'object' ? (copies.get(value as object) ?? null) : null;
+}
+
+/** The plain words an editor shows when its data came from an offline copy. */
+export const OFFLINE_EDIT_MESSAGE = 'This was opened from the copy saved on this device (no signal), so it may be out of date. Reconnect and reload before making changes.';
+
 export function offlineKey(token: string | null, path: string) {
   return `${PREFIX}${tag(token)}:${path}`;
 }

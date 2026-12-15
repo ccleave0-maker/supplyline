@@ -9,6 +9,7 @@ import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
 import { db } from '../lib/db';
 import { badRequest } from '../lib/errors';
+import { setCompanySetting } from '../lib/settings';
 import { accessibleCompanyIds, assertCompanyAccessible, siteWhereFor } from './access';
 import { saveUpload } from './files';
 
@@ -256,7 +257,7 @@ export async function saveAppearance(auth: AuthContext, companyId: string, input
     backgroundFileId = asset.id;
   }
   const appearance: AppearanceStored = { backgroundFileId, fade: input.fade, decal: input.decal };
-  await db.company.update({ where: { id: companyId }, data: { settings: { ...settings, appearance } } });
+  await setCompanySetting(db, companyId, 'appearance', appearance);
   await audit(db, auth, 'company.appearance', 'Company', companyId, prev, appearance);
   return { ok: true };
 }

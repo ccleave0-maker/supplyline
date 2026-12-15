@@ -118,14 +118,16 @@ describe('security alerts from the audit trail', () => {
     const o = await makeOrg();
     const { auth: admin } = await makeUser(o.org.id, ['ADMIN'], null);
     await db.auditLog.create({ data: { organizationId: o.org.id, userId: admin.userId, action: 'org.nav_settings', entityType: 'Organization', entityId: o.org.id } });
-    await runSecurityAlerts(); // first run sets the starting point
+    // The alerts only look at rows over 30 seconds old, so the test runs them "a minute later".
+    const later = () => new Date(Date.now() + 60_000);
+    await runSecurityAlerts(later()); // first run sets the starting point
     await saveSecuritySettings(admin, { ...DEFAULT_SECURITY, mfaEveryone: true });
     await db.auditLog.create({ data: { organizationId: o.org.id, userId: admin.userId, action: 'user.update', entityType: 'User', entityId: 'x', before: { roles: ['SITE'] }, after: { roles: ['ADMIN'] } } });
     const events = await securityEvents(admin);
     expect(events.map((e) => e.action)).toEqual(expect.arrayContaining(['admin.granted', 'security.settings']));
-    expect(await runSecurityAlerts()).toBeGreaterThanOrEqual(2);
+    expect(await runSecurityAlerts(later())).toBeGreaterThanOrEqual(2);
     expect(await db.notification.count({ where: { userId: admin.userId, type: 'SECURITY' } })).toBe(1);
-    expect(await runSecurityAlerts()).toBe(0); // not twice
+    expect(await runSecurityAlerts(later())).toBe(0); // not twice
   });
 });
 

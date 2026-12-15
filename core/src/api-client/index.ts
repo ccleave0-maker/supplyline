@@ -229,9 +229,9 @@ import type {
   UserUpdateInput,
 } from '../models';
 
-import { clearOffline, offlineKey, onOfflineChange, readOffline, saveOffline, setOffline, shouldCache } from './offline';
+import { clearOffline, markOfflineCopy, offlineKey, onOfflineChange, readOffline, saveOffline, setOffline, shouldCache } from './offline';
 
-export { clearOffline } from './offline';
+export { clearOffline, offlineCopyAt, OFFLINE_EDIT_MESSAGE } from './offline';
 
 export const API_VERSION = 'v1';
 
@@ -298,7 +298,7 @@ export function createApi(opts: ApiClientOptions) {
       // No connection: open the copy saved the last time this was seen (read-only).
       const saved = cacheKey ? readOffline(cacheKey) : null;
       setOffline({ savedAt: saved?.at ?? null });
-      if (saved) return JSON.parse(saved.text) as T;
+      if (saved) return markOfflineCopy(JSON.parse(saved.text) as T, saved.at);
       throw new ApiError(0, 'network', method === 'GET' ? "You're offline and this hasn't been opened on this device before." : "Can't reach Bowron. Check your connection and try again — nothing was saved.");
     }
     setOffline(null);

@@ -279,6 +279,16 @@ export const subHoldbackInput = z.object({
   /** Default % held back on every subcontractor invoice for this job (empty = none) */
   defaultPct: z.number().min(0).max(50).nullable(),
   overrides: z.array(z.object({ contactId: idSchema, pct: z.number().min(0).max(50) })).max(100),
+  /**
+   * The setup as the screen loaded it. With it, the server applies only what this person changed,
+   * so a colleague's change saved meanwhile is kept (or reported as a clash). Older apps send none.
+   */
+  base: z
+    .object({
+      defaultPct: z.number().min(0).max(50).nullable(),
+      overrides: z.array(z.object({ contactId: idSchema, pct: z.number().min(0).max(50) })).max(200),
+    })
+    .optional(),
 });
 export type SubHoldbackInput = z.infer<typeof subHoldbackInput>;
 
@@ -381,7 +391,15 @@ export const arPaymentInput = z.object({
 // ---------------------------------------------------------------------------
 // Job budgets
 // ---------------------------------------------------------------------------
-export const jobBudgetInput = z.object({ rows: z.array(z.object({ costCode: z.string().trim().min(1).max(40), amount: z.number().min(0).max(1e11), notes: optionalText })).max(500) });
+export const jobBudgetInput = z.object({
+  rows: z.array(z.object({ costCode: z.string().trim().min(1).max(40), amount: z.number().min(0).max(1e11), notes: optionalText })).max(500),
+  /**
+   * The budget rows as the editor loaded them. With them, the server applies only the rows this
+   * person changed, so a colleague's rows saved meanwhile are kept (or reported as a clash).
+   * Older apps send none and replace the whole list, as before.
+   */
+  base: z.array(z.object({ costCode: z.string().trim().min(1).max(40), amount: z.number().min(0).max(1e11) })).max(1000).optional(),
+});
 export type JobBudgetInput = z.infer<typeof jobBudgetInput>;
 export interface BudgetRow {
   costCode: string;

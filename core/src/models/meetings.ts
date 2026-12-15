@@ -88,14 +88,29 @@ export const meetingCreateInput = z.object({
 });
 export type MeetingCreateInput = z.infer<typeof meetingCreateInput>;
 
+const meetingStepUpdate = z.object({ key: z.string().max(40), notes: z.string().max(20_000), checked: z.array(z.string().max(200)).max(50).default([]) });
 export const meetingUpdateInput = z.object({
   title: z.string().trim().min(1).max(160).optional(),
   attendees: meetingCreateInput.shape.attendees.optional(),
   currentStep: z.number().int().min(0).max(40).optional(),
   /** Notes / ticks per step key */
-  steps: z.array(z.object({ key: z.string().max(40), notes: z.string().max(20_000), checked: z.array(z.string().max(200)).max(50).default([]) })).max(40).optional(),
+  steps: z.array(meetingStepUpdate).max(40).optional(),
   transcript: z.string().max(400_000).nullable().optional(),
   summary: z.string().max(20_000).nullable().optional(),
+  /**
+   * The values this device last had from the server, for the fields it sends. With them the
+   * server applies only what this device changed (another device's notes, ticks or transcript
+   * are kept), and refuses with a "reload" message when both changed the same thing.
+   * Older apps send none and overwrite, as before.
+   */
+  base: z
+    .object({
+      attendees: meetingCreateInput.shape.attendees.optional(),
+      steps: z.array(meetingStepUpdate).max(40).optional(),
+      transcript: z.string().max(400_000).nullable().optional(),
+      summary: z.string().max(20_000).nullable().optional(),
+    })
+    .optional(),
 });
 export type MeetingUpdateInput = z.infer<typeof meetingUpdateInput>;
 
