@@ -15,8 +15,9 @@ import type {
 } from '@supplyline/core/models';
 import type { LineStatus } from '@supplyline/core/domain';
 import type { Prisma } from '../generated/prisma/client';
-import { db } from '../lib/db';
+import { db, type Tx } from '../lib/db';
 import { audit } from '../lib/audit';
+import { lockRows } from '../lib/locks';
 import { requirePermission, type AuthContext } from '../lib/auth';
 import { env } from '../lib/env';
 import { badRequest, conflict, notFound } from '../lib/errors';
@@ -134,29 +135,46 @@ export async function getStockCheck(auth: AuthContext, orderId: string): Promise
 
 export async function saveStockCheck(auth: AuthContext, orderId: string, input: StockCheckInput) {
   requirePermission(auth, 'yard:work');
+  const lineIds = input.lines.map((l) => l.lineId);
   const o = await db.orderForm.findFirst({
     where: { id: orderId, organizationId: auth.orgId },
-    include: { site: true, lines: { where: { id: { in: input.lines.map((l) => l.lineId) } }, include: { inventoryLots: true } } },
+    include: { site: true, lines: { where: { id: { in: lineIds } }, select: { id: true } } },
   });
   if (!o) throw notFound('Order list');
   await assertSiteVisible(auth, o.siteId);
   const yards = await yardsFor(auth, o.companyId);
   if (!yards.some((y) => y.id === input.yardId)) throw badRequest("You can't check stock for this company at that yard.");
-  if (o.lines.length !== new Set(input.lines.map((l) => l.lineId)).size) throw badRequest('One of the lines is not on this list.');
+  if (o.lines.length !== new Set(lineIds).size) throw badRequest('One of the lines is not on this list.');
 
   let full = 0, part = 0, none = 0;
   await db.$transaction(async (tx) => {
+    // Lock the lines' yard-stock lots, then the lines themselves, then read everything fresh. A BOL
+    // issued from one of these lots waits for us (or we for it), so its shipment can't be undone;
+    // two stock checks of the same lines go one after the other, so they can't both make a lot.
+    // (Lots, then lines, then the list: the order a BOL issue takes them in, so the two can't deadlock.)
+    const lotsOf = (ids: string[]) =>
+      tx.inventoryLot.findMany({ where: { orderLineId: { in: ids }, source: 'YARD_STOCK' }, select: { id: true } }).then((r) => r.map((x) => x.id));
+    const seen = await lotsOf(lineIds);
+    await lockRows(tx, 'InventoryLot', seen);
+    await lockRows(tx, 'OrderLine', lineIds);
+    // A lot made by a stock check that finished while we waited.
+    await lockRows(tx, 'InventoryLot', (await lotsOf(lineIds)).filter((id) => !seen.includes(id)));
+    const lines = await tx.orderLine.findMany({
+      where: { id: { in: lineIds }, orderFormId: orderId },
+      include: { inventoryLots: { where: { source: 'YARD_STOCK' }, orderBy: { createdAt: 'asc' }, include: { _count: { select: { bolLines: true } } } } },
+    });
     const yardLocationId = await locationIdForSite(tx, input.yardId);
     for (const entry of input.lines) {
-      const line = o.lines.find((l) => l.id === entry.lineId)!;
+      const line = lines.find((l) => l.id === entry.lineId)!;
       if (line.cancelledAt) continue;
       const qty = Math.min(entry.qtyAvailable, n(line.quantity));
-      const lot = line.inventoryLots.find((i) => i.source === 'YARD_STOCK');
+      const lot = line.inventoryLots[0];
       if (lot) {
         // Never take back stock that has already been shipped.
         const shipped = n(lot.qtyIn) - n(lot.qtyAvailable);
         const qtyIn = Math.max(qty, shipped);
-        if (qtyIn <= 0) await tx.inventoryLot.delete({ where: { id: lot.id } });
+        // A lot a BOL points at stays (at 0), so the BOL keeps its link and issuing it says there's none left.
+        if (qtyIn <= 0 && lot._count.bolLines === 0) await tx.inventoryLot.delete({ where: { id: lot.id } });
         else await tx.inventoryLot.update({ where: { id: lot.id }, data: { qtyIn, qtyAvailable: qtyIn - shipped, locationId: yardLocationId } });
       } else if (qty > 0) {
         await tx.inventoryLot.create({
@@ -183,7 +201,7 @@ export async function saveStockCheck(auth: AuthContext, orderId: string, input: 
       else if (qty > 0) part++;
       else none++;
     }
-    await recomputeLines(tx, o.lines.map((l) => l.id));
+    await recomputeLines(tx, lineIds);
     await audit(tx, auth, 'yard.stock_check', 'OrderForm', orderId, null, input);
   });
 
@@ -372,21 +390,55 @@ export async function lookupForReceiving(auth: AuthContext, query: string): Prom
   };
 }
 
+/** Why a PO can't be received against right now (the same rules as the lookup), or null. */
+function notReceivable(po: { poNumber: string; status: string }): string | null {
+  if (po.status === 'DRAFT' || po.status === 'PENDING_APPROVAL')
+    return `PO ${po.poNumber} hasn't been issued yet${po.status === 'PENDING_APPROVAL' ? ' (it is waiting for approval)' : ''}.`;
+  if (po.status === 'CANCELLED') return `PO ${po.poNumber} was cancelled. Reload to see what's left to receive.`;
+  return null;
+}
+
+/**
+ * The receipt this save already made, if any. The receiving screen sends one `clientRef` per
+ * delivery it is filling in and keeps it when Receive is tapped again (a lost reply, or a photo that
+ * failed to upload), so a retry gets the first receipt back. A new delivery gets a new ref, so a
+ * second receipt with the same numbers (the second pallet of a split load) is always saved.
+ * Older apps send no ref, and every save is a new receipt.
+ */
+async function receiptForClientRef(tx: Tx, auth: AuthContext, clientRef: string | null | undefined) {
+  if (!clientRef) return null;
+  return tx.yardReceipt.findUnique({ where: { receivedById_clientRef: { receivedById: auth.userId, clientRef } } });
+}
+
 export async function createReceipt(auth: AuthContext, input: ReceiptInput): Promise<{ id: string; problems: number }> {
   requirePermission(auth, 'yard:work');
   const companies = await accessibleCompanyIds(auth);
-  const poLines = await db.purchaseOrderLine.findMany({
-    where: { id: { in: input.lines.map((l) => l.poLineId) }, purchaseOrder: { organizationId: auth.orgId, companyId: { in: companies } } },
-    include: poLineInclude,
-  });
-  if (poLines.length !== new Set(input.lines.map((l) => l.poLineId)).size) throw badRequest('One of the lines was not found.');
-  const companyIds = new Set(poLines.map((p) => p.purchaseOrder.companyId));
+  const poLineIds = input.lines.map((l) => l.poLineId);
+  const lineWhere = { id: { in: poLineIds }, purchaseOrder: { organizationId: auth.orgId, companyId: { in: companies } } };
+  const found = await db.purchaseOrderLine.findMany({ where: lineWhere, select: { purchaseOrderId: true, orderLineId: true, purchaseOrder: { select: { companyId: true } } } });
+  if (found.length !== new Set(poLineIds).size) throw badRequest('One of the lines was not found.');
+  const companyIds = new Set(found.map((p) => p.purchaseOrder.companyId));
   if (companyIds.size !== 1) throw badRequest('Receive one company’s delivery at a time.');
   const companyId = [...companyIds][0]!;
   if (!(await yardsFor(auth, companyId)).some((y) => y.id === input.yardId)) throw badRequest("You can't receive for this company at that yard.");
-  const poIds = new Set(poLines.map((p) => p.purchaseOrderId));
+  const poIds = new Set(found.map((p) => p.purchaseOrderId));
 
-  const receipt = await db.$transaction(async (tx) => {
+  const { receipt, poLines, repeat } = await db.$transaction(async (tx) => {
+    // Lock the POs, then read their status and what has been received so far fresh: a PO cancelled
+    // (or received by someone else) since this screen loaded is seen, and two saves of one delivery
+    // go one after the other. (POs, then order lines: the order Purchasing takes them in when it
+    // cancels, edits or issues a PO, so the two can't deadlock. See lib/locks.ts.)
+    await lockRows(tx, 'PurchaseOrder', [...poIds]);
+    await lockRows(tx, 'OrderLine', found.map((p) => p.orderLineId).filter((x): x is string => !!x));
+    const poLines = await tx.purchaseOrderLine.findMany({ where: lineWhere, include: poLineInclude });
+    // The same save again (the reply was lost, or a photo failed and Receive was tapped again): no second receipt.
+    const same = await receiptForClientRef(tx, auth, input.clientRef);
+    if (same) return { receipt: same, poLines, repeat: true };
+    for (const pl of poLines) {
+      const why = notReceivable(pl.purchaseOrder);
+      if (why) throw conflict(why);
+    }
+
     const yardLocationId = await locationIdForSite(tx, input.yardId);
     const r = await tx.yardReceipt.create({
       data: {
@@ -397,6 +449,7 @@ export async function createReceipt(auth: AuthContext, input: ReceiptInput): Pro
         orderFormId: input.orderId ?? null,
         receivedById: auth.userId,
         notes: input.notes ?? null,
+        clientRef: input.clientRef ?? null,
       },
     });
     for (const entry of input.lines) {
@@ -452,10 +505,14 @@ export async function createReceipt(auth: AuthContext, input: ReceiptInput): Pro
     }
     await recomputeLines(tx, poLines.map((p) => p.orderLineId).filter((x): x is string => !!x));
     await audit(tx, auth, 'yard.receive', 'YardReceipt', r.id, null, input);
-    return r;
+    return { receipt: r, poLines, repeat: false };
   });
+  if (repeat) {
+    const lines = await db.yardReceiptLine.findMany({ where: { yardReceiptId: receipt.id }, select: { qtyReceived: true, qtyExpected: true, problem: true } });
+    return { id: receipt.id, problems: lines.filter((l) => l.problem || Math.abs(n(l.qtyReceived) - n(l.qtyExpected)) > 1e-6).length };
+  }
 
-  // Tell procurement about shortages, overages and flagged problems.
+  // Tell procurement about shortages, overages and flagged problems (against what was left before this receipt).
   const issues: string[] = [];
   for (const entry of input.lines) {
     const pl = poLines.find((p) => p.id === entry.poLineId)!;

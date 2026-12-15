@@ -71,6 +71,15 @@ export function poRef(poNumber: string): string {
   return isHeldPoNumber(poNumber) ? `PO (${HELD_PO_LABEL.charAt(0).toLowerCase()}${HELD_PO_LABEL.slice(1)})` : `PO ${poNumber}`;
 }
 
+/**
+ * Buying refused a save because a line went on a PO after the panel opened. It may have been the
+ * buyer's own earlier save (its reply lost, then Save tapped again), so it doesn't blame anyone else.
+ * `line` is "L3", `po` is a poRef ("PO 0101").
+ */
+export function alreadyOnPoMessage(line: string, po: string): string {
+  return `${line} was just put on ${po} (maybe by your last save). Reload to see what’s left to buy.`;
+}
+
 /** The PO number as printed on its PDFs (and their titles / file names): "DRAFT" while it waits for its number. */
 export function printedPoNumber(poNumber: string): string {
   return isHeldPoNumber(poNumber) ? 'DRAFT' : poNumber;

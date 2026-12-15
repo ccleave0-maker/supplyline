@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useId, useState } from 'react';
 import { formatCad, formatQty, parseQty } from '../domain/inventory';
-import { formatLineNo, poRef } from '../domain/numbering';
+import { alreadyOnPoMessage, formatLineNo, poRef } from '../domain/numbering';
 import { LINE_STATUS_LABELS, ORDER_STATUS_LABELS } from '../domain/status';
 import { CUSTOM_COLUMN_TYPES, type CustomColumn, type CustomValue, type ProcurementLine, type ProcurementOrder } from '../models';
 import { paths } from '../routes';
@@ -127,12 +127,25 @@ function PoChip({ po, onChanged }: { po: ProcurementLine['pos'][number]; onChang
   const [eta, setEta] = useState(po.vendorEta ?? '');
   const [cost, setCost] = useState(po.unitCost == null ? '' : String(po.unitCost));
   const [qty, setQty] = useState(String(po.qty));
+  // What the form started from, so Save sends only what the buyer changed (not stale copies of the rest).
+  const [start, setStart] = useState(po);
+  const startEditing = () => {
+    setEta(po.vendorEta ?? '');
+    setCost(po.unitCost == null ? '' : String(po.unitCost));
+    setQty(String(po.qty));
+    setStart(po);
+    setEditing(true);
+  };
   const save = useAction(async () => {
     const q = parseQty(qty);
     if (q == null) throw new Error('Enter a quantity.');
     const c = cost.trim() === '' ? null : Number(cost.replace(/[$,]/g, ''));
     if (c != null && !Number.isFinite(c)) throw new Error('Enter a cost in dollars.');
-    onChanged(await api.procurement.updatePoLine(po.poLineId, { qty: q, unitCost: c, vendorEta: eta || null }));
+    const changes: { qty?: number; unitCost?: number | null; vendorEta?: string | null } = {};
+    if (q !== start.qty) changes.qty = q;
+    if (c !== start.unitCost) changes.unitCost = c;
+    if ((eta || null) !== start.vendorEta) changes.vendorEta = eta || null;
+    if (Object.keys(changes).length) onChanged(await api.procurement.updatePoLine(po.poLineId, changes));
     setEditing(false);
   });
   const remove = useAction(async () => onChanged(await api.procurement.removePoLine(po.poLineId)));
@@ -149,7 +162,7 @@ function PoChip({ po, onChanged }: { po: ProcurementLine['pos'][number]; onChang
           {po.vendorEta && ` · ETA ${po.vendorEta}`}
           {po.received > 0 && ` · ${formatQty(po.received)} in`}
         </span>
-        <button type="button" className="min-h-10 px-2 text-sm font-semibold text-brand-ink underline" onClick={() => setEditing(true)}>
+        <button type="button" className="min-h-10 px-2 text-sm font-semibold text-brand-ink underline" onClick={startEditing}>
           Edit
         </button>
       </div>
@@ -216,6 +229,9 @@ function AssignPoPanel({ order, lines, onDone, onCancel }: { order: ProcurementO
   const [rows, setRows] = useState(() =>
     Object.fromEntries(lines.map((l) => [l.id, { qty: String(l.qtyToBuy > 0 ? l.qtyToBuy : l.quantity), cost: l.unitCost == null ? '' : String(l.unitCost) }])),
   );
+  // The PO lines each line was already on when the panel opened. If someone puts one of them on
+  // another PO meanwhile, saving is refused (here, and by the server) instead of buying it twice.
+  const [seen] = useState(() => Object.fromEntries(lines.map((l) => [l.id, l.pos.map((p) => p.poLineId)])));
   const save = useAction(async () => {
     const bad: Record<string, string> = {};
     if (!held && !poNumber.trim()) bad.poNumber = 'Enter the PO number';
@@ -226,9 +242,15 @@ function AssignPoPanel({ order, lines, onDone, onCancel }: { order: ProcurementO
       if (qty == null || qty <= 0) bad[`qty-${l.id}`] = `Enter a quantity for ${formatLineNo(l.lineNo)}`;
       const unitCost = r.cost.trim() === '' ? null : Number(r.cost.replace(/[$,]/g, ''));
       if (unitCost != null && !(Number.isFinite(unitCost) && unitCost >= 0)) bad[`cost-${l.id}`] = `Enter a cost in dollars for ${formatLineNo(l.lineNo)}`;
-      return { lineId: l.id, qty: qty ?? 0, unitCost };
+      return { lineId: l.id, qty: qty ?? 0, unitCost, seenPoLineIds: seen[l.id] ?? [] };
     });
     if (Object.keys(bad).length) throw formError(bad);
+    // Check the list as it is now (the screen doesn't reload while this panel is open).
+    const now = await api.procurement.order(order.orderId);
+    for (const l of now.lines) {
+      const added = seen[l.id] && l.pos.find((p) => !seen[l.id]!.includes(p.poLineId));
+      if (added) throw new Error(alreadyOnPoMessage(formatLineNo(l.lineNo), poRef(added.poNumber)));
+    }
     // Kept the suggested job-style number: the server takes the next free count, so two buyers never get the same one.
     const poNumberAuto = !held && !numberTyped && next.data?.style === 'JOB' && !!suggested && poNumber.trim() === suggested;
     try {
@@ -476,6 +498,9 @@ export function ProcurementOrderScreen() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [panel, setPanel] = useState<'none' | 'po' | 'columns'>('none');
   const [savedPo, setSavedPo] = useState<SavedPo | null>(null);
+  // A change from someone else arrived while the PO panel was open (the screen doesn't reload under it).
+  const [changedWhileOpen, setChangedWhileOpen] = useState(false);
+  const [panelKey, setPanelKey] = useState(0);
 
   const load = useCallback(async () => {
     try {
@@ -488,7 +513,9 @@ export function ProcurementOrderScreen() {
     void load();
   }, [load]);
   useLive((e) => {
-    if (e.orderId === id && panel === 'none') void load();
+    if (e.orderId !== id) return;
+    if (panel === 'none') void load();
+    else if (panel === 'po') setChangedWhileOpen(true);
   });
 
   const rfq = useAction(async (sent: boolean) => {
@@ -534,17 +561,39 @@ export function ProcurementOrderScreen() {
         </Card>
       )}
 
+      {panel === 'po' && selectedLines.length > 0 && changedWhileOpen && (
+        <Notice>
+          Someone else changed this list while you were editing. Reload to see their changes.{' '}
+          <button
+            type="button"
+            className="min-h-10 font-semibold text-brand-ink underline"
+            onClick={() => {
+              setChangedWhileOpen(false);
+              setPanelKey((k) => k + 1);
+              void load();
+            }}
+          >
+            Reload
+          </button>
+        </Notice>
+      )}
       {panel === 'po' && selectedLines.length > 0 && (
         <AssignPoPanel
+          key={panelKey}
           order={order}
           lines={selectedLines}
           onDone={(o, saved) => {
             setOrder(o);
             setSelected(new Set());
             setPanel('none');
+            setChangedWhileOpen(false);
             setSavedPo(saved);
           }}
-          onCancel={() => setPanel('none')}
+          onCancel={() => {
+            setPanel('none');
+            if (changedWhileOpen) void load();
+            setChangedWhileOpen(false);
+          }}
         />
       )}
       {savedPo && panel === 'none' && (

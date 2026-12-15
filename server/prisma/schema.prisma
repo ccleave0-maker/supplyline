@@ -859,6 +859,9 @@ model YardReceipt {
   notes           String?
   /// Receiving report PDF (made on receipt; goes with the vendor invoice for approval)
   reportFileId    String?
+  /// Sent by the receiving screen, one per delivery it is filling in: tapping Receive again (a lost
+  /// reply, a failed photo upload) returns this receipt instead of making a second one.
+  clientRef       String?
 
   yard          Site              @relation(fields: [yardId], references: [id])
   purchaseOrder PurchaseOrder?    @relation(fields: [purchaseOrderId], references: [id])
@@ -869,6 +872,7 @@ model YardReceipt {
   photos        FileAsset[]
   scans         DocumentScan[]
 
+  @@unique([receivedById, clientRef])
   @@index([orderFormId])
   @@index([purchaseOrderId])
   @@index([receivedById])

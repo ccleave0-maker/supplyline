@@ -257,7 +257,8 @@ function receivedState(po: PoFull): PoSummary['received'] {
 export function canSeePrices(auth: AuthContext, po: { company: { settings: unknown }; site: { projectManagerId: string | null } | null }) {
   return can(auth, 'procurement:work') || auth.roles.some((r) => priceRolesOf(po.company.settings).includes(r)) || po.site?.projectManagerId === auth.userId;
 }
-function canApprove(auth: AuthContext, po: Pick<PoFull, 'site'>) {
+/** Who may approve a PO, or take a committed one over the approval limit: an admin or the job's PM. */
+export function canApprove(auth: AuthContext, po: { site: { projectManagerId: string | null } | null }) {
   return isAdmin(auth) || (!!po.site && po.site.projectManagerId === auth.userId);
 }
 
