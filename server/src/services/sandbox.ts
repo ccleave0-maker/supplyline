@@ -7,10 +7,17 @@
 //  - A trial organization: plan TRIAL, trialEndsAt = now + SANDBOX_TRIAL_DAYS,
 //    settings.sandboxTrial = true, the person as its admin, fictional companies, a yard,
 //    jobs and suppliers (all @example.com), PO numbers job-style from 101.
+//  - Voice ready to use: the platform owner's Claude key is allowed for the trial, capped at
+//    TRIAL_AI_FALLBACK_CAP_CAD a month, and voice is on (order lists switched on for its admin).
+//    It only works when this sandbox server has PLATFORM_ANTHROPIC_API_KEY; without it the
+//    guided course says voice ordering is off here and makes that step optional.
 //  - Right after, in the background, a week of sample work (sandbox-sample.ts): order
 //    lists, POs, receipts, BOLs and loads, vendor invoices. Quietly (no emails or
 //    notifications), and a failure there never blocks the sign-up.
 //  - Once trialEndsAt has passed its people can't sign in or use the API (lib/trial.ts).
+//  - Asking for a sign-in code with an email that has no trial (or whose trial has ended)
+//    emails that address a short note on how to start one (sendSignInHelp), within the same
+//    limits as sign-in codes and sign-ups. The live site sends nothing in that case.
 //  - A daily job deletes expired trials and every row that belongs to them.
 //
 // Off (404) unless SANDBOX_MODE=on.
@@ -24,10 +31,13 @@ import { db, type Tx } from '../lib/db';
 import { env, isSandbox } from '../lib/env';
 import { ApiError, conflict, tooMany } from '../lib/errors';
 import { rateLimit } from '../lib/rate-limit';
-import { isSandboxTrial } from '../lib/trial';
-import { sendEmail } from '../integrations/email';
+import { logCodeRequest, SIGNIN_HELP_EMAIL, type CodeRequestOutcome } from '../lib/signin-log';
+import { isSandboxTrial, TRIAL_ENDED_MESSAGE } from '../lib/trial';
+import { recordEmail, sendEmail, sendRecordedEmail } from '../integrations/email';
 import { storageFor, type StorageKind } from '../integrations/storage';
-import { requestLoginCode, sendLoginCode, type ClientInfo } from './auth';
+import { getAiSettings, saveAiSettings, saveToggles } from './ai';
+import { deleteRowsInFkOrder, q, readCatalog } from '../lib/table-rows';
+import { deliveryOutcome, MAX_CODES_PER_15_MIN, recentSignInEmails, requestLoginCode, sendLoginCode, type ClientInfo } from './auth';
 import { orgSetupSchema, runOrgSetup, type OrgSetup } from './platform-setup';
 import { setTrialPoNumbering, startSampleData, stopSampleData, trialAuth } from './sandbox-sample';
 
@@ -41,8 +51,16 @@ export const TRIALS_FULL_MESSAGE = 'Free trials are full for today, please try a
 export const SIGNUP_EMAILS_PER_DAY = 300;
 export const SIGNUPS_PER_EMAIL_PER_15_MIN = 5;
 export const TOO_MANY_SIGNUPS_MESSAGE = 'Too many sign-ups right now, please try again later';
+/** A trial may spend this much (CAD) a month on the platform owner's Claude key (voice ordering and the rest). */
+export const TRIAL_AI_FALLBACK_CAP_CAD = 3;
+/** Of those, at most this many may be sign-in help notes (no trial yet / trial ended), so sign-ups always have room. */
+export const SIGNIN_HELP_EMAILS_PER_DAY = 100;
 /** Serializes the daily-cap count with trial creation (any number of servers). */
 const TRIAL_CAP_LOCK = 72_416_001;
+/** Sign-in help notes per IP per hour (their own count, so they never use up the sign-ups from that IP). */
+export const SIGNIN_HELP_PER_IP_PER_HOUR = 5;
+/** Serializes the sign-in help limits (counted in the database) with recording the note (any number of servers). */
+const SIGNIN_HELP_LOCK = 72_416_002;
 
 /** Pending sign-ups live in PlatformSetting (no table of their own). */
 export const pendingSignupKey = (email: string) => `sandbox-signup:${email}`;
@@ -169,7 +187,16 @@ export async function createSandboxTrial(
         if ((await signupTrialsToday(tx)) >= opts.dailyCap) throw new ApiError(429, 'trials_full', TRIALS_FULL_MESSAGE);
       }
       const org = await tx.organization.create({
-        data: { name: orgName, slug, plan: 'TRIAL', trialEndsAt: new Date(Date.now() + days * 86_400_000), settings: { sandboxTrial: true, trialSource: source } },
+        data: {
+          name: orgName,
+          slug,
+          plan: 'TRIAL',
+          trialEndsAt: new Date(Date.now() + days * 86_400_000),
+          settings: { sandboxTrial: true, trialSource: source },
+          // Voice in the sandbox runs on the platform owner's key, with a small monthly cap.
+          aiFallbackEnabled: true,
+          aiFallbackMonthlyCapCad: TRIAL_AI_FALLBACK_CAP_CAD,
+        },
       });
       const user = await tx.user.create({ data: { organizationId: org.id, email, name, initials: initialsFromName(name), roles: ['ADMIN'], isPlatformOwner: false } });
       return { orgId: org.id, userId: user.id };
@@ -185,7 +212,9 @@ export async function createSandboxTrial(
   try {
     await runOrgSetup(dummySetup(slug, orgName, { name, email }), undefined, { ownerIsPlatformOwner: false });
     await addDummyContacts(created.orgId);
-    await setTrialPoNumbering(await trialAuth(created.orgId, created.userId));
+    const admin = await trialAuth(created.orgId, created.userId);
+    await setTrialPoNumbering(admin);
+    await turnOnTrialVoice(admin);
     await audit(db, by, source === 'signup' ? 'sandbox.trial_signup' : 'sandbox.trial_created', 'Organization', created.orgId, null, { email, name, companyName: input.companyName ?? null, days }, created.orgId);
   } catch (e) {
     await deleteOrganizationCompletely(created.orgId).catch((err) => console.error('[sandbox] could not undo a half-made trial', created.orgId, err));
@@ -195,6 +224,20 @@ export async function createSandboxTrial(
   // failure there is logged and recorded but never undoes the trial (startSampleData never throws).
   await startSampleData(created.orgId, created.userId);
   return { created: true, organizationId: created.orgId, userId: created.userId };
+}
+
+/**
+ * Voice on for a new trial, through the same settings and switches an admin uses (Admin › AI):
+ * AI on and everything else as it is (the defaults; no model of its own, so it follows the
+ * default model), no key of its own (the platform key is allowed, see aiFallbackEnabled; its calls
+ * are costed with the platform's prices, see PLATFORM_AI_PRICES in ai.ts), and voice switched on
+ * for order lists for admins (the trial person).
+ */
+async function turnOnTrialVoice(admin: AuthContext) {
+  const s = await getAiSettings(admin);
+  const own = await db.aiConfig.findUnique({ where: { organizationId: admin.orgId }, select: { model: true } });
+  await saveAiSettings(admin, { enabled: true, model: own?.model ?? null, monthlyCapCad: s.monthlyCapCad, usdToCad: s.usdToCad, priceInputUsdPerM: s.priceInputUsdPerM, priceOutputUsdPerM: s.priceOutputUsdPerM, sttProvider: s.sttProvider });
+  await saveToggles(admin, { toggles: [{ companyId: null, role: 'ADMIN', screen: 'order', enabled: true }] });
 }
 
 /**
@@ -208,12 +251,17 @@ export async function sandboxSignup(input: SandboxSignupInput, client: ClientInf
   // Note: keyed by the first X-Forwarded-For entry, like the other limits, which a client can
   // set. The per-address and sandbox-wide limits below (and the daily trial cap, counted when
   // trials are actually made) are what really bound sign-ups.
-  rateLimit(`sandbox-signup:${client.ip ?? 'local'}`, SIGNUPS_PER_IP_PER_HOUR, 60 * 60_000, 'Too many sign-ups from here. Try again in an hour.');
   const email = normalizeEmail(input.email);
-  rateLimit(`sandbox-signup-email:${email}`, SIGNUPS_PER_EMAIL_PER_15_MIN, 15 * 60_000, TOO_MANY_SIGNUPS_MESSAGE);
-  // Sandbox-wide: sign-up requests (each one emails a code) in the last 24 hours, from the database.
-  const recent = await db.platformSetting.count({ where: { key: { startsWith: 'sandbox-signup:' }, updatedAt: { gt: new Date(Date.now() - 86_400_000) } } });
-  if (recent >= SIGNUP_EMAILS_PER_DAY) throw tooMany(TOO_MANY_SIGNUPS_MESSAGE);
+  try {
+    rateLimit(`sandbox-signup:${client.ip ?? 'local'}`, SIGNUPS_PER_IP_PER_HOUR, 60 * 60_000, 'Too many sign-ups from here. Try again in an hour.');
+    rateLimit(`sandbox-signup-email:${email}`, SIGNUPS_PER_EMAIL_PER_15_MIN, 15 * 60_000, TOO_MANY_SIGNUPS_MESSAGE);
+    // Sandbox-wide: sign-up requests (each one emails a code) and sign-in help notes in the last 24 hours, from the database.
+    if ((await sandboxEmailsToday()).total >= SIGNUP_EMAILS_PER_DAY) throw tooMany(TOO_MANY_SIGNUPS_MESSAGE);
+  } catch (e) {
+    // No code goes out: one line in the sign-in log, like the other code requests.
+    if ((e as { status?: number }).status === 429) logCodeRequest(email, 'rate-limited');
+    throw e;
+  }
 
   // A request still waiting for its code keeps its details (someone else can't overwrite them); a new code
   // is still sent, and its 30-minute window restarts so the new code can't outlive it.
@@ -224,13 +272,86 @@ export async function sandboxSignup(input: SandboxSignupInput, client: ClientInf
   }
   const user = await db.user.findUnique({ where: { email }, select: { id: true } });
   try {
-    // Existing account: the ordinary sign-in code (and the request above is dropped at sign-in).
-    const sent = user ? await requestLoginCode(email, client) : await sendLoginCode(email, null, client);
+    // Existing account: the ordinary sign-in code (and the request above is dropped at sign-in), or,
+    // if its trial has ended, the note saying so (the sign-up limits above have already been applied).
+    const sent = user ? await requestLoginCode(email, client, { fromSignup: true }) : await sendLoginCode(email, null, client);
     return sent.devCode ? { ok: true, devCode: sent.devCode } : { ok: true };
   } catch (e) {
     if ((e as { status?: number }).status === 429) throw tooMany(TOO_MANY_SIGNUPS_MESSAGE);
     throw e;
   }
+}
+
+/**
+ * Emails the sandbox sent in the last 24 hours to people who aren't (yet) in it: sign-up requests
+ * (each one emails a code) and sign-in help notes. From the database, so every server counts the same.
+ */
+export async function sandboxEmailsToday(client: Pick<Tx, 'platformSetting' | 'emailOutbox'> = db): Promise<{ total: number; help: number }> {
+  const since = new Date(Date.now() - 86_400_000);
+  const [signups, help] = await Promise.all([
+    client.platformSetting.count({ where: { key: { startsWith: 'sandbox-signup:' }, updatedAt: { gt: since } } }),
+    client.emailOutbox.count({ where: { relatedType: SIGNIN_HELP_EMAIL, createdAt: { gt: since } } }),
+  ]);
+  return { total: signups + help, help };
+}
+
+/**
+ * Sandbox copy only: someone asked for a sign-in code with an email that has no trial
+ * (`no-trial`), or whose trial has ended (`trial-ended`). Instead of nothing, email that address
+ * a short note on what to do. No code is made. Notes have their own limits: per address (codes
+ * and notes together), per IP, and sandbox-wide per day (they count toward the sign-up emails'
+ * daily total, but never use up the sign-ups from an IP, and never stop an address getting a
+ * code). Past a limit the note is quietly skipped, because the answer on the page must not
+ * change (requestLoginCode always says "ok"). `fromSignup`: asked from "Try Bowron free", whose
+ * own per-IP and per-address limits have already counted this request.
+ * Returns the outcome for the sign-in log.
+ */
+export async function sendSignInHelp(email: string, kind: 'no-trial' | 'trial-ended', client: ClientInfo, opts: { fromSignup?: boolean } = {}): Promise<CodeRequestOutcome> {
+  if (!isSandbox()) return kind === 'no-trial' ? 'no-account' : 'trial-ended';
+  // In memory and before anything is awaited, so requests at the same moment can't all get past
+  // the database counts below before any note has been recorded.
+  if (!opts.fromSignup) {
+    try {
+      rateLimit(`signin-help-email:${email}`, MAX_CODES_PER_15_MIN, 15 * 60_000);
+      rateLimit(`signin-help-ip:${client.ip ?? 'local'}`, SIGNIN_HELP_PER_IP_PER_HOUR, 60 * 60_000);
+    } catch {
+      return 'rate-limited';
+    }
+  }
+
+  const days = env().SANDBOX_TRIAL_DAYS;
+  const tryUrl = `${env().APP_URL.replace(/\/$/, '')}/try/`;
+  const ignore = "If you didn't try to sign in, you can ignore this email.";
+  const msg =
+    kind === 'no-trial'
+      ? {
+          subject: 'No Bowron sandbox trial with this email yet',
+          text:
+            `You don't have a Bowron sandbox trial with this email yet, so there's no sign-in code to send.\n\n` +
+            `Start your free ${days}-day trial: ${tryUrl}\n\n` +
+            `If you meant the real Bowron, sign in at bowron.net.\n\n${ignore}`,
+        }
+      : {
+          subject: 'Your Bowron trial has ended',
+          text:
+            `${TRIAL_ENDED_MESSAGE}\n\n` +
+            `That's why there's no sign-in code. The trial is removed within a day of its end date; after that you can start a new free ${days}-day trial with this email: ${tryUrl}\n\n` +
+            `To keep using Bowron for real, sign in or get in touch at bowron.net.\n\n${ignore}`,
+        };
+  const note = { fromName: env().EMAIL_FROM_NAME, to: [email], subject: msg.subject, text: msg.text };
+
+  // The database limits (every server counts the same) are checked and the note recorded under one
+  // lock, so two servers can't both see room for the last note. It is sent after, outside the lock.
+  const record = await db.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(${SIGNIN_HELP_LOCK})`);
+    if ((await recentSignInEmails(email, { withHelp: true }, tx)) >= MAX_CODES_PER_15_MIN) return null;
+    const today = await sandboxEmailsToday(tx);
+    if (today.total >= SIGNUP_EMAILS_PER_DAY || today.help >= SIGNIN_HELP_EMAILS_PER_DAY) return null;
+    return recordEmail(note, { organizationId: null, relatedType: SIGNIN_HELP_EMAIL, templateKey: kind === 'no-trial' ? 'NO_TRIAL' : 'TRIAL_ENDED' }, tx);
+  });
+  if (!record) return 'rate-limited';
+  const sent = await sendRecordedEmail(record, note);
+  return deliveryOutcome(sent, kind === 'no-trial' ? 'no-account-help-sent' : 'trial-ended');
 }
 
 /** Sign-up trials made in the last 24 hours (from the database, so every server counts the same). */
@@ -337,9 +458,10 @@ export async function cleanupExpiredSandboxTrials(opts: { now?: Date; onlyIds?: 
 //  3. Check: if anything found carries another organization's id, or a row outside the
 //     set points at a row inside it (a nullable foreign key from elsewhere), stop and
 //     change nothing — that would mean touching another organization.
-//  4. Delete, in one transaction: clear the optional links between the rows found (this
-//     breaks reference loops such as site → file → rental → site), then delete table by
-//     table, children before parents. Things keyed by text rather than foreign keys go
+//  4. Delete, in one transaction: link-table rows hanging off the rows found, then clear the
+//     optional links between the rows found (this breaks reference loops such as site → file →
+//     rental → site) and delete table by table, children before parents (deleteRowsInFkOrder in
+//     lib/table-rows.ts, also used by the clear-records task). Things keyed by text rather than foreign keys go
 //     too: sign-in codes, org-less outbox emails and pending sign-ups for its people's
 //     (and invitees') emails, number counters (company / job / organization id), platform
 //     settings whose key names the organization (e.g. pmWeekly:<orgId>, sandbox-sample:<orgId>). Stored files are removed from
@@ -349,59 +471,8 @@ export async function cleanupExpiredSandboxTrials(opts: { now?: Date; onlyIds?: 
 // distinct error for everyone, with the organization / person of its first occurrence, so
 // those links are cleared instead.
 
-const q = (ident: string) => `"${ident.replace(/"/g, '""')}"`;
 /** Rows shared across organizations: unlinked (organizationId / userId set to NULL), never deleted. */
 const SHARED_TABLES = new Set(['ErrorEvent']);
-
-interface ForeignKey {
-  child: string;
-  column: string;
-  parent: string;
-  parentColumn: string;
-  nullable: boolean;
-}
-interface TableInfo {
-  /** Column name → SQL type */
-  columns: Map<string, string>;
-  hasId: boolean;
-}
-
-async function readCatalog(tx: Tx) {
-  const cols = await tx.$queryRawUnsafe<{ table: string; column: string; type: string }[]>(
-    `SELECT c.relname AS "table", a.attname AS "column", format_type(a.atttypid, a.atttypmod) AS "type"
-       FROM pg_attribute a
-       JOIN pg_class c ON c.oid = a.attrelid
-       JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped`,
-  );
-  const tables = new Map<string, TableInfo>();
-  for (const r of cols) {
-    if (r.table === '_prisma_migrations') continue;
-    const t = tables.get(r.table) ?? { columns: new Map(), hasId: false };
-    t.columns.set(r.column, r.type);
-    if (r.column === 'id') t.hasId = true;
-    tables.set(r.table, t);
-  }
-  const fkRows = await tx.$queryRawUnsafe<{ child: string; parent: string; columns: string[]; parentColumns: string[]; nullable: boolean[] }[]>(
-    `SELECT c.relname AS child, p.relname AS parent,
-            array(SELECT a.attname::text FROM unnest(k.conkey) WITH ORDINALITY u(n, i) JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.n ORDER BY u.i) AS columns,
-            array(SELECT a.attname::text FROM unnest(k.confkey) WITH ORDINALITY u(n, i) JOIN pg_attribute a ON a.attrelid = k.confrelid AND a.attnum = u.n ORDER BY u.i) AS "parentColumns",
-            array(SELECT NOT a.attnotnull FROM unnest(k.conkey) WITH ORDINALITY u(n, i) JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.n ORDER BY u.i) AS nullable
-       FROM pg_constraint k
-       JOIN pg_class c ON c.oid = k.conrelid
-       JOIN pg_namespace n ON n.oid = c.relnamespace
-       JOIN pg_class p ON p.oid = k.confrelid
-      WHERE k.contype = 'f' AND n.nspname = current_schema()`,
-  );
-  const fks: ForeignKey[] = fkRows.map((f) => {
-    // Every relation in this schema is a single column pointing at an "id". Anything else
-    // would need more care than this routine takes, so it refuses instead of guessing.
-    if (f.columns.length !== 1 || f.parentColumns[0] !== 'id') throw new Error(`Can't delete safely: foreign key ${f.child}(${f.columns.join(',')}) → ${f.parent}(${f.parentColumns.join(',')}) isn't a plain id link`);
-    return { child: f.child, column: f.columns[0]!, parent: f.parent, parentColumn: 'id', nullable: f.nullable[0]! };
-  });
-  for (const f of fks) if (!tables.get(f.parent)?.hasId) throw new Error(`Can't delete safely: ${f.parent} is referenced but has no id column`);
-  return { tables, fks };
-}
 
 /** What deleteOrganizationCompletely removed, per table (shared rows it only unlinked: "<table> (unlinked, kept)"). */
 export type DeleteReport = Record<string, number>;
@@ -488,16 +559,8 @@ export async function deleteOrganizationCompletely(orgId: string): Promise<Delet
       const keyIds = [orgId, ...idsOf('Company'), ...idsOf('Site')];
       files.push(...(await tx.fileAsset.findMany({ where: { organizationId: orgId }, select: { provider: true, storageKey: true } })).map((f) => ({ provider: f.provider as StorageKind, storageKey: f.storageKey })));
 
-      // 4. Clear optional links between rows that are going anyway (breaks loops).
-      for (const f of fks) {
-        if (!f.nullable || !tables.get(f.child)!.hasId) continue;
-        const ids = idsOf(f.child);
-        if (!ids.length) continue;
-        await tx.$executeRawUnsafe(`UPDATE ${q(f.child)} SET ${q(f.column)} = NULL WHERE id = ANY($1::${idType(f.child)}[]) AND ${q(f.column)} IS NOT NULL`, ids);
-      }
-
       const out: DeleteReport = {};
-      // Join tables without an id column (nothing points at them): every row that hangs off a row we're deleting.
+      // 4. Join tables without an id column (nothing points at them): every row that hangs off a row we're deleting.
       for (const [t, info] of tables) {
         if (info.hasId) continue;
         const links = fks.filter((f) => f.child === t && idsOf(f.parent).length);
@@ -509,18 +572,10 @@ export async function deleteOrganizationCompletely(orgId: string): Promise<Delet
         if (n) out[t] = n;
       }
 
-      // Children before parents (only NOT NULL links are left; a loop among them is refused).
-      const pending = new Set([...found.keys()].filter((t) => found.get(t)!.size));
-      while (pending.size) {
-        const ready = [...pending].filter((t) => !fks.some((f) => !f.nullable && f.parent === t && f.child !== t && pending.has(f.child)));
-        if (!ready.length) throw new Error(`Can't delete safely: required links loop between ${[...pending].join(', ')}`);
-        for (const t of ready) {
-          const n = await tx.$executeRawUnsafe(`DELETE FROM ${q(t)} WHERE id = ANY($1::${idType(t)}[])`, idsOf(t));
-          if (n !== found.get(t)!.size) throw new Error(`Deleting ${t}: expected ${found.get(t)!.size} row(s), deleted ${n}`);
-          out[t] = (out[t] ?? 0) + n;
-          pending.delete(t);
-        }
-      }
+      // 5. Clear the optional links between rows that are going anyway (breaks loops), then delete
+      //    children before parents (lib/table-rows.ts, shared with the clear-records task).
+      const deleted = await deleteRowsInFkOrder(tx, { tables, fks }, new Map([...found].map(([t, ids]) => [t, [...ids]])));
+      for (const [t, n] of Object.entries(deleted)) out[t] = (out[t] ?? 0) + n;
 
       if (emails.length) {
         const codes = await tx.loginCode.deleteMany({ where: { email: { in: emails } } });

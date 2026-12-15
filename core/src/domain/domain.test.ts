@@ -17,6 +17,7 @@ import {
   jobPoCount,
   poFileName,
   poRef,
+  maskEmail,
   normalizeEmail,
   parseLineNo,
   parseListLabel,
@@ -76,6 +77,13 @@ describe('list numbering', () => {
 describe('people', () => {
   it('normalizes emails', () => {
     expect(normalizeEmail('  Someone@Gmail.COM ')).toBe('someone@gmail.com');
+  });
+  it('masks emails for logs and lists: first letter + *** + @domain', () => {
+    expect(maskEmail(' Chris.Cleave@Gmail.com ')).toBe('c***@gmail.com');
+    expect(maskEmail('a@b.ca')).toBe('a***@b.ca');
+    expect(maskEmail('no-at-sign')).toBe('***');
+    expect(maskEmail('@x.com')).toBe('***@x.com');
+    expect(maskEmail('x@evil.com\n[auth] fake')).toBe('x***@evil.com?[auth]?fake');
   });
   it('derives initials', () => {
     expect(initialsFromName('Jane Smith')).toBe('JS');

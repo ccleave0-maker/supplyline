@@ -4,6 +4,10 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs' || process.env.NODE_ENV === 'test') return;
   const { env, isSandbox } = await import('./src/lib/env');
+  // Maintenance task named by OPS_TASK (e.g. clear-records:dry-run:<token>): runs once, in the
+  // background, a few seconds after start. Unset = nothing. See src/services/ops-tasks.ts.
+  const { startOpsTaskFromEnv } = await import('./src/services/ops-tasks');
+  startOpsTaskFromEnv();
   // Sandbox copy only: delete trials whose end date has passed (and everything in them), daily.
   if (isSandbox()) {
     const { cleanupExpiredSandboxTrials } = await import('./src/services/sandbox');
@@ -22,6 +26,15 @@ export async function register() {
     setTimeout(retry, 6 * 60_000);
     setInterval(retry, 15 * 60_000).unref();
   }
+  // Live and sandbox: mask the code in sign-in emails kept by older versions (a one-time clean-up,
+  // repeated daily for any an older copy of the server wrote while this one was starting).
+  const { redactStoredSignInCodes } = await import('./src/services/auth');
+  const redact = () =>
+    redactStoredSignInCodes()
+      .then((n) => n && console.log(`[auth] masked the code in ${n} stored sign-in email(s)`))
+      .catch((e) => console.error('[auth] masking stored sign-in codes failed', e));
+  setTimeout(redact, 20_000);
+  setInterval(redact, 24 * 60 * 60_000).unref();
   if (env().DELIVERY_REMINDERS === 'off') return;
   const { sendDeliveryReminders } = await import('./src/services/schedule');
   const { runPoFollowUps } = await import('./src/services/purchasing');

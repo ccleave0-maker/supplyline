@@ -1,7 +1,8 @@
 import nodemailer, { type Transporter } from 'nodemailer';
-import { db } from '../../lib/db';
+import { db, type Tx } from '../../lib/db';
 import { env, isSandbox } from '../../lib/env';
 import { isSampleData, SAMPLE_EMAIL_NOTE } from '../../lib/quiet';
+import { LOGIN_CODE_EMAIL, PRIVATE_EMAIL_KINDS, redactCodes, SIGNIN_HELP_EMAIL } from '../../lib/signin-log';
 
 export interface EmailAttachment {
   fileName: string;
@@ -140,36 +141,49 @@ function providerChain(): EmailProvider[] {
   return chain;
 }
 
+export type EmailMeta = {
+  organizationId?: string | null;
+  relatedType?: string;
+  relatedId?: string;
+  companyId?: string | null;
+  templateKey?: string;
+  /** Stored files attached (kept with the record so a reviewed email still has them) */
+  attachmentFileIds?: string[];
+  /** Hold it for someone to review instead of sending now */
+  review?: boolean;
+  /**
+   * What to keep in EmailOutbox instead of the real subject and text, e.g. a sign-in code email kept
+   * without its code. The real message is only handed to the email service. Not for emails that may
+   * be held for review or sent again later: those are sent from what was kept.
+   */
+  stored?: { subject: string; text: string; html?: string };
+};
+
 /**
  * Sends an email and records it in EmailOutbox. Never throws: a failed send is
  * stored with status FAILED so it can be retried and shown to admins.
  */
-export async function sendEmail(
-  msg: OutgoingEmail,
-  meta: {
-    organizationId?: string | null;
-    relatedType?: string;
-    relatedId?: string;
-    companyId?: string | null;
-    templateKey?: string;
-    /** Stored files attached (kept with the record so a reviewed email still has them) */
-    attachmentFileIds?: string[];
-    /** Hold it for someone to review instead of sending now */
-    review?: boolean;
-  } = {},
-): Promise<{ ok: boolean; outboxId: string; held?: boolean }> {
+export async function sendEmail(msg: OutgoingEmail, meta: EmailMeta = {}): Promise<{ ok: boolean; outboxId: string; held?: boolean }> {
+  return sendRecordedEmail(await recordEmail(msg, meta), msg);
+}
+
+/**
+ * The first half of sendEmail: stores the email in EmailOutbox (inside a transaction when given
+ * one, e.g. to count and record under a lock) without sending it. Pass the result to sendRecordedEmail.
+ */
+export async function recordEmail(msg: OutgoingEmail, meta: EmailMeta = {}, client: Pick<Tx, 'emailOutbox'> = db) {
   // Sample data for a new trial sends nothing: the email is kept, marked as not sent.
   const quiet = isSampleData();
-  const record = await db.emailOutbox.create({
+  return client.emailOutbox.create({
     data: {
       organizationId: meta.organizationId ?? null,
       fromName: msg.fromName,
       replyTo: msg.replyTo ?? null,
       to: msg.to,
       cc: msg.cc ?? [],
-      subject: msg.subject,
-      bodyText: msg.text,
-      bodyHtml: msg.html ?? null,
+      subject: meta.stored?.subject ?? msg.subject,
+      bodyText: meta.stored?.text ?? msg.text,
+      bodyHtml: (meta.stored ? meta.stored.html : msg.html) ?? null,
       attachments: msg.attachments?.map((a) => ({ fileName: a.fileName, contentType: a.contentType })) ?? undefined,
       relatedType: meta.relatedType ?? null,
       relatedId: meta.relatedId ?? null,
@@ -179,9 +193,14 @@ export async function sendEmail(
       status: quiet ? 'DISCARDED' : meta.review ? 'REVIEW' : 'QUEUED',
       error: quiet ? SAMPLE_EMAIL_NOTE : null,
     },
+    select: { id: true, status: true },
   });
-  if (quiet) return { ok: true, outboxId: record.id };
-  if (meta.review) return { ok: true, outboxId: record.id, held: true };
+}
+
+/** The second half of sendEmail: sends a recorded email now, unless it was kept unsent or held for review. */
+export async function sendRecordedEmail(record: { id: string; status: string }, msg: OutgoingEmail): Promise<{ ok: boolean; outboxId: string; held?: boolean }> {
+  if (record.status === 'DISCARDED') return { ok: true, outboxId: record.id };
+  if (record.status === 'REVIEW') return { ok: true, outboxId: record.id, held: true };
   return { ok: await deliverRecord(record.id, msg), outboxId: record.id };
 }
 
@@ -189,9 +208,11 @@ export async function sendEmail(
  * The sandbox copy of Bowron may only email people who use the sandbox: its users (there are
  * no invitations in the sandbox; colleagues start their own trial). Anything else (a vendor,
  * a customer, a site contact) goes to the organization's admins instead, with a note saying
- * who it would have gone to in the live system. The one exception: a sign-in code may go to
+ * who it would have gone to in the live system. The exceptions: a sign-in code may go to
  * someone who has just asked for a free trial ("Try Bowron free"), so they can prove the
- * email is theirs. Returns null when nobody in the sandbox can receive it.
+ * email is theirs; and the sign-in help note (no trial yet, or the trial has ended) goes to
+ * the address that asked for a code (sendSignInHelp applies the limits). Returns null when
+ * nobody in the sandbox can receive it.
  */
 export async function sandboxReroute(organizationId: string | null, msg: OutgoingEmail, opts: { relatedType?: string | null } = {}): Promise<OutgoingEmail | null> {
   const norm = (e: string) => e.trim().toLowerCase();
@@ -199,10 +220,11 @@ export async function sandboxReroute(organizationId: string | null, msg: Outgoin
   const scope = organizationId ? { organizationId } : {};
   const users = await db.user.findMany({ where: { ...scope, email: { in: all }, active: true, deletedAt: null }, select: { email: true } });
   const allowed = new Set(users.map((u) => norm(u.email)));
-  if (!organizationId && opts.relatedType === 'login') {
+  if (!organizationId && opts.relatedType === LOGIN_CODE_EMAIL) {
     const { hasPendingSignup } = await import('../../services/sandbox');
     for (const e of all) if (!allowed.has(e) && (await hasPendingSignup(e))) allowed.add(e);
   }
+  if (!organizationId && opts.relatedType === SIGNIN_HELP_EMAIL) for (const e of all) allowed.add(e);
   const keep = (list: string[]) => [...new Set(list.map(norm).filter((e) => allowed.has(e)))];
   const blocked = all.filter((e) => !allowed.has(e));
   let to = keep(msg.to);
@@ -234,7 +256,7 @@ export async function deliverRecord(recordId: string, msg: OutgoingEmail): Promi
 
   // Every email passes through here (new ones and reviewed ones), so the sandbox rule lives here.
   if (isSandbox()) {
-    const row = await db.emailOutbox.findUnique({ where: { id: recordId }, select: { organizationId: true, relatedType: true } });
+    const row = await db.emailOutbox.findUnique({ where: { id: recordId }, select: { organizationId: true, relatedType: true, subject: true } });
     const rerouted = await sandboxReroute(row?.organizationId ?? null, msg, { relatedType: row?.relatedType });
     if (!rerouted) {
       await db.emailOutbox.update({
@@ -243,7 +265,9 @@ export async function deliverRecord(recordId: string, msg: OutgoingEmail): Promi
       });
       return true;
     }
-    await db.emailOutbox.update({ where: { id: recordId }, data: { to: rerouted.to, cc: rerouted.cc ?? [], subject: rerouted.subject } });
+    // The label goes on the subject that was kept, which may differ from the one sent (a sign-in code is never kept).
+    const kept = row?.subject ?? '';
+    await db.emailOutbox.update({ where: { id: recordId }, data: { to: rerouted.to, cc: rerouted.cc ?? [], subject: kept.startsWith('[Sandbox]') ? kept : `[Sandbox] ${kept}` } });
     msg = rerouted;
   }
 
@@ -268,10 +292,13 @@ export async function deliverRecord(recordId: string, msg: OutgoingEmail): Promi
       errors.push(`${provider.name}: ${(e as Error).message}`);
     }
   }
-  console.error('[email] send failed', errors);
+  // A service's error can quote the message; for sign-in emails, keep (and log) it without the code.
+  const kind = (await db.emailOutbox.findUnique({ where: { id: record.id }, select: { relatedType: true } }))?.relatedType;
+  const error = kind && PRIVATE_EMAIL_KINDS.includes(kind) ? redactCodes(errors.join('\n')) : errors.join('\n');
+  console.error('[email] send failed', error.split('\n'));
   await db.emailOutbox.update({
     where: { id: record.id },
-    data: { status: 'FAILED', error: errors.join('\n').slice(0, 4000), attempts: { increment: 1 } },
+    data: { status: 'FAILED', error: error.slice(0, 4000), attempts: { increment: 1 } },
   });
   return false;
 }

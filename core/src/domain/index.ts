@@ -14,3 +14,4 @@ export * from './loads';
 export * from './map-links';
 export * from './repository';
 export * from './draft-merge';
+export * from './voice-memory';

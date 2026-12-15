@@ -17,7 +17,8 @@ export const paths = {
   orders: (siteId?: string) => (siteId ? `/orders/?siteId=${encodeURIComponent(siteId)}` : '/orders/'),
   order: (id: string) => `/orders/view/?id=${encodeURIComponent(id)}`,
   /** Start a new order list (Order lists picks the job, or asks which one). */
-  orderNew: () => '/orders/?new=1',
+  /** Order lists, starting a new one straight away (for this job, when given) */
+  orderNew: (siteId?: string) => (siteId ? `/orders/?siteId=${encodeURIComponent(siteId)}&new=1` : '/orders/?new=1'),
   contacts: () => '/contacts/',
   contactEdit: (id: string) => `/contacts/edit/?id=${encodeURIComponent(id)}`,
   contactNew: () => '/contacts/edit/',
@@ -88,6 +89,8 @@ export const paths = {
   myJobs: () => '/my-jobs/',
   accessAdmin: () => '/admin/access/',
   myMenu: () => '/account/menu/',
+  /** "My voice words": what voice has learned about how this person talks */
+  voiceWords: () => '/account/voice-words/',
   notifications: () => '/notifications/',
   billing: () => '/account/billing/',
   platformErrors: () => '/platform/errors/',

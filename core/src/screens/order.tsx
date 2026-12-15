@@ -9,9 +9,11 @@ import { displayPoNumber, formatLineNo, poFileName, poRef } from '../domain/numb
 import { checkDraftRows, describeRowErrors } from '../domain/order-validation';
 import {
   applyVoiceOps,
+  carryVoiceMarks,
   draftChangesSince,
   dropRemovedConflicts,
   firstName,
+  ownVoiceRows,
   rebaseDraft,
   undoVoiceOps,
   type DraftRebase,
@@ -33,6 +35,7 @@ import {
   type OrderEmailStatus,
   type OrderLineView,
   type RowErrors,
+  type VoiceMemoryField,
 } from '../models';
 import { can } from '../permissions';
 import { paths } from '../routes';
@@ -42,7 +45,7 @@ import { DraftGrid, withTrailingBlank } from '../ui/order-grid';
 import { useAuthed, useLive } from '../ui/session';
 import { useItemSuggestions } from '../ui/suggest';
 import { DropZone } from '../ui/drop-zone';
-import { str, VoiceButton } from '../ui/voice';
+import { str, tagVoiceChanges, untagVoiceRows, useVoiceLearning, VoiceButton } from '../ui/voice';
 import { ExportButtons } from '../ui/export';
 import { useCourseSeen } from './course';
 import { ShipmentList } from './schedule';
@@ -115,6 +118,9 @@ export function OrderScreen() {
     </>
   );
 }
+
+/** Order-list text fields voice can learn the person's words for (what they say → what they mean). */
+const ORDER_VOICE_FIELDS: Record<string, VoiceMemoryField> = { description: 'description', uom: 'uom' };
 
 function PdfButtons({ order }: { order: OrderDetail }) {
   const { api } = useAuthed();
@@ -244,6 +250,35 @@ function DraftEditor({
   const voiceIdsRef = useRef<string[]>([]);
   const voiceEditRef = useRef<{ edit: DraftVoiceEdit; notes: string | null } | null>(null);
 
+  // Voice memory: the fields voice filled in that the person then changed are remembered, so voice
+  // gets their words right next time. Rows carry marks of what voice put in them (in memory only,
+  // never saved; they follow rows by id through merges). Only this person's own saved text counts
+  // (ownVoiceRows: never a half-typed word, never someone else's change merged in), sent when the
+  // app goes to the background or the page closes, and when they leave the draft (submitted or
+  // not). Each fix is sent once. Not for a deleted draft. (Not on every autosave: that would learn
+  // the in-between typing.)
+  const learnVoice = useVoiceLearning(ORDER_VOICE_FIELDS);
+  const savedRows = useRef<DraftRow[]>([]);
+  const skipLearning = useRef(false);
+  useEffect(() => {
+    skipLearning.current = false;
+    const learnSaved = (keepalive: boolean) => {
+      if (!skipLearning.current) learnVoice(savedRows.current, { keepalive });
+    };
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') learnSaved(true);
+    };
+    const onPageHide = () => learnSaved(true);
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onPageHide);
+      learnSaved(false);
+      skipLearning.current = true;
+    };
+  }, [learnVoice]);
+
   const setConflicts = useCallback((c: Record<string, DraftConflict>) => {
     conflictsRef.current = c;
     setConflictsState(c);
@@ -277,7 +312,10 @@ function DraftEditor({
   const applyRebase = useCallback(
     (rb: DraftRebase) => {
       syncRef.current = rb.sync;
-      setRows(withTrailingBlank(rb.rows, initials));
+      // Voice marks follow the rows by id (server copies have none); see Voice memory below.
+      const merged = carryVoiceMarks(rowsRef.current, rb.rows);
+      savedRows.current = ownVoiceRows(savedRows.current, rb.sync.base, merged, me.user.id);
+      setRows(withTrailingBlank(merged, initials));
       if ((rb.notes ?? '') !== notesRef.current) setNotes(rb.notes ?? '');
       setConflicts(rb.conflicts);
       setNotesConflict(rb.notesConflict);
@@ -287,7 +325,7 @@ function DraftEditor({
       }
       setDirty(!!draftChangesSince(rb.sync, rb.rows, rb.notes, { rows: new Set(Object.keys(rb.conflicts)), notes: !!rb.notesConflict }));
     },
-    [initials, setRows, setNotes, setConflicts, setNotesConflict],
+    [initials, setRows, setNotes, setConflicts, setNotesConflict, me.user.id],
   );
 
   /**
@@ -300,6 +338,7 @@ function DraftEditor({
       o = await api.orders.get(order.id);
     } catch (e) {
       if ((e as { status?: number }).status === 404) {
+        skipLearning.current = true; // deleted
         onGone(e);
         return false;
       }
@@ -440,7 +479,7 @@ function DraftEditor({
     const rest = { ...conflictsRef.current };
     delete rest[id];
     let next = rowsRef.current;
-    if (c.kind === 'bothChanged' && keep === 'theirs' && c.theirs) next = next.map((r) => (r.id === id ? { ...c.theirs! } : r));
+    if (c.kind === 'bothChanged' && keep === 'theirs' && c.theirs) next = carryVoiceMarks(next, next.map((r) => (r.id === id ? { ...c.theirs! } : r)));
     // Their removal stands, or this person's own removal goes ahead.
     if ((c.kind === 'theyRemoved' && keep === 'theirs') || (c.kind === 'youRemoved' && keep === 'theirs')) next = next.filter((r) => r.id !== id);
     // Kept a line someone else removed: it comes back as a new line.
@@ -497,6 +536,7 @@ function DraftEditor({
 
   const remove = useAction(async () => {
     await api.orders.remove(order.id);
+    skipLearning.current = true;
     router.replace(paths.orders(order.siteId));
   });
 
@@ -579,7 +619,7 @@ function DraftEditor({
               const shown = rowsRef.current.slice(0, -1).filter((r) => !isBlankRow(r));
               // The AI numbers these rows; its changes are matched back to them by id (see apply).
               voiceIdsRef.current = shown.map((r) => r.id);
-              return { values: { notes: notesRef.current }, rows: shown };
+              return { values: { notes: notesRef.current }, rows: untagVoiceRows(shown) };
             },
             apply: (r) => {
               const map = (v: Record<string, string | number | boolean | null>) => ({
@@ -590,21 +630,18 @@ function DraftEditor({
                 ...(v.requiredOnSite !== undefined ? { requiredOnSite: str(v.requiredOnSite) } : {}),
               });
               if (r.set.notes !== undefined) setNotes(str(r.set.notes));
+              // Each row notes what voice put in it, so a later fix can be learned (voice memory): only
+              // the fields voice changed, so a value it just repeated stays the person's own.
+              const voiced = (row: DraftRow, values: Record<string, string | number | boolean | null>) => tagVoiceChanges(row, { ...row, ...map(values) }, ORDER_VOICE_FIELDS);
               // Other people's lines may have come in while the AI worked: changes go to the rows it
               // was shown, by id. New lines get their own ids (emptyDraftRow); changed lines keep theirs.
-              const v = applyVoiceOps(
-                rowsRef.current.slice(0, -1),
-                voiceIdsRef.current,
-                r.rowOps,
-                (row, values) => ({ ...row, ...map(values) }),
-                (values) => ({ ...emptyDraftRow(initials), ...map(values) }),
-              );
+              const v = applyVoiceOps(rowsRef.current.slice(0, -1), voiceIdsRef.current, r.rowOps, voiced, (values) => voiced(emptyDraftRow(initials), values));
               voiceEditRef.current = { edit: v.edit, notes: r.set.notes !== undefined ? notesRef.current : null };
               setRows(withTrailingBlank(v.rows, initials));
               edited();
             },
             snapshot: () => ({ notes: notesRef.current }),
-            // Undo takes back only what the voice fill did; lines others added meanwhile stay.
+            // Undo takes back only what the voice fill did (with its voice marks); lines others added meanwhile stay.
             restore: (s) => {
               const v = voiceEditRef.current;
               voiceEditRef.current = null;

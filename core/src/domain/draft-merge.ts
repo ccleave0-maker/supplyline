@@ -9,6 +9,7 @@ import {
   type DraftRowContent,
   type LooseDraftRow,
 } from '../models/order';
+import { VOICE_TAG } from './voice-memory';
 
 /*
  * Shared editing of draft order lists.
@@ -714,10 +715,66 @@ export function undoVoiceOps(rows: DraftRow[], edit: DraftVoiceEdit): DraftRow[]
   const untouchedSince = (r: DraftRow) => !!edit.after[r.id] && sameContent(r, edit.after[r.id]!);
   const kept = rows
     .filter((r) => !(added.has(r.id) && untouchedSince(r)))
-    .map((r) => (edit.before[r.id] && !removed.has(r.id) && untouchedSince(r) ? { ...r, ...contentOf(edit.before[r.id]!) } : r));
+    .map((r) => (edit.before[r.id] && !removed.has(r.id) && untouchedSince(r) ? withMarksOf(edit.before[r.id]!, { ...r, ...contentOf(edit.before[r.id]!) }) : r));
   const have = new Map(kept.map((r) => [r.id, r]));
   const back = edit.removed.filter((id) => !have.has(id));
   if (!back.length) return kept;
   const was = edit.beforeOrder.filter((id) => have.has(id) || back.includes(id)).map((id) => have.get(id) ?? edit.before[id]!);
   return weave(kept, was, (r) => r.id);
+}
+
+// ── Voice memory on a shared list ───────────────────────────────────────────
+//
+// A voice fill marks the fields it filled on each row (VOICE_TAG, see voice-memory.ts; in memory
+// only, never saved), so a later fix by the person can be learned. On a shared list the marks
+// follow rows by id, never by position, and only this person's own saved text is ever learned.
+
+type VoiceMarks = Record<string, string>;
+const marksOf = (r: object): VoiceMarks | undefined => (r as { [VOICE_TAG]?: VoiceMarks })[VOICE_TAG];
+const fieldText = (r: object, k: string) => String((r as Record<string, unknown>)[k] ?? '').trim();
+
+/** `to` with the voice marks `from` has (none if `from` has none). */
+function withMarksOf<R extends object>(from: object, to: R): R {
+  const { [VOICE_TAG]: _drop, ...rest } = to as R & { [VOICE_TAG]?: VoiceMarks };
+  void _drop;
+  const marks = marksOf(from);
+  return (marks ? { ...rest, [VOICE_TAG]: marks } : rest) as R;
+}
+
+/**
+ * Keeps the voice marks on the rows after a merge (others' changes coming in, or the answer to a
+ * save), by row id: copies taken from the server have none. A field whose text changed in the merge
+ * loses its mark: that is someone else's text now, so a later edit of it is no fix of what voice heard.
+ */
+export function carryVoiceMarks(prev: DraftRow[], next: DraftRow[]): DraftRow[] {
+  const was = new Map(prev.filter((r) => marksOf(r)).map((r) => [r.id, r]));
+  if (!was.size) return next;
+  return next.map((r) => {
+    const p = was.get(r.id);
+    if (!p || marksOf(r)) return r;
+    const kept = Object.entries(marksOf(p)!).filter(([k]) => fieldText(r, k) === fieldText(p, k));
+    return kept.length ? { ...r, [VOICE_TAG]: Object.fromEntries(kept) } : r;
+  });
+}
+
+/**
+ * The rows voice memory learns from: this person's own saved rows that voice filled in, as saved
+ * (the server's copy, last changed by them) with the voice marks from the editor. Text that only
+ * the editor has (not saved yet) and rows merged in from others never count. A row someone else
+ * changed since keeps the copy this person last saved (`prev`); rows no longer on the list drop out.
+ */
+export function ownVoiceRows(prev: DraftRow[], saved: DraftRow[], local: DraftRow[], userId: string): DraftRow[] {
+  const editor = new Map(local.filter((r) => marksOf(r)).map((r) => [r.id, r]));
+  const before = new Map(prev.map((r) => [r.id, r]));
+  const out: DraftRow[] = [];
+  for (const s of saved) {
+    if (s.editedById === userId) {
+      const l = editor.get(s.id);
+      if (l) out.push(withMarksOf(l, { ...s }));
+    } else {
+      const p = before.get(s.id);
+      if (p) out.push(p);
+    }
+  }
+  return out;
 }

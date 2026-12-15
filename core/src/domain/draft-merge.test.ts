@@ -1,6 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import type { DraftRow } from '../models/order';
-import { applyDraftChanges, applyLegacySave, applyVoiceOps, draftChangesSince, dropRemovedConflicts, DRAFT_HISTORY_KEPT, rebaseDraft, undoVoiceOps, weave, withRowIds, type DraftState } from './draft-merge';
+import {
+  applyDraftChanges,
+  applyLegacySave,
+  applyVoiceOps,
+  carryVoiceMarks,
+  draftChangesSince,
+  dropRemovedConflicts,
+  DRAFT_HISTORY_KEPT,
+  ownVoiceRows,
+  rebaseDraft,
+  undoVoiceOps,
+  weave,
+  withRowIds,
+  type DraftState,
+  type DraftSync,
+} from './draft-merge';
+import { tagVoiceChanges, untagVoiceRows, VOICE_TAG, voiceCorrections } from './voice-memory';
 
 const mike = { userId: 'u-mike', name: 'Mike Brown' };
 const sue = { userId: 'u-sue', name: 'Sue Lee' };
@@ -375,5 +391,137 @@ describe('voice fill on a shared list', () => {
     // A line the voice fill changed that was changed again since is left as it is.
     const edited = [{ ...v.rows[0]!, quantity: '12' }, ...v.rows.slice(1)];
     expect(lines({ rows: undoVoiceOps(edited, v.edit) })[0]).toBe('Rebar:12');
+  });
+});
+
+describe('voice memory on a shared list', () => {
+  const FIELDS = { description: 'description', uom: 'uom' } as const;
+  type Values = Record<string, string>;
+  /** The order screen's voice fill: marks what voice changed (voice-memory tagVoiceChanges). */
+  const voiced = (r: DraftRow, v: Values) => tagVoiceChanges(r, { ...r, ...v }, FIELDS);
+  let n = 0;
+  const make = (v: Values) => voiced(row(`v${++n}`, '', '', { uom: '' }), v);
+  const marks = (r: DraftRow | undefined) => (r as { [VOICE_TAG]?: Record<string, string> } | undefined)?.[VOICE_TAG];
+
+  /** One person's open editor, as the order screen keeps it. */
+  interface Editor {
+    rows: DraftRow[];
+    sync: DraftSync;
+    own: DraftRow[];
+    who: { userId: string; name: string };
+  }
+  const open = (srv: DraftState, who: Editor['who']): Editor => ({ rows: srv.rows.map((r) => ({ ...r })), sync: { base: srv.rows, version: srv.version, notes: srv.notes }, own: [], who });
+  /** applyRebase on the screen: marks carried by id, own saved rows recorded. */
+  const take = (ed: Editor, rb: ReturnType<typeof rebaseDraft>): Editor => {
+    const rows = carryVoiceMarks(ed.rows, rb.rows);
+    return { ...ed, rows, sync: rb.sync, own: ownVoiceRows(ed.own, rb.sync.base, rows, ed.who.userId) };
+  };
+  const pull = (srv: DraftState, ed: Editor) => take(ed, rebaseDraft({ local: ed.rows, localNotes: null, sync: ed.sync, server: srv }));
+  const save = (srv: DraftState, ed: Editor, at = later(1)): [DraftState, Editor] => {
+    const sent = draftChangesSince(ed.sync, ed.rows, null);
+    if (!sent) return [srv, ed];
+    const res = applyDraftChanges(srv, sent, ed.who, at);
+    return [res.state, take(ed, rebaseDraft({ local: ed.rows, localNotes: null, sync: ed.sync, server: res.state, sent, serverConflicts: res.conflicts }))];
+  };
+  const edit = (ed: Editor, id: string, v: Partial<DraftRow>): Editor => ({ ...ed, rows: ed.rows.map((r) => (r.id === id ? { ...r, ...v } : r)) });
+  const learned = (ed: Editor) => voiceCorrections(ed.own, FIELDS).map((p) => `${p.field}:${p.heard}→${p.meant}`);
+
+  /** Ann's list with one line, open on Ann's and Mike's screens. */
+  const start = () => {
+    const srv = applyDraftChanges(empty(), { baseVersion: 0, upsert: [row('a', 'Rebar 15M', '10')], delete: [] }, ann, t0).state;
+    return { srv, annEd: open(srv, ann), mikeEd: open(srv, mike) };
+  };
+
+  it('voice marks follow the rows by id through others’ lines and saves, and Ann’s saved fixes are learned', () => {
+    let { srv, annEd, mikeEd } = start();
+    const shown = annEd.rows.map((r) => r.id); // what the AI numbers
+    // Mike adds a line above Ann's while the AI works.
+    mikeEd = { ...mikeEd, rows: [row('m', 'Form ply', '4', { uom: 'SHEET' }), ...mikeEd.rows] };
+    [srv, mikeEd] = save(srv, mikeEd);
+    annEd = pull(srv, annEd);
+    expect(annEd.rows.map((r) => r.id)).toEqual(['m', 'a']);
+    // Voice: "line 1, unit sticks" (Ann's line, not Mike's that is first now), and a new line.
+    const v = applyVoiceOps(annEd.rows, shown, [{ op: 'update', index: 0, values: { uom: 'STICKS' } }, { op: 'add', values: { description: 'Tye wire', uom: 'ROLL' } }], voiced, make);
+    annEd = { ...annEd, rows: v.rows };
+    expect(marks(annEd.rows.find((r) => r.id === 'm'))).toBeUndefined();
+    expect(marks(annEd.rows.find((r) => r.id === 'a'))).toEqual({ uom: 'STICKS' });
+    const added = v.edit.added[0]!;
+    expect(marks(annEd.rows.find((r) => r.id === added))).toEqual({ description: 'Tye wire', uom: 'ROLL' });
+
+    // The save's answer replaces the rows with the server's copies: the marks stay, and are never sent.
+    const sent = draftChangesSince(annEd.sync, annEd.rows, null)!;
+    expect(JSON.stringify(sent)).not.toContain(VOICE_TAG);
+    [srv, annEd] = save(srv, annEd);
+    expect(marks(annEd.rows.find((r) => r.id === 'a'))).toEqual({ uom: 'STICKS' });
+    expect(learned(annEd)).toEqual([]); // nothing fixed yet
+
+    // Ann fixes both; until saved, nothing counts (no half-typed words).
+    annEd = edit(edit(annEd, 'a', { uom: 'EA' }), added, { description: 'Tie wire' });
+    expect(learned(annEd)).toEqual([]);
+    [srv, annEd] = save(srv, annEd);
+    expect(learned(annEd)).toEqual(['uom:STICKS→EA', 'description:Tye wire→Tie wire']);
+    // Mike's copy has no marks: he learns nothing from Ann's fill.
+    mikeEd = pull(srv, mikeEd);
+    expect(mikeEd.rows.some((r) => marks(r))).toBe(false);
+    expect(learned(mikeEd)).toEqual([]);
+  });
+
+  it('someone else’s change to a voice-filled line is never learned as this person’s fix', () => {
+    let { srv, annEd, mikeEd } = start();
+    const v = applyVoiceOps(annEd.rows, ['a'], [{ op: 'add', values: { description: 'Tye wire', uom: 'ROLL' } }, { op: 'add', values: { description: 'Rebar chares' } }], voiced, make);
+    annEd = { ...annEd, rows: v.rows };
+    const [wire, chairs] = v.edit.added as [string, string];
+    [srv, annEd] = save(srv, annEd);
+    mikeEd = pull(srv, mikeEd);
+
+    // Ann fixes "Rebar chares" and saves; then Mike changes it again and changes Ann's other line.
+    annEd = edit(annEd, chairs, { description: 'Rebar chairs' });
+    [srv, annEd] = save(srv, annEd, later(2));
+    mikeEd = pull(srv, mikeEd);
+    mikeEd = edit(edit(mikeEd, chairs, { description: 'Rebar chairs 2 in' }), wire, { description: 'Tie wire 16ga' });
+    [srv, mikeEd] = save(srv, mikeEd, later(3));
+    annEd = pull(srv, annEd);
+
+    // Mike's text came in; the marks on the fields he changed are gone.
+    expect(annEd.rows.find((r) => r.id === wire)!.description).toBe('Tie wire 16ga');
+    expect(marks(annEd.rows.find((r) => r.id === wire))).toEqual({ uom: 'ROLL' });
+    expect(marks(annEd.rows.find((r) => r.id === chairs))).toBeUndefined();
+    // Ann's own saved fix still counts; Mike's words never do.
+    expect(learned(annEd)).toEqual(['description:Rebar chares→Rebar chairs']);
+
+    // Ann now edits the line Mike changed (another field) and saves: still none of Mike's text.
+    annEd = edit(annEd, wire, { quantity: '3' });
+    [srv, annEd] = save(srv, annEd, later(4));
+    expect(learned(annEd)).toEqual(['description:Rebar chares→Rebar chairs']);
+    // A line removed from the list drops out.
+    annEd = { ...annEd, rows: annEd.rows.filter((r) => r.id !== chairs) };
+    [srv, annEd] = save(srv, annEd, later(5));
+    expect(learned(annEd)).toEqual([]);
+  });
+
+  it('Undo of a voice fill takes its marks back too; lines others added meanwhile stay', () => {
+    const typed = row('a', 'Rebar 15M', '10');
+    const first = applyVoiceOps([typed], ['a'], [{ op: 'update', index: 0, values: { description: 'Rebar 15M stix' } }], voiced, make);
+    expect(marks(first.rows[0])).toEqual({ description: 'Rebar 15M stix' });
+    const second = applyVoiceOps(first.rows, ['a'], [{ op: 'update', index: 0, values: { uom: 'STICKS' } }, { op: 'add', values: { description: 'Nails' } }], voiced, make);
+    expect(marks(second.rows[0])).toEqual({ description: 'Rebar 15M stix', uom: 'STICKS' });
+    const undone = undoVoiceOps([...second.rows, row('m', 'Mike’s line')], second.edit);
+    expect(undone.map((r) => r.description)).toEqual(['Rebar 15M stix', 'Mike’s line']);
+    expect(marks(undone[0])).toEqual({ description: 'Rebar 15M stix' });
+    // Undo of the first fill: the line is the person's own again, with no marks.
+    const again = undoVoiceOps(undone, first.edit);
+    expect(again[0]!.description).toBe('Rebar 15M');
+    expect(marks(again[0])).toBeUndefined();
+    expect(untagVoiceRows(again)).toEqual([typed, row('m', 'Mike’s line')]);
+  });
+
+  it('carryVoiceMarks keeps marks only on fields the incoming copy did not change', () => {
+    const mine = voiced(row('a', 'Rebar', '1', { uom: '' }), { description: 'Rebar stix', uom: 'STICKS' });
+    const theirs = row('a', 'Rebar 20M', '1', { uom: 'STICKS', rev: 3 });
+    expect(marks(carryVoiceMarks([mine], [theirs])[0])).toEqual({ uom: 'STICKS' });
+    expect(marks(carryVoiceMarks([mine], [row('a', 'Rebar 20M', '1', { uom: 'EA' })])[0])).toBeUndefined();
+    // Rows without marks, and rows that keep their own object, are left as they are.
+    const plain = row('b', 'Wire');
+    expect(carryVoiceMarks([plain, mine], [plain, mine])).toEqual([plain, mine]);
   });
 });
