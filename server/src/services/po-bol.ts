@@ -7,7 +7,7 @@ import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
 import { db, type Tx } from '../lib/db';
 import { badRequest, conflict, notFound } from '../lib/errors';
-import { lockRow } from '../lib/locks';
+import { lockRow, lockRows } from '../lib/locks';
 import { accessibleCompanyIds } from './access';
 
 const n = (d: { toString(): string } | null | undefined) => (d == null ? 0 : Number(d));
@@ -92,6 +92,9 @@ async function stage(auth: AuthContext, poId: string, lines: { poLineId: string;
   return db.$transaction(async (tx) => {
     // Queue behind anyone else setting this PO up at the vendor, then count what's left as of now:
     // two people posting the same PO at once can't make two loads of the same material.
+    // Order lines first, then the PO (as Buying takes them): the vendor lots made below point at
+    // these order lines, so taking the PO first could deadlock with someone editing a PO line.
+    await lockRows(tx, 'OrderLine', po.lines.map((l) => l.orderLineId).filter((x): x is string => !!x));
     await lockRow(tx, 'PurchaseOrder', poId);
     const view = await viewFor(auth, poId, tx);
     const left = (v: PoForBol, poLineId: string) => v.lines.find((l) => l.poLineId === poLineId)?.canPickUpAtVendor ?? 0;

@@ -4,6 +4,9 @@ import type { Tx } from './db';
 /** Models whose table name differs from the model name (`@@map` in schema.prisma). */
 const TABLE_OF: Partial<Record<Prisma.ModelName, string>> = { InventoryLot: 'YardInventoryItem' };
 
+/** The table for a model. The name comes from the fixed list of model names, never from a request. */
+const tableOf = (model: Prisma.ModelName) => (TABLE_OF[model] ?? model).replace(/"/g, '');
+
 /**
  * Locks one row until the transaction ends (SELECT … FOR UPDATE, as submitOrder and
  * issuing a BOL do) and says whether it exists. Everyone who checks-then-changes this
@@ -11,10 +14,22 @@ const TABLE_OF: Partial<Record<Prisma.ModelName, string>> = { InventoryLot: 'Yar
  * (and its children) through `tx` *after* this call to see what the last person saved.
  */
 export async function lockRow(tx: Tx, model: Prisma.ModelName, id: string): Promise<boolean> {
-  // The table name comes from the fixed list of model names, never from a request.
-  const table = (TABLE_OF[model] ?? model).replace(/"/g, '');
-  const rows = await tx.$queryRawUnsafe<{ id: string }[]>(`SELECT "id"::text AS id FROM "${table}" WHERE "id" = $1 FOR UPDATE`, id);
+  const rows = await tx.$queryRawUnsafe<{ id: string }[]>(`SELECT "id"::text AS id FROM "${tableOf(model)}" WHERE "id" = $1 FOR UPDATE`, id);
   return rows.length > 0;
+}
+
+/**
+ * Locks several rows of one table (see lockRow). They are locked in id order, so two
+ * transactions locking overlapping sets queue instead of deadlocking. Returns the ids that exist.
+ */
+export async function lockRows(tx: Tx, model: Prisma.ModelName, ids: readonly string[]): Promise<string[]> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return [];
+  const rows = await tx.$queryRawUnsafe<{ id: string }[]>(
+    `SELECT "id"::text AS id FROM "${tableOf(model)}" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR UPDATE`,
+    unique,
+  );
+  return rows.map((r) => r.id);
 }
 
 /** The plain-English answer when a whole-list editor was opened on an older copy. */

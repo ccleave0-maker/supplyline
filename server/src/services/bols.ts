@@ -20,7 +20,7 @@ import { db, type Tx } from '../lib/db';
 import { audit } from '../lib/audit';
 import { isAdmin, requirePermission, type AuthContext } from '../lib/auth';
 import { nextCounter } from '../lib/counters';
-import { isStale, lockRow, staleEditMessage } from '../lib/locks';
+import { isStale, lockRow, lockRows, staleEditMessage } from '../lib/locks';
 import { env } from '../lib/env';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { publish } from '../lib/events';
@@ -288,7 +288,11 @@ async function writeDraft(tx: Tx, auth: AuthContext, input: BolInput, direction:
   const locOf = new Map(input.stops.map((s) => [s.key, s.locationId]));
 
   // Lines: from lots at their pickup stop, dropped later on the route, within what's there.
-  const lots = await tx.inventoryLot.findMany({ where: { id: { in: input.lines.map((l) => l.lotId).filter((x): x is string => !!x) }, organizationId: auth.orgId }, include: { orderLine: true } });
+  const lotIds = input.lines.map((l) => l.lotId).filter((x): x is string => !!x);
+  // Lock the lots (in id order, as issuing and a stock check do) before reading what's there, so the
+  // check below sees the latest amounts and this save can't deadlock with a stock check on the same lots.
+  await lockRows(tx, 'InventoryLot', lotIds);
+  const lots = await tx.inventoryLot.findMany({ where: { id: { in: lotIds }, organizationId: auth.orgId }, include: { orderLine: true } });
   const used = new Map<string, number>();
   // Typed-in items (milk runs, extras): just need a pickup before their drop, and a job of this BOL's
   // company — or, on a milk run, a job you can see that is a drop-off on this load.
@@ -349,6 +353,9 @@ async function writeDraft(tx: Tx, auth: AuthContext, input: BolInput, direction:
   // (A new date or time gets a new reminder, as when the load is moved on the schedule.)
   let oldStops: { kind: string; locationId: string; plannedDate: Date | null; plannedTime: string | null; reminderSentAt: Date | null }[] = [];
   if (id) {
+    // Lock the stops before reading them: a reminder run claiming one either finishes first (and its
+    // "reminded" mark is copied below) or waits and then finds the stop gone, so it isn't sent twice.
+    await lockRows(tx, 'BolStop', (await tx.bolStop.findMany({ where: { bolId: id }, select: { id: true } })).map((s) => s.id));
     oldStops = await tx.bolStop.findMany({ where: { bolId: id }, orderBy: { seq: 'asc' } });
     await tx.bOLLine.deleteMany({ where: { bolId: id } });
     await tx.bolStop.deleteMany({ where: { bolId: id } });
@@ -512,6 +519,8 @@ async function issueInternal(auth: AuthContext, id: string): Promise<void> {
     if (b.status !== 'DRAFT') throw conflict('This BOL has already been issued.');
     if (b.lines.length === 0) throw badRequest('Add at least one item.');
     const bolNumber = await nextCounter(tx, counterKeys.companyBol(b.companyId));
+    // Lock the lots it draws on in id order (as a stock check does), not line order, so the two can't deadlock.
+    await lockRows(tx, 'InventoryLot', b.lines.map((l) => l.sourceLotId).filter((x): x is string => !!x));
     for (const l of b.lines) {
       if (!l.sourceLotId) continue; // typed-in item: nothing to take out of stock
       // Take it out only if it's still there: two loads drawing on the same lot can't both have the last of it.
@@ -649,6 +658,8 @@ export async function cancelBol(auth: AuthContext, id: string): Promise<BolDetai
     const b = await tx.billOfLading.findUniqueOrThrow({ where: { id }, include: bolInclude });
     if (b.status === 'CANCELLED') throw conflict('This BOL has already been cancelled.');
     if (b.status !== 'ISSUED' || b.lines.some((l) => l.siteReceiptLines.length > 0)) throw conflict('Something on this BOL has been received, so it can’t be cancelled.');
+    // Lots in id order, as issuing and a stock check take them.
+    await lockRows(tx, 'InventoryLot', b.lines.map((l) => l.sourceLotId).filter((x): x is string => !!x));
     for (const l of b.lines) {
       if (!l.sourceLotId) continue; // typed-in item: no stock to put back
       const lot = await tx.inventoryLot.update({ where: { id: l.sourceLotId }, data: { qtyAvailable: { increment: n(l.qty) } } });
