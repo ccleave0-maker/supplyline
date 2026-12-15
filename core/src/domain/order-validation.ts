@@ -1,4 +1,4 @@
-import { isBlankRow, type DraftRow, type OrderLineInput, type RowErrors } from '../models/order';
+import { isBlankRow, type DraftRow, type DraftRowContent, type OrderLineInput, type RowErrors } from '../models/order';
 import { parseQty } from './inventory';
 
 function validDate(s: string): boolean {
@@ -21,7 +21,7 @@ export interface DraftCheck {
  * the server (which never trusts the apps).
  * @param costCodes valid codes for this job; empty list = any code allowed
  */
-export function checkDraftRows(rows: DraftRow[], costCodes: string[]): DraftCheck {
+export function checkDraftRows(rows: DraftRowContent[], costCodes: string[]): DraftCheck {
   const lines: OrderLineInput[] = [];
   const errors: RowErrors = {};
   const codeMap = new Map(costCodes.map((c) => [c.toLowerCase(), c]));

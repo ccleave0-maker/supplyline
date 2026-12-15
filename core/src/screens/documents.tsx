@@ -116,7 +116,7 @@ export function OrderListDropZone({ siteId, compact }: { siteId: string; compact
     if (!f) return;
     const r = await api.importOrderSheet(siteId, f.blob, f.name);
     const { id } = await api.orders.create(siteId);
-    await api.orders.saveDraft(id, { rows: r.rows, notes: `Imported from ${f.name}` });
+    await api.orders.saveDraft(id, { baseVersion: 0, upsert: r.rows, notes: `Imported from ${f.name}` });
     setNote(r.note ?? '');
     router.push(paths.order(id));
   });

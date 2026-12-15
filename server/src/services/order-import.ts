@@ -4,7 +4,7 @@
 // When the layout can't be worked out and AI is on, the AI reads the sheet instead.
 // The rows go into the draft grid for the person to check — nothing is submitted.
 
-import type { DraftRow } from '@supplyline/core/models';
+import { newDraftRowId, type DraftRow } from '@supplyline/core/models';
 import { requirePermission, type AuthContext } from '../lib/auth';
 import { badRequest } from '../lib/errors';
 import { assertSiteVisible } from './access';
@@ -67,7 +67,7 @@ export function rowsFromSheet(all: string[][], initials: string): { rows: DraftR
       let qty = get('quantity');
       let uom = get('uom');
       if (qty && !uom) ({ qty, uom } = splitQty(qty));
-      out.push({ description: description.slice(0, 500), quantity: qty.slice(0, 30), uom: uom.toUpperCase().slice(0, 20), costCode: get('costCode').slice(0, 40), orderedByInitials: initials, requiredOnSite: isoDate(get('requiredOnSite')) });
+      out.push({ id: newDraftRowId(), description: description.slice(0, 500), quantity: qty.slice(0, 30), uom: uom.toUpperCase().slice(0, 20), costCode: get('costCode').slice(0, 40), orderedByInitials: initials, requiredOnSite: isoDate(get('requiredOnSite')) });
     }
     return { rows: out, header: true };
   }
@@ -81,7 +81,7 @@ export function rowsFromSheet(all: string[][], initials: string): { rows: DraftR
     if (!num) continue;
     const { qty, uom } = splitQty(num);
     const unit = uom || cells.find((c) => c !== desc && c !== num && /^[a-z]{1,6}$/i.test(c)) || '';
-    out.push({ description: desc.slice(0, 500), quantity: qty, uom: unit.toUpperCase().slice(0, 20), costCode: '', orderedByInitials: initials, requiredOnSite: '' });
+    out.push({ id: newDraftRowId(), description: desc.slice(0, 500), quantity: qty, uom: unit.toUpperCase().slice(0, 20), costCode: '', orderedByInitials: initials, requiredOnSite: '' });
   }
   return { rows: out, header: false };
 }
@@ -103,7 +103,7 @@ export async function importOrderSheet(auth: AuthContext, siteId: string, file: 
     const { readOrderSheet } = await import('./ai');
     const text = all.slice(0, 400).map((row) => row.map(clean).join(' | ')).join('\n');
     const ai = await readOrderSheet(auth, text, site.companyId);
-    if (ai.length) return { rows: ai.map((l) => ({ ...l, orderedByInitials: initials })), how: 'ai', note: 'The layout wasn’t clear, so the AI read it — check every line.' };
+    if (ai.length) return { rows: ai.map((l) => ({ ...l, id: newDraftRowId(), orderedByInitials: initials })), how: 'ai', note: 'The layout wasn’t clear, so the AI read it — check every line.' };
   } catch {
     // AI off or failed: fall through to the guess.
   }

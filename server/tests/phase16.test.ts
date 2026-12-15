@@ -112,9 +112,11 @@ describe('orders: off-list buys, PO links for the PM, importing your own lists',
     const r = rowsFromSheet(sheet, 'JS');
     expect(r.header).toBe(true);
     expect(r.rows).toEqual([
-      { description: 'H-pile 310x110 — Part# HP310', quantity: '12', uom: 'EA', costCode: '300', orderedByInitials: 'JS', requiredOnSite: '2026-10-20' },
-      { description: 'Splice plate', quantity: '24', uom: '', costCode: '310', orderedByInitials: 'JS', requiredOnSite: '' },
+      { id: expect.any(String), description: 'H-pile 310x110 — Part# HP310', quantity: '12', uom: 'EA', costCode: '300', orderedByInitials: 'JS', requiredOnSite: '2026-10-20' },
+      { id: expect.any(String), description: 'Splice plate', quantity: '24', uom: '', costCode: '310', orderedByInitials: 'JS', requiredOnSite: '' },
     ]);
+    // Every imported line has its own id (so it can be merged on a shared list).
+    expect(r.rows[0]!.id).not.toBe(r.rows[1]!.id);
     const loose = rowsFromSheet([['Gravel 3/4" clear', '40', 'T'], ['Geotextile fabric roll', '6 rolls']], 'JS');
     expect(loose.header).toBe(false);
     expect(loose.rows.map((x) => [x.description, x.quantity, x.uom])).toEqual([
