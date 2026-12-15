@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from '
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { DEFAULT_ACCOUNTING, type AccountingSettings, type InvoiceScanResult } from '@supplyline/core/models';
+import { DEFAULT_ACCOUNTING, apInvoiceEditInput, type AccountingSettings, type InvoiceScanResult } from '@supplyline/core/models';
+import { withNamedLock } from '../src/lib/claims';
 import { db } from '../src/lib/db';
 import { setClaudeForTests } from '../src/integrations/claude';
 import { saveAiSettings } from '../src/services/ai';
@@ -23,14 +24,32 @@ afterEach(() => setClaudeForTests(null));
 
 const pdf = (name = 'inv.pdf') => new File([new Uint8Array([37, 80, 68, 70, 45, ...Array.from({ length: 8 }, () => Math.floor(Math.random() * 255))])], name, { type: 'application/pdf' });
 
-/** Pretend the AI read this invoice (after `gate`, when given: a slow read). */
-function invoiceSays(r: Partial<InvoiceScanResult>, gate?: Promise<unknown>) {
+/** Pretend the AI read this invoice (after `gate`, when given: a slow read; only the first read waits with `firstOnly`). */
+function invoiceSays(r: Partial<InvoiceScanResult>, gate?: Promise<unknown>, firstOnly = false) {
   const full: InvoiceScanResult = { documentType: 'INVOICE', refInvoiceNumber: null, vendorName: 'Coastal Steel Ltd.', invoiceNumber: `INV-${uid()}`, invoiceDate: todayLocal(), dueDate: null, poNumber: null, subtotal: 1100, gst: 55, pst: 77, total: 1232, lines: [], ...r };
+  let reads = 0;
   setClaudeForTests(async () => {
-    if (gate) await gate;
+    if (gate && (!firstOnly || reads++ === 0)) await gate;
     return { input: full, inputTokens: 500, outputTokens: 200 };
   });
   return full;
+}
+
+/** A gate a test opens when it's ready. */
+function gated() {
+  let open!: () => void;
+  const gate = new Promise<void>((r) => (open = r));
+  return { gate, open };
+}
+
+/** The invoice that is being read right now (it shows in the inbox as soon as the file is in). */
+async function whileReading(s: S) {
+  for (let i = 0; i < 200; i++) {
+    const row = await db.apInvoice.findFirst({ where: { companyId: s.a.id, createdById: s.ap.userId } });
+    if (row) return row;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error('The invoice never showed up');
 }
 
 /** Results of calls made at the same moment: how many went through, and the errors of the rest. */
@@ -219,6 +238,19 @@ describe('AP hold, pay and release', () => {
     expect(['PAID', 'REJECTED']).toContain(status);
   });
 
+  it('Hold pressed twice together (or by two clerks): on hold once, the second is told it already is', async () => {
+    const s = await setup();
+    invoiceSays({ lines: s.goodLines }); // no PO number: waits in review
+    const inv = await receiveInvoice(s.ap, s.a.id, pdf());
+    expect(inv.status).toBe('NEEDS_REVIEW');
+    const { ok, failed } = await together(apAction(s.ap, inv.id, { action: 'HOLD', note: 'Waiting on packing slip' }), apAction(s.ap2, inv.id, { action: 'HOLD', note: 'Waiting on packing slip' }));
+    expect(ok).toHaveLength(1);
+    expect(failed.map((e) => [e.status, e.message])).toEqual([[409, 'This invoice is already on hold. Reload the page to see why.']]);
+    expect(await statusOf(inv.id)).toBe('ON_HOLD');
+    // A press from a page that still shows it in review gets the same answer.
+    await expect(apAction(s.ap, inv.id, { action: 'HOLD', note: 'Again' })).rejects.toMatchObject({ status: 409, message: 'This invoice is already on hold. Reload the page to see why.' });
+  });
+
   it('Release hold pressed twice together re-checks it once', async () => {
     const s = await setup();
     const inv = await inApproval(s);
@@ -294,6 +326,88 @@ describe('The AI read and a clerk typing the details in', () => {
     expect(now.aiRaw).toMatchObject({ invoiceNumber: 'AI-1' }); // the reading is kept
   });
 
+  it('a Hold while the AI is reading doesn’t throw the reading away: it fills in the details and stays on hold', async () => {
+    const s = await setup();
+    const { gate, open } = gated();
+    invoiceSays({ poNumber: s.po.poNumber, vendorName: 'Coastal Steel', invoiceNumber: 'AI-HOLD', lines: s.goodLines }, gate);
+    const receiving = receiveInvoice(s.ap, s.a.id, pdf());
+    const row = await whileReading(s);
+    await apAction(s.ap2, row.id, { action: 'HOLD', note: 'Waiting on packing slip' });
+    // The Sync app reporting the file moved also writes to it meanwhile.
+    await db.apInvoice.update({ where: { id: row.id }, data: { folderState: 'ON_HOLD', sourcePath: '/inbox/On hold/x.pdf' } });
+    open();
+    const done = await receiving;
+    const now = await db.apInvoice.findUniqueOrThrow({ where: { id: done.id }, include: { lines: true } });
+    expect([now.status, now.holdReason, now.invoiceNumber, now.readByAi, now.lines.length]).toEqual(['ON_HOLD', 'Waiting on packing slip', 'AI-HOLD', true, 2]);
+    expect(Number(now.total)).toBe(1232);
+  });
+
+  it('a Re-check while the AI is reading doesn’t throw the reading away either', async () => {
+    const s = await setup();
+    const { gate, open } = gated();
+    invoiceSays({ poNumber: s.po.poNumber, invoiceNumber: 'AI-RECHECK', lines: s.goodLines }, gate);
+    const receiving = receiveInvoice(s.ap, s.a.id, pdf());
+    const row = await whileReading(s);
+    await apAction(s.ap2, row.id, { action: 'REMATCH' });
+    expect(await statusOf(row.id)).toBe('NEEDS_REVIEW');
+    open();
+    const done = await receiving;
+    // Filled in and matched: it goes on to approval as a clean invoice would.
+    expect([done.invoiceNumber, done.status, done.lines.length]).toEqual(['AI-RECHECK', 'IN_APPROVAL', 2]);
+  });
+
+  it('a failed read after a Hold still leaves the note to type the details in (and it stays on hold)', async () => {
+    const s = await setup();
+    const { gate, open } = gated();
+    setClaudeForTests(async () => {
+      await gate;
+      throw new Error('overloaded');
+    });
+    const receiving = receiveInvoice(s.ap, s.a.id, pdf());
+    const row = await whileReading(s);
+    await apAction(s.ap2, row.id, { action: 'HOLD', note: 'Waiting on packing slip' });
+    open();
+    await receiving;
+    const now = await db.apInvoice.findUniqueOrThrow({ where: { id: row.id } });
+    expect(now.status).toBe('ON_HOLD');
+    expect(now.matchIssues.some((m) => m.startsWith('Not read automatically') && m.endsWith('Type in the details.'))).toBe(true);
+  });
+
+  it('a reading that comes back after a blank invoice was sent to approval isn’t filled in, and says so', async () => {
+    const s = await setup();
+    const { gate, open } = gated();
+    invoiceSays({ poNumber: s.po.poNumber, invoiceNumber: 'AI-LATE', lines: s.goodLines }, gate);
+    const receiving = receiveInvoice(s.ap, s.a.id, pdf());
+    const row = await whileReading(s);
+    await apAction(s.ap2, row.id, { action: 'SEND_TO_APPROVAL' });
+    open();
+    await receiving;
+    const now = await db.apInvoice.findUniqueOrThrow({ where: { id: row.id }, include: { lines: true } });
+    expect([now.status, now.invoiceNumber, now.readByAi, now.lines.length]).toEqual(['IN_APPROVAL', null, false, 0]);
+    expect(now.aiRaw).toMatchObject({ invoiceNumber: 'AI-LATE' });
+    expect(now.matchIssues).toContain('The automatic reading finished after this invoice had moved on, so its details weren’t filled in. Check them against the file.');
+  });
+
+  it('two clerks saving from the same copy through the screen’s request: the second is refused, the first’s lines stand', async () => {
+    const s = await setup();
+    invoiceSays({ lines: s.goodLines });
+    const inv = await receiveInvoice(s.ap, s.a.id, pdf());
+    // Both open it (the detail carries the version), then each saves what EditDetails sends, parsed as the PATCH route does.
+    const [a, b] = [await getApInvoice(s.ap, inv.id), await getApInvoice(s.ap2, inv.id)];
+    expect(a.updatedAt).toBe(b.updatedAt);
+    const fixed = s.goodLines.map((l, i) => (i === 1 ? { ...l, qty: 5, amount: 125 } : l));
+    await editApInvoice(s.ap, inv.id, apInvoiceEditInput.parse({ invoiceNumber: 'INV-8812', lines: fixed, baseUpdatedAt: a.updatedAt }));
+    await expect(editApInvoice(s.ap2, inv.id, apInvoiceEditInput.parse({ invoiceNumber: 'INV-8812', dueDate: '2027-01-15', lines: s.goodLines, baseUpdatedAt: b.updatedAt }))).rejects.toMatchObject({
+      status: 409,
+      message: 'Someone else changed this invoice while you were editing. Reload to see their changes.',
+    });
+    const lines = await db.apInvoiceLine.findMany({ where: { invoiceId: inv.id }, orderBy: { lineNo: 'asc' } });
+    expect(lines.map((l) => Number(l.qty))).toEqual([10, 5]);
+    // After a reload (the saved copy's version), B's save goes through.
+    const reloaded = await getApInvoice(s.ap2, inv.id);
+    await editApInvoice(s.ap2, inv.id, apInvoiceEditInput.parse({ dueDate: '2027-01-15', baseUpdatedAt: reloaded.updatedAt }));
+  });
+
   it('a save from a screen opened on an older copy is refused with a plain message', async () => {
     const s = await setup();
     invoiceSays({ lines: s.goodLines });
@@ -333,9 +447,35 @@ describe('Folder scans and invoice requests', () => {
     invoiceSays({ poNumber: s.po.poNumber, lines: s.goodLines }, new Promise((r) => setTimeout(r, 200)));
     const [a, b] = await Promise.all([scanApFolders(s.org.id), scanApFolders(s.org.id)]);
     expect(a.imported + b.imported).toBe(1);
+    expect([...a.problems, ...b.problems]).toEqual([]); // the scan that found it gone says nothing
     expect(await db.apInvoice.count({ where: { companyId: s.a.id, receivedVia: 'FOLDER' } })).toBe(1);
     expect(readdirSync(folders.inbox)).toEqual([]);
   });
+
+  it('“Check the folder now” doesn’t wait behind another company’s scan that is stuck', async () => {
+    const inboxFor = async () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'sl-ap-stuck-'));
+      const folders = { inbox: path.join(root, 'Inbox'), inReview: path.join(root, 'In review'), approved: path.join(root, 'Approved'), rejected: path.join(root, 'Rejected'), held: path.join(root, 'On hold') };
+      const s = await setup({ folders });
+      mkdirSync(folders.inbox, { recursive: true });
+      const file = path.join(folders.inbox, `invoice-${uid()}.pdf`);
+      writeFileSync(file, Buffer.from([37, 80, 68, 70, 45, ...Array.from({ length: 8 }, () => Math.floor(Math.random() * 255))]));
+      utimesSync(file, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+      return { s, folders };
+    };
+    const stuck = await inboxFor();
+    const other = await inboxFor();
+    // Company A's read never comes back (until the end of the test); company B's comes back at once.
+    const { gate, open } = gated();
+    invoiceSays({ poNumber: stuck.s.po.poNumber, lines: stuck.s.goodLines }, gate, true);
+    const a = scanApFolders(stuck.s.org.id);
+    for (let i = 0; i < 200 && !(await db.apInvoice.count({ where: { companyId: stuck.s.a.id } })); i++) await new Promise((r) => setTimeout(r, 25));
+    const b = await Promise.race([scanApFolders(other.s.org.id), new Promise<'waited'>((r) => setTimeout(() => r('waited'), 10_000))]);
+    expect(b).toMatchObject({ imported: 1, problems: [] });
+    open();
+    expect((await a).imported).toBe(1);
+    expect(readdirSync(other.folders.inbox)).toEqual([]);
+  }, 30_000);
 
   it('“Ask for invoice” pressed by two people together sends one request', async () => {
     const s = await setup();
@@ -352,5 +492,37 @@ describe('Folder scans and invoice requests', () => {
       data: { organizationId: s.org.id, companyId: s.a.id, fromName: 'Alpha', to: ['ar@coastal.example.com'], cc: [], subject: 'Invoice please', status: 'SENT', templateKey: 'AP_MISSING_INVOICE', relatedType: 'purchase_order', relatedId: s.po.id, createdAt: new Date(Date.now() - 3 * 86_400_000), sentAt: new Date() },
     });
     await expect(requestMissingInvoice(s.ap, s.po.id)).rejects.toThrow(/less than a day ago/);
+  });
+});
+
+describe('Named locks (one at a time, without holding a database connection)', () => {
+  it('more callers on one key than there are pool connections all get their turn', async () => {
+    const key = `test-lock:${uid()}`;
+    let inside = 0;
+    let most = 0;
+    const call = () =>
+      withNamedLock(key, async () => {
+        most = Math.max(most, ++inside);
+        await db.$queryRaw`SELECT 1`; // the holder's own work needs a connection while the others wait
+        await new Promise((r) => setTimeout(r, 5));
+        inside--;
+        return 1;
+      }, { waitMs: 20_000 });
+    const rs = await Promise.allSettled(Array.from({ length: 16 }, call));
+    expect(rs.filter((r) => r.status === 'fulfilled')).toHaveLength(16);
+    expect(most).toBe(1);
+    expect(await db.namedLease.count({ where: { key } })).toBe(0);
+  }, 30_000);
+
+  it('is let go when the work fails, and a lease left by a holder that died runs out', async () => {
+    const key = `test-lock:${uid()}`;
+    await expect(withNamedLock(key, async () => Promise.reject(new Error('SMTP down')))).rejects.toThrow('SMTP down');
+    await expect(withNamedLock(key, async () => 'next', { waitMs: 100 })).resolves.toBe('next');
+    // Someone else holds it: a caller that can't wait is told plainly.
+    await db.namedLease.create({ data: { key, holder: 'other-server', expiresAt: new Date(Date.now() + 60_000) } });
+    await expect(withNamedLock(key, async () => 'x', { waitMs: 100 })).rejects.toMatchObject({ status: 409, message: 'Someone else is doing this right now. Try again in a minute.' });
+    // Its lease runs out: the next caller takes over.
+    await db.namedLease.update({ where: { key }, data: { expiresAt: new Date(Date.now() - 1_000) } });
+    await expect(withNamedLock(key, async () => 'taken over', { waitMs: 100 })).resolves.toBe('taken over');
   });
 });

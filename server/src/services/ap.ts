@@ -28,9 +28,9 @@ import { can } from '@supplyline/core/permissions';
 import type { Prisma } from '../generated/prisma/client';
 import { audit } from '../lib/audit';
 import { claimOrConflict, claimed, withNamedLock } from '../lib/claims';
-import { isStale, staleEditMessage } from '../lib/locks';
+import { isStale, lockRow, staleEditMessage } from '../lib/locks';
 import { isAdmin, requirePermission, type AuthContext } from '../lib/auth';
-import { db } from '../lib/db';
+import { db, type Tx } from '../lib/db';
 import { env } from '../lib/env';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { fileNameOf, isFullPath, joinIn } from '../lib/folder-path';
@@ -316,6 +316,7 @@ async function toDetail(auth: AuthContext, inv: Inv): Promise<ApInvoiceDetail> {
   return {
     ...(await toSummary(auth, inv, names)),
     receivingReports: inv.purchaseOrderId ? await reportsForPo(inv.purchaseOrderId) : [],
+    updatedAt: inv.updatedAt.toISOString(),
     siteId: inv.siteId,
     equipmentId: inv.equipmentId,
     costCode: inv.costCode,
@@ -409,13 +410,19 @@ export async function receiveInvoice(auth: AuthContext, companyId: string, file:
   try {
     const r = await readInvoice(auth, file, companyId);
     // The invoice is in the inbox while the AI reads it (that can take a while), so someone may have typed the
-    // details in (or moved it on) meanwhile. The reading is applied only if nobody has touched it since it came
-    // in, checked in the same write; otherwise their work stands and only the raw reading is kept.
+    // details in meanwhile. The reading fills them in only while they are still empty (and AP can still change
+    // them), decided under the invoice's row lock: a clerk's details are never overwritten or added to. A Hold,
+    // a Re-check or the Sync app moving the file in between doesn't count: the reading still goes in.
     const applied = await db.$transaction(async (tx) => {
-      const untouched = await claimed(
-        tx.apInvoice.updateMany({
-          where: { id: inv.id, status: 'RECEIVED', updatedAt: inv.updatedAt },
-          data: {
+      const now = await lockedForReading(tx, inv.id);
+      if (!now.blank || !EDITABLE.includes(now.status)) {
+        // Their details stand; the reading is kept (and if nobody has typed anything in, say so).
+        await tx.apInvoice.update({ where: { id: inv.id }, data: { aiRaw: r as unknown as object, ...(now.blank ? { matchIssues: { push: READ_TOO_LATE } } : {}) } });
+        return false;
+      }
+      await tx.apInvoice.update({
+        where: { id: inv.id },
+        data: {
           kind: r.documentType === 'CREDIT' ? 'CREDIT' : 'INVOICE',
           vendorName: r.vendorName,
           invoiceNumber: r.invoiceNumber,
@@ -427,29 +434,46 @@ export async function receiveInvoice(auth: AuthContext, companyId: string, file:
           pst: r.pst,
           total: r.total,
           refInvoiceNumber: r.documentType !== 'INVOICE' ? r.refInvoiceNumber : null,
-            readByAi: true,
-            aiRaw: r as unknown as object,
-          },
-        }),
-      );
-      if (!untouched) {
-        await tx.apInvoice.update({ where: { id: inv.id }, data: { aiRaw: r as unknown as object } });
-        return false;
-      }
+          readByAi: true,
+          aiRaw: r as unknown as object,
+        },
+      });
       for (const [i, l] of (r.lines ?? []).entries())
         await tx.apInvoiceLine.create({ data: { invoiceId: inv.id, lineNo: i + 1, description: String(l.description ?? '').slice(0, 500) || `Line ${i + 1}`, qty: l.qty, uom: l.uom, unitPrice: l.unitPrice, amount: l.amount } });
       return true;
     });
-    // Whoever changed it has already matched it (saving the details re-checks it).
+    // Not filled in: whoever typed the details in has saved (and re-checked) them, or it has moved on.
     if (!applied) return getApInvoice(auth, inv.id);
   } catch (e) {
-    // Same rule: a note to type the details in, unless someone already has.
-    await db.apInvoice.updateMany({ where: { id: inv.id, status: 'RECEIVED', updatedAt: inv.updatedAt }, data: { matchIssues: [`Not read automatically (${(e as Error).message.slice(0, 120)}). Type in the details.`], status: 'NEEDS_REVIEW' } });
+    // A note to type the details in (and into review, unless someone has moved it on), unless someone already has.
+    const note = `Not read automatically (${(e as Error).message.slice(0, 120)}). Type in the details.`;
+    await db.$transaction(async (tx) => {
+      const now = await lockedForReading(tx, inv.id);
+      if (now.blank) await tx.apInvoice.update({ where: { id: inv.id }, data: { matchIssues: { push: note }, ...(now.status === 'RECEIVED' ? { status: 'NEEDS_REVIEW' } : {}) } });
+    });
     return getApInvoice(auth, inv.id);
   }
   await linkRevision(auth, inv.id);
   await rematch(auth, inv.id);
   return getApInvoice(auth, inv.id);
+}
+
+/** The note when the AI's reading came back after the invoice had moved on with nothing typed in. */
+const READ_TOO_LATE = 'The automatic reading finished after this invoice had moved on, so its details weren’t filled in. Check them against the file.';
+
+/**
+ * Locks the invoice row (until the transaction ends) and says whether its details are still empty: nobody
+ * has typed any in and the AI hasn't filled them. A clerk's save takes the same row lock, so the answer
+ * can't change before the caller's write.
+ */
+async function lockedForReading(tx: Tx, id: string): Promise<{ status: ApStatus; blank: boolean }> {
+  await lockRow(tx, 'ApInvoice', id);
+  const now = await tx.apInvoice.findUniqueOrThrow({
+    where: { id },
+    select: { status: true, readByAi: true, vendorName: true, invoiceNumber: true, invoiceDate: true, dueDate: true, poNumberText: true, subtotal: true, gst: true, pst: true, total: true, refInvoiceNumber: true, _count: { select: { lines: true } } },
+  });
+  const typed = [now.vendorName, now.invoiceNumber, now.invoiceDate, now.dueDate, now.poNumberText, now.subtotal, now.gst, now.pst, now.total, now.refInvoiceNumber].some((v) => v != null && v !== '');
+  return { status: now.status as ApStatus, blank: !now.readByAi && !typed && now._count.lines === 0 };
 }
 
 /** A credit / revised invoice that refers to a rejected one: take it out of the Rejection Area. */
@@ -849,10 +873,19 @@ export async function sendRejection(auth: AuthContext, id: string, input: { to?:
 /** "Send rejection" to the same address again within this many minutes is taken as a second press. */
 const RESEND_GAP_MINUTES = 5;
 
+/** Why Hold was refused, from the status the invoice is in now (after a double tap or a colleague, it's usually already on hold). */
+function cantHoldMessage(status: ApStatus | undefined) {
+  if (status === 'ON_HOLD') return 'This invoice is already on hold. Reload the page to see why.';
+  return 'This invoice can’t be put on hold now (it’s already paid, rejected or replaced). Reload the page to see where it is.';
+}
+
 async function hold(auth: AuthContext, id: string, reason: string) {
   // Only from a status that can be held, checked in the same write: a page opened before the invoice was paid
   // (or rejected, or replaced by a revision) can't pull it back into approval.
-  await claimOrConflict(db.apInvoice.updateMany({ where: { id, status: { in: HOLDABLE } }, data: { status: 'ON_HOLD', holdReason: reason } }), 'This invoice can’t be put on hold now (it’s already paid, rejected or replaced). Reload the page to see where it is.');
+  if (!(await claimed(db.apInvoice.updateMany({ where: { id, status: { in: HOLDABLE } }, data: { status: 'ON_HOLD', holdReason: reason } })))) {
+    const now = await db.apInvoice.findUnique({ where: { id }, select: { status: true } });
+    throw conflict(cantHoldMessage(now?.status as ApStatus | undefined));
+  }
   await audit(db, auth, 'ap.hold', 'ApInvoice', id, null, { reason });
   await moveFile(id, 'ON_HOLD');
   return getApInvoice(auth, id);
@@ -877,7 +910,7 @@ export async function apAction(auth: AuthContext, id: string, input: ApActionInp
       if (!input.note) throw badRequest('Say why it’s rejected (this goes to the vendor).');
       return reject(auth, id, input.note);
     case 'HOLD':
-      if (!HOLDABLE.includes(inv.status)) throw conflict('This invoice can’t be put on hold now (it’s already paid, rejected or replaced). Reload the page to see where it is.');
+      if (!HOLDABLE.includes(inv.status)) throw conflict(cantHoldMessage(inv.status));
       if (!input.note) throw badRequest('Say what information is needed.');
       return hold(auth, id, input.note);
     case 'RELEASE_HOLD':
@@ -903,7 +936,7 @@ export async function apAction(auth: AuthContext, id: string, input: ApActionInp
 }
 
 /** AP fixes the details (after a bad read, or before re-checking). */
-export async function editApInvoice(auth: AuthContext, id: string, input: ApInvoiceEditInput & { baseUpdatedAt?: string | null }) {
+export async function editApInvoice(auth: AuthContext, id: string, input: ApInvoiceEditInput) {
   requirePermission(auth, 'ap:work');
   const inv = await load(auth, id);
   if (!EDITABLE.includes(inv.status)) throw conflict('This invoice is already in approval or done.');

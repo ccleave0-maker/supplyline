@@ -603,6 +603,14 @@ model Counter {
   value Int
 }
 
+/// A short lease on a named lock (lib/claims.ts withNamedLock): held while a check-then-send step runs, without
+/// keeping a database connection open. A holder that dies just lets it run out at expiresAt.
+model NamedLease {
+  key       String   @id
+  holder    String
+  expiresAt DateTime
+}
+
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Orders â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 model OrderForm {
