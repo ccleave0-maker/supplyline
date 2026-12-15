@@ -13,12 +13,12 @@ import { randomBytes } from 'node:crypto';
 import { counterKeys, formatJobPoNumber, HELD_PO_PREFIX, isHeldPoNumber, jobPoCount } from '@supplyline/core/domain';
 import { DEFAULT_PO_NUMBERING, poNumberingInput, type PoNumbering, type PoNumberingView, type PoNumberSuggestion, type PurchasingSettings } from '@supplyline/core/models';
 import { can } from '@supplyline/core/permissions';
-import type { Prisma } from '../generated/prisma/client';
 import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
 import { currentCounter, lockCounter, nextCounter, raiseCounter } from '../lib/counters';
 import { db, type Db, type Tx } from '../lib/db';
 import { badRequest, conflict, forbidden } from '../lib/errors';
+import { setOrgSetting } from '../lib/settings';
 import { orgSettings } from './access-admin';
 
 // ---------------------------------------------------------------------------
@@ -53,7 +53,8 @@ export async function savePoNumbering(auth: AuthContext, input: PoNumbering): Pr
     const msg = `The next PO count must be more than ${lastUsed} — counts up to ${lastUsed} are already used.`;
     throw badRequest(msg, { fields: { nextCount: msg } });
   }
-  await db.organization.update({ where: { id: auth.orgId }, data: { settings: { ...all, poNumbering: input } as Prisma.InputJsonValue } });
+  // Only the poNumbering key is written, so other settings saved meanwhile are kept.
+  await setOrgSetting(db, auth.orgId, 'poNumbering', input);
   await audit(db, auth, 'org.po_numbering', 'Organization', auth.orgId, before, input);
   return numberingView(auth.orgId, input);
 }

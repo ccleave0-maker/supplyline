@@ -4,7 +4,6 @@
 import { createHash } from 'node:crypto';
 import QRCode from 'qrcode';
 import type { MfaSetup, SecurityEvent, SecuritySettings } from '@supplyline/core/models';
-import type { Prisma } from '../generated/prisma/client';
 import { sendEmail } from '../integrations/email';
 import { audit } from '../lib/audit';
 import { mfaStatusOf, requirePermission, securityOf, type AuthContext } from '../lib/auth';
@@ -15,6 +14,7 @@ import { db } from '../lib/db';
 import { env } from '../lib/env';
 import { badRequest, conflict, notFound, unauthorized } from '../lib/errors';
 import { rateLimit } from '../lib/rate-limit';
+import { setOrgSetting } from '../lib/settings';
 import { newTotpSecret, otpauthUri, verifyTotp } from '../lib/totp';
 
 const MAX_MFA_FAILURES = 5;
@@ -32,7 +32,7 @@ export async function saveSecuritySettings(auth: AuthContext, input: SecuritySet
   requirePermission(auth, 'org:manage');
   const o = await db.organization.findUniqueOrThrow({ where: { id: auth.orgId }, select: { settings: true } });
   const before = securityOf(o.settings);
-  await db.organization.update({ where: { id: auth.orgId }, data: { settings: { ...((o.settings as Record<string, unknown>) ?? {}), security: input } as Prisma.InputJsonValue } });
+  await setOrgSetting(db, auth.orgId, 'security', input);
   await audit(db, auth, 'security.settings', 'Organization', auth.orgId, before, input);
   return input;
 }
@@ -167,14 +167,20 @@ async function eventsFor(orgId: string, since: Date, afterId?: bigint) {
   return rows.map((r) => toEvent(r, r.userId ? (names.get(r.userId) ?? null) : null)).filter((e): e is SecurityEvent => !!e);
 }
 
+/** How old an audit row must be before the alerts look at it (see runSecurityAlerts). */
+const ALERT_SETTLE_MS = 30_000;
+
 /**
  * Timer: tell admins about new warnings and alerts (in the app, and by email when on).
  * One cursor over the audit trail, so it only looks at what's new — however many organizations there are.
  */
-export async function runSecurityAlerts(_now = new Date()): Promise<number> {
+export async function runSecurityAlerts(now = new Date()): Promise<number> {
   const key = 'securityAlerts:cursor';
   const cursor = await db.platformSetting.findUnique({ where: { key } });
-  const top = await db.auditLog.findFirst({ orderBy: { id: 'desc' }, select: { id: true } });
+  // Only rows a little while old: an audit row written inside a longer transaction gets its id
+  // before rows that commit ahead of it, and moving the cursor past it before it commits would
+  // skip it for good.
+  const top = await db.auditLog.findFirst({ where: { at: { lt: new Date(now.getTime() - ALERT_SETTLE_MS) } }, orderBy: { id: 'desc' }, select: { id: true } });
   if (!top) return 0;
   const lastId = (cursor?.value as { lastId?: string } | null)?.lastId;
   if (!lastId) {
@@ -188,7 +194,12 @@ export async function runSecurityAlerts(_now = new Date()): Promise<number> {
     take: 2000,
   });
   const newest = rows.length === 2000 ? rows[rows.length - 1]!.id : top.id;
-  await db.platformSetting.update({ where: { key }, data: { value: { lastId: String(newest) } } });
+  if (newest <= BigInt(lastId)) return 0;
+  // Move the cursor only from where this run read it: when two runners overlap (the timer and
+  // the cron route, two servers), one takes these events and the other stops.
+  const moved = await db.$executeRaw`UPDATE "PlatformSetting" SET "value" = jsonb_build_object('lastId', ${String(newest)}::text), "updatedAt" = now()
+    WHERE "key" = ${key} AND "value"->>'lastId' = ${lastId}`;
+  if (!moved) return 0;
   const names = new Map((await db.user.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.userId).filter((x): x is string => !!x))] } }, select: { id: true, name: true } })).map((u) => [u.id, u.name]));
   const byOrg = new Map<string, SecurityEvent[]>();
   for (const r of rows) {

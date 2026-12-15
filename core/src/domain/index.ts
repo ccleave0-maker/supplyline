@@ -15,4 +15,5 @@ export * from './map-links';
 export * from './repository';
 export * from './draft-merge';
 export * from './voice-memory';
+export * from './keyed-merge';
 export * from './po-edit';

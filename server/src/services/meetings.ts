@@ -3,7 +3,7 @@
 // by the AI), minutes PDF emailed to the attendees and filed to the network.
 
 import QRCode from 'qrcode';
-import { qrPayload } from '@supplyline/core/domain';
+import { mergeValue, qrPayload } from '@supplyline/core/domain';
 import {
   STARTER_7030_TEMPLATE,
   type ActionItemInput,
@@ -24,6 +24,7 @@ import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
 import { db } from '../lib/db';
 import { badRequest, conflict, notFound } from '../lib/errors';
+import { lockRow, staleEditMessage } from '../lib/locks';
 import { renderMeetingPdf } from '../pdf/meeting-pdf';
 import { accessibleCompanyIds, assertCompanyAccessible, assertSiteVisible, siteWhereFor } from './access';
 import { canTranscribe, readMeeting, transcribeMeetingAudio } from './ai';
@@ -165,7 +166,7 @@ async function detail(auth: AuthContext, m: MeetingRow): Promise<MeetingDetail> 
     audio: m.audio.map((a) => ({ id: a.id, url: fileUrl(a.id)!, createdAt: a.createdAt.toISOString(), sizeBytes: a.sizeBytes })),
     actions: m.actions.map((a) => aView(a, { meetingTitle: m.title, siteLabel: sites.get(m.siteId ?? '') ?? null })),
     carriedOver: carried.map((a) => aView(a, { meetingTitle: a.meeting?.title ?? null, siteLabel: sites.get(m.siteId ?? '') ?? null })),
-    canEdit: m.status !== 'DONE' || isAdmin(auth) || m.createdById === auth.userId,
+    canEdit: canEditMeeting(auth, m),
     canTranscribe: await canTranscribe(auth.orgId),
   };
 }
@@ -232,30 +233,60 @@ export async function meetingPeople(auth: AuthContext, f: { siteId?: string; com
   return users;
 }
 
+const attendeeOf = (a: { userId?: string | null; name: string; email?: string | null; present: boolean }): MeetingAttendee => ({ userId: a.userId ?? null, name: a.name, email: a.email || null, present: a.present });
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const sameText = (a: string | null | undefined, b: string | null | undefined) => (a ?? '') === (b ?? '');
+const sameTicks = (a: string[], b: string[]) => sameJson([...a].sort(), [...b].sort());
+const MEETING_CHANGED = staleEditMessage('meeting');
+
+/** Finished minutes can only be changed by the person who ran the meeting or an admin. */
+const canEditMeeting = (auth: AuthContext, m: { status: string; createdById: string | null }) => m.status !== 'DONE' || isAdmin(auth) || m.createdById === auth.userId;
+const MEETING_FINISHED = 'These minutes are finished. Ask the person who ran it or an admin.';
+
 export async function updateMeeting(auth: AuthContext, id: string, input: MeetingUpdateInput): Promise<MeetingDetail> {
-  const m = await loadMeeting(auth, id);
-  const d = await detail(auth, m);
-  if (!d.canEdit) throw conflict('These minutes are finished. Ask the person who ran it or an admin.');
-  const steps = m.steps as unknown as MeetingStepState[];
-  if (input.steps) {
-    for (const u of input.steps) {
-      const s = steps.find((x) => x.key === u.key);
-      if (!s) continue;
-      s.notes = u.notes;
-      s.checked = u.checked.filter((c) => s.items.includes(c));
+  const first = await loadMeeting(auth, id);
+  if (!canEditMeeting(auth, first)) throw conflict(MEETING_FINISHED);
+  const base = input.base;
+  await db.$transaction(async (tx) => {
+    // Saves from several devices queue here, so each one merges with what the last one saved
+    // (and with transcript text added from a recording).
+    await lockRow(tx, 'Meeting', id);
+    const m = await tx.meeting.findUniqueOrThrow({ where: { id }, select: { status: true, createdById: true, steps: true, attendees: true, transcript: true, summary: true } });
+    // Checked again under the lock: the meeting may have been finished while this save waited.
+    if (!canEditMeeting(auth, m)) throw conflict(MEETING_FINISHED);
+    const steps = m.steps as unknown as MeetingStepState[];
+    // With `base`, a field this device didn't change keeps what is saved now, and a field both
+    // this device and another changed is refused (core/domain/keyed-merge.ts mergeValue).
+    const pick = <T,>(mine: T, was: T | undefined, now: T, same: (a: T, b: T) => boolean): T => {
+      if (was === undefined) return mine; // older apps: overwrite, as before
+      const r = mergeValue(was, mine, now, same);
+      if (r.conflict) throw conflict(MEETING_CHANGED);
+      return r.value;
+    };
+    if (input.steps) {
+      for (const u of input.steps) {
+        const s = steps.find((x) => x.key === u.key);
+        if (!s) continue;
+        const b = base?.steps?.find((x) => x.key === u.key);
+        s.notes = pick(u.notes, b?.notes, s.notes ?? '', sameText);
+        s.checked = pick(u.checked, b?.checked, s.checked ?? [], sameTicks).filter((c) => s.items.includes(c));
+      }
     }
-  }
-  const data: Prisma.MeetingUpdateInput = {
-    ...(input.title ? { title: input.title } : {}),
-    ...(input.attendees ? { attendees: input.attendees.map((a) => ({ userId: a.userId ?? null, name: a.name, email: a.email || null, present: a.present })) as unknown as Prisma.InputJsonValue } : {}),
-    ...(input.currentStep !== undefined ? { currentStep: Math.min(input.currentStep, Math.max(0, steps.length - 1)) } : {}),
-    ...(input.steps ? { steps: steps as unknown as Prisma.InputJsonValue } : {}),
-    ...(input.transcript !== undefined ? { transcript: input.transcript } : {}),
-    ...(input.summary !== undefined ? { summary: input.summary } : {}),
-    // Typing in it starts the meeting.
-    ...(m.status === 'PLANNED' && (input.steps || input.currentStep !== undefined) ? { status: 'IN_PROGRESS', startedAt: new Date() } : {}),
-  };
-  await db.meeting.update({ where: { id }, data });
+    const attendees = input.attendees ? pick(input.attendees.map(attendeeOf), base?.attendees?.map(attendeeOf), ((m.attendees as unknown as MeetingAttendee[] | null) ?? []).map(attendeeOf), sameJson) : undefined;
+    const transcript = input.transcript !== undefined ? pick(input.transcript, base?.transcript === undefined ? undefined : base.transcript, m.transcript, sameText) : undefined;
+    const summary = input.summary !== undefined ? pick(input.summary, base?.summary === undefined ? undefined : base.summary, m.summary, sameText) : undefined;
+    const data: Prisma.MeetingUpdateInput = {
+      ...(input.title ? { title: input.title } : {}),
+      ...(attendees ? { attendees: attendees as unknown as Prisma.InputJsonValue } : {}),
+      ...(input.currentStep !== undefined ? { currentStep: Math.min(input.currentStep, Math.max(0, steps.length - 1)) } : {}),
+      ...(input.steps ? { steps: steps as unknown as Prisma.InputJsonValue } : {}),
+      ...(transcript !== undefined ? { transcript } : {}),
+      ...(summary !== undefined ? { summary } : {}),
+      // Typing in it starts the meeting.
+      ...(m.status === 'PLANNED' && (input.steps || input.currentStep !== undefined) ? { status: 'IN_PROGRESS', startedAt: new Date() } : {}),
+    };
+    await tx.meeting.update({ where: { id }, data });
+  });
   return getMeeting(auth, id);
 }
 
@@ -278,8 +309,8 @@ export async function addMeetingAudio(auth: AuthContext, id: string, file: File)
     console.error('[meetings] transcription failed', (e as Error).message);
   }
   if (text?.trim()) {
-    const fresh = await db.meeting.findUniqueOrThrow({ where: { id }, select: { transcript: true } });
-    await db.meeting.update({ where: { id }, data: { transcript: [fresh.transcript, text.trim()].filter(Boolean).join('\n\n') } });
+    // Added in one statement, so a notes save from another device at the same moment can't drop it.
+    await db.$executeRaw`UPDATE "Meeting" SET "transcript" = CASE WHEN COALESCE("transcript", '') = '' THEN ${text.trim()} ELSE "transcript" || E'\n\n' || ${text.trim()} END, "updatedAt" = now() WHERE "id" = ${id}`;
   }
   return { transcribed: !!text, text };
 }

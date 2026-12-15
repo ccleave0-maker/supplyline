@@ -29,6 +29,7 @@ import type { Prisma } from '../generated/prisma/client';
 import { audit } from '../lib/audit';
 import { claimOrConflict, claimed, withNamedLock } from '../lib/claims';
 import { isStale, lockRow, staleEditMessage } from '../lib/locks';
+import { setCompanySetting } from '../lib/settings';
 import { isAdmin, requirePermission, type AuthContext } from '../lib/auth';
 import { db, type Tx } from '../lib/db';
 import { env } from '../lib/env';
@@ -73,12 +74,12 @@ export async function getAccountingSettings(auth: AuthContext, companyId: string
 
 export async function saveAccountingSettings(auth: AuthContext, companyId: string, input: AccountingSettings) {
   requirePermission(auth, 'company:edit');
-  const c = await assertCompanyAccessible(auth, companyId);
+  await assertCompanyAccessible(auth, companyId);
   for (const [k, v] of Object.entries(input.folders)) {
     if (v && !isFullPath(v)) throw badRequest(`The ${k} folder must be a full path, e.g. P:\\AP\\Inbox or \\\\server\\share\\AP\\Inbox.`);
   }
-  const settings = { ...((c.settings as Record<string, unknown>) ?? {}), accounting: input };
-  await db.company.update({ where: { id: companyId }, data: { settings } });
+  // Only the accounting key: a whole-value write would put back old copies of the other keys.
+  await setCompanySetting(db, companyId, 'accounting', input);
   await audit(db, auth, 'company.accounting', 'Company', companyId, null, input);
   return input;
 }

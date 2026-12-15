@@ -32,6 +32,7 @@ import { env } from '../lib/env';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { publish } from '../lib/events';
 import { lockRow, lockRows, staleEditMessage } from '../lib/locks';
+import { setCompanySetting } from '../lib/settings';
 import { viaName } from '../integrations/email';
 import { renderPoPdf, type PoPdfData } from '../pdf/po-pdf';
 import { accessibleCompanyIds, assertCompanyAccessible } from './access';
@@ -71,8 +72,8 @@ export async function getPurchasingSettings(auth: AuthContext, companyId: string
 export async function savePurchasingSettings(auth: AuthContext, companyId: string, input: PurchasingSettings) {
   requirePermission(auth, 'company:edit');
   const c = await assertCompanyAccessible(auth, companyId);
-  const settings = { ...((c.settings as Record<string, unknown>) ?? {}), purchasing: input };
-  await db.company.update({ where: { id: companyId }, data: { settings } });
+  // Only the purchasing key (the read above is just for the audit's before value).
+  await setCompanySetting(db, companyId, 'purchasing', input);
   await audit(db, auth, 'company.purchasing', 'Company', companyId, { purchasing: purchasingOf(c.settings) }, input);
   return input;
 }

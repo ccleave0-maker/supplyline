@@ -31,6 +31,7 @@ import { audit } from "../lib/audit";
 import { isAdmin, requirePermission, type AuthContext } from "../lib/auth";
 import { db } from "../lib/db";
 import { ApiError, badRequest, conflict, notFound } from "../lib/errors";
+import { setOrgSetting } from "../lib/settings";
 import { siteWhereFor } from "./access";
 import { callAi } from "./ai";
 import { accessibleCompanyIds } from "./access";
@@ -82,19 +83,7 @@ export async function saveAssistantSettings(
   input: AssistantSettings,
 ) {
   requirePermission(auth, "org:manage");
-  const o = await db.organization.findUniqueOrThrow({
-    where: { id: auth.orgId },
-    select: { settings: true },
-  });
-  await db.organization.update({
-    where: { id: auth.orgId },
-    data: {
-      settings: {
-        ...((o.settings as Record<string, unknown>) ?? {}),
-        assistant: input,
-      } as Prisma.InputJsonValue,
-    },
-  });
+  await setOrgSetting(db, auth.orgId, "assistant", input);
   await audit(
     db,
     auth,

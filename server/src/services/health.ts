@@ -8,8 +8,10 @@ import { sendEmail } from '../integrations/email';
 import { defaultStorage } from '../integrations/storage';
 import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
+import { lockCounter } from '../lib/counters';
 import { db } from '../lib/db';
 import { env } from '../lib/env';
+import { setOrgSetting } from '../lib/settings';
 import { ORG_EMAIL_WHERE, PRIVATE_EMAIL_KINDS } from '../lib/signin-log';
 import { accountingOf } from './ap';
 import { folderStatus } from './ap-folders';
@@ -28,8 +30,7 @@ export async function getHealthSettings(auth: AuthContext) {
 
 export async function saveHealthSettings(auth: AuthContext, input: HealthSettings) {
   requirePermission(auth, 'health:view');
-  const org = await db.organization.findUniqueOrThrow({ where: { id: auth.orgId } });
-  await db.organization.update({ where: { id: auth.orgId }, data: { settings: { ...((org.settings as Record<string, unknown>) ?? {}), health: input } } });
+  await setOrgSetting(db, auth.orgId, 'health', input);
   await audit(db, auth, 'org.health_settings', 'Organization', auth.orgId, null, input);
   return input;
 }
@@ -145,9 +146,15 @@ function view(r: { id: string; at: Date; ok: boolean; alerted: boolean; results:
 export async function runHealth(orgId: string): Promise<HealthRunView> {
   const results = await runChecks(orgId);
   const ok = results.every((r) => r.ok);
-  const prev = await db.healthCheckRun.findFirst({ where: { organizationId: orgId }, orderBy: { at: 'desc' } });
-  const changed = prev ? prev.ok !== ok || (!ok && failingKeys(prev.results) !== failingKeys(results)) : !ok;
-  const run = await db.healthCheckRun.create({ data: { organizationId: orgId, ok, results: results as unknown as object } });
+  // Compare-and-store queue per organization: when the timer, the cron route and "Run now" overlap,
+  // the second run compares with the first one's result, so the status change is emailed once.
+  const { run, changed } = await db.$transaction(async (tx) => {
+    await lockCounter(tx, `health:${orgId}`);
+    const prev = await tx.healthCheckRun.findFirst({ where: { organizationId: orgId }, orderBy: { at: 'desc' } });
+    const changed = prev ? prev.ok !== ok || (!ok && failingKeys(prev.results) !== failingKeys(results)) : !ok;
+    const run = await tx.healthCheckRun.create({ data: { organizationId: orgId, at: new Date(), ok, results: results as unknown as object } });
+    return { run, changed };
+  });
   if (changed) {
     const sent = await alert(orgId, ok, results).catch((e) => {
       console.error('[health] alert failed', e);

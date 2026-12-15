@@ -14,6 +14,8 @@ import { isAdmin, requirePermission, type AuthContext } from '../lib/auth';
 import { db } from '../lib/db';
 import { env } from '../lib/env';
 import { badRequest, forbidden, notFound } from '../lib/errors';
+import { setOrgSetting } from '../lib/settings';
+import { claimed } from '../lib/claims';
 import { renderTablePdf } from '../pdf/table-pdf';
 import { accessibleCompanyIds, siteWhereFor } from './access';
 import { systemAuth } from './ap-folders';
@@ -319,16 +321,22 @@ export async function runScheduledReports(now = new Date()): Promise<number> {
   for (const r of await db.savedReport.findMany({ where: { schedule: { not: Prisma.DbNull } } })) {
     const schedule = r.schedule as ReportSchedule | null;
     if (!isDue(schedule, r.lastSentAt, now) || !r.recipients.length) continue;
+    // Claim this slot before the (slow) render: when two runners overlap, only one sends it.
+    if (!(await claimed(db.savedReport.updateMany({ where: { id: r.id, lastSentAt: r.lastSentAt }, data: { lastSentAt: now } })))) continue;
     try {
       const owner = await db.user.findFirst({ where: { id: r.createdById, active: true, deletedAt: null } });
       const auth = owner ? { sessionId: 'report', userId: owner.id, orgId: owner.organizationId, companyId: owner.companyId, email: owner.email, name: owner.name, roles: owner.roles as AuthContext['roles'], isPlatformOwner: owner.isPlatformOwner, clientApp: 'server', clientVersion: '0', extraCompanyIds: owner.extraCompanyIds } : await systemAuth(r.organizationId);
-      if (!auth) continue;
+      if (!auth) {
+        await db.savedReport.updateMany({ where: { id: r.id, lastSentAt: now }, data: { lastSentAt: r.lastSentAt } });
+        continue;
+      }
       const file = await renderReport(auth, view(r, auth, new Map()));
       await mailFile(r.organizationId, r.recipients, `${r.name} (${file.fileName.match(/\d{4}-\d{2}-\d{2}-to-\d{4}-\d{2}-\d{2}/)?.[0]?.replace('-to-', ' to ') ?? ''})`, `Your scheduled Bowron report "${r.name}" is attached (${file.rows} rows).`, file, { type: 'saved_report', id: r.id });
-      await db.savedReport.update({ where: { id: r.id }, data: { lastSentAt: now } });
       sent++;
     } catch (e) {
       console.error('[reports] scheduled report failed', r.id, e);
+      // Not sent: give the slot back so the next run tries again, as before.
+      await db.savedReport.updateMany({ where: { id: r.id, lastSentAt: now }, data: { lastSentAt: r.lastSentAt } }).catch(() => undefined);
     }
   }
   // Export mappings (e.g. Sage weekly): last week / last month, to the recipients and the network folder.
@@ -336,9 +344,13 @@ export async function runScheduledReports(now = new Date()): Promise<number> {
   for (const m of await db.exportMapping.findMany({ where: { schedule: { not: Prisma.DbNull } } })) {
     const schedule = m.schedule as ReportSchedule | null;
     if (!isDue(schedule, m.lastSentAt, now) || (!m.recipients.length && !m.fileToNetwork)) continue;
+    if (!(await claimed(db.exportMapping.updateMany({ where: { id: m.id, lastSentAt: m.lastSentAt }, data: { lastSentAt: now } })))) continue;
     try {
       const auth = await systemAuth(m.organizationId);
-      if (!auth) continue;
+      if (!auth) {
+        await db.exportMapping.updateMany({ where: { id: m.id, lastSentAt: now }, data: { lastSentAt: m.lastSentAt } });
+        continue;
+      }
       const range = periodRange(schedule!.frequency === 'MONTHLY' ? 'LAST_MONTH' : schedule!.frequency === 'DAILY' ? 'LAST_7' : 'LAST_WEEK', null, null, now);
       const file = await runExportMapping(auth, m.id, range.from, range.to);
       if (m.recipients.length) await mailFile(m.organizationId, m.recipients, `${m.name} ${range.from} to ${range.to}`, `"${m.name}" for ${range.from} to ${range.to} is attached (${file.rows} rows).`, file, { type: 'export_mapping', id: m.id });
@@ -349,10 +361,10 @@ export async function runScheduledReports(now = new Date()): Promise<number> {
           await fileDocument({ companyId, docType: 'EXPORTS', fileId: asset.id });
         }
       }
-      await db.exportMapping.update({ where: { id: m.id }, data: { lastSentAt: now } });
       sent++;
     } catch (e) {
       console.error('[reports] scheduled export failed', m.id, e);
+      await db.exportMapping.updateMany({ where: { id: m.id, lastSentAt: now }, data: { lastSentAt: m.lastSentAt } }).catch(() => undefined);
     }
   }
   return sent;
@@ -368,8 +380,7 @@ export function pmWeeklyOf(settings: unknown): PmWeeklySettings {
 
 export async function savePmWeekly(auth: AuthContext, input: PmWeeklySettings) {
   requirePermission(auth, 'org:manage');
-  const o = await db.organization.findUniqueOrThrow({ where: { id: auth.orgId }, select: { settings: true } });
-  await db.organization.update({ where: { id: auth.orgId }, data: { settings: { ...((o.settings as Record<string, unknown>) ?? {}), pmWeekly: input } as Prisma.InputJsonValue } });
+  await setOrgSetting(db, auth.orgId, 'pmWeekly', input);
   return input;
 }
 
@@ -427,10 +438,14 @@ export async function runPmWeekly(now = new Date()): Promise<number> {
   for (const org of await db.organization.findMany({ where: { status: 'ACTIVE' }, select: { id: true, settings: true } })) {
     const s = pmWeeklyOf(org.settings);
     if (!s.enabled || t.weekday !== s.weekday || t.hour < s.hour) continue;
+    // Claim today's send in one statement (as nextCounter does): when two runners overlap, only
+    // the one whose write changed the date sends the emails.
     const key = pmWeeklyKey(org.id);
-    const last = await db.platformSetting.findUnique({ where: { key } });
-    if ((last?.value as { date?: string } | null)?.date === t.date) continue;
-    await db.platformSetting.upsert({ where: { key }, create: { key, value: { date: t.date } }, update: { value: { date: t.date } } });
+    const won = await db.$queryRaw<{ key: string }[]>`INSERT INTO "PlatformSetting" ("key", "value", "updatedAt") VALUES (${key}, jsonb_build_object('date', ${t.date}::text), now())
+      ON CONFLICT ("key") DO UPDATE SET "value" = EXCLUDED."value", "updatedAt" = now()
+      WHERE "PlatformSetting"."value"->>'date' IS DISTINCT FROM ${t.date}
+      RETURNING "key"`;
+    if (!won.length) continue;
     const jobs = await db.site.findMany({ where: { organizationId: org.id, type: 'JOB', active: true, projectManagerId: { not: null } }, select: { id: true, projectManagerId: true } });
     for (const j of jobs) {
       const pm = await db.user.findFirst({ where: { id: j.projectManagerId!, active: true, deletedAt: null } });

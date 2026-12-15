@@ -1,5 +1,6 @@
 'use client';
 
+import { offlineCopyAt, OFFLINE_EDIT_MESSAGE } from '../api-client';
 import { useEffect, useMemo, useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
 import {
@@ -63,12 +64,22 @@ export function FilingAdminScreen() {
   const [msg, setMsg] = useState('');
   const [deviceName, setDeviceName] = useState('');
   const [newKey, setNewKey] = useState<string | null>(null);
+  // Which company the form was filled for (see AccountingSettingsScreen): saving waits for the
+  // picked company's settings, so another company's folders are never saved onto it.
+  const [formFor, setFormFor] = useState<string | null>(null);
+  const offline = offlineCopyAt(loaded.data) != null; // filled from the copy on this device (no signal)
+  const ready = formFor === companyId && !offline;
   useEffect(() => {
-    if (loaded.data) setS(loaded.data);
+    if (!loaded.data) return;
+    setS(loaded.data);
+    setFormFor(companyId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded.data]);
   const set = <K extends keyof FilingSettings>(k: K, v: FilingSettings[K]) => setS((x) => ({ ...x, [k]: v }));
 
   const save = useAction(async () => {
+    if (offline) throw new Error(OFFLINE_EDIT_MESSAGE);
+    if (!ready) throw new Error('This company’s settings haven’t loaded yet. Wait a moment, or reload the page.');
     setS(await api.filing.save(companyId, s));
     setMsg('Saved. New documents will be copied into the folders from now on.');
   });
@@ -95,6 +106,7 @@ export function FilingAdminScreen() {
       <DataTabs here={paths.filingAdmin()} />
       {me.companies.length > 1 && <SelectField label="Company" value={companyId} onChange={(e) => setCompanyId(e.target.value)} options={me.companies.map((c) => ({ value: c.id, label: c.name }))} />}
       <ErrorBanner error={loaded.error || save.error || retry.error} />
+      {offline ? <Notice tone="warn">{OFFLINE_EDIT_MESSAGE}</Notice> : !ready && !loaded.error && <Notice>Loading this company’s settings…</Notice>}
       {msg && <Notice>{msg}</Notice>}
 
       <Card title="Filing">
@@ -124,7 +136,7 @@ export function FilingAdminScreen() {
           ))}
         </div>
         <div className="mt-4 flex flex-wrap gap-2">
-          <Button busy={save.busy} onClick={() => void save.run()}>
+          <Button busy={save.busy} disabled={!ready} onClick={() => void save.run()}>
             Save
           </Button>
           <Button variant="secondary" onClick={() => setS({ ...s, folders: DEFAULT_FILING.folders })}>

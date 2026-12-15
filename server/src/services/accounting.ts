@@ -2,7 +2,7 @@
 // project, job budgets vs committed vs actual, and clean AP / AR / tax exports
 // for the accountant (no year-end posting).
 
-import { taxProfile } from '@supplyline/core/domain';
+import { mergeKeyed, mergeValue, taxProfile } from '@supplyline/core/domain';
 import { FILING_DOC_TYPES } from '@supplyline/core/models';
 import type {
   AccountingExportRow,
@@ -23,6 +23,7 @@ import { audit } from '../lib/audit';
 import { requirePermission, type AuthContext } from '../lib/auth';
 import { db } from '../lib/db';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
+import { lockRow, staleEditMessage } from '../lib/locks';
 import { viaName } from '../integrations/email';
 import { renderArInvoicePdf } from '../pdf/ar-invoice-pdf';
 import { accessibleCompanyIds, assertCompanyAccessible, assertSiteVisible } from './access';
@@ -37,6 +38,9 @@ const n0 = (d: { toString(): string } | null | undefined) => (d == null ? 0 : Nu
 const day = (d: Date | null | undefined) => (d ? d.toISOString().slice(0, 10) : null);
 const toDate = (v: string) => new Date(`${v}T00:00:00Z`);
 const cents = (x: number) => Math.round(x * 100) / 100;
+const samePct = (a: number | null, b: number | null) => (a == null || b == null ? a === b : Math.abs(a - b) < 0.005);
+/** Cost codes are matched without regard to case, as the budget always has. */
+const codeKey = (code: string) => code.trim().toUpperCase();
 const money = (x: number) => x.toLocaleString('en-CA', { style: 'currency', currency: 'CAD' });
 
 // ---------------------------------------------------------------------------
@@ -77,10 +81,26 @@ export async function saveSubHoldback(auth: AuthContext, siteId: string, input: 
   const ok = await db.contact.count({ where: { id: { in: input.overrides.map((o) => o.contactId) }, organizationId: auth.orgId } });
   if (ok !== new Set(input.overrides.map((o) => o.contactId)).size) throw badRequest('One of the subcontractors was not found.');
   await db.$transaction(async (tx) => {
-    await tx.site.update({ where: { id: siteId }, data: { subHoldbackPct: input.defaultPct } });
-    await tx.subHoldback.deleteMany({ where: { siteId } });
-    if (input.overrides.length) await tx.subHoldback.createMany({ data: input.overrides.map((o) => ({ siteId, contactId: o.contactId, pct: o.pct })) });
-    await audit(tx, auth, 'site.sub_holdback', 'Site', siteId, null, input);
+    // Saves of this job's money setup queue here, so each one merges with what the last one saved.
+    await lockRow(tx, 'Site', siteId);
+    const { base, ...mine } = input;
+    if (!base) {
+      // Older apps: the whole setup, as before.
+      await tx.site.update({ where: { id: siteId }, data: { subHoldbackPct: mine.defaultPct } });
+      await tx.subHoldback.deleteMany({ where: { siteId } });
+      if (mine.overrides.length) await tx.subHoldback.createMany({ data: mine.overrides.map((o) => ({ siteId, contactId: o.contactId, pct: o.pct })) });
+    } else {
+      // Only what this person changed since they opened it (core/domain/keyed-merge.ts).
+      const site = await tx.site.findUniqueOrThrow({ where: { id: siteId }, select: { subHoldbackPct: true } });
+      const now = await tx.subHoldback.findMany({ where: { siteId }, select: { contactId: true, pct: true } });
+      const pct = mergeValue(base.defaultPct, mine.defaultPct, site.subHoldbackPct == null ? null : n0(site.subHoldbackPct), samePct);
+      const rows = mergeKeyed(base.overrides, mine.overrides, now.map((o) => ({ contactId: o.contactId, pct: n0(o.pct) })), (o) => o.contactId, (a, b) => samePct(a.pct, b.pct));
+      if (pct.conflict || rows.conflicts.length) throw conflict(staleEditMessage('holdback setup'));
+      if (!samePct(pct.value, site.subHoldbackPct == null ? null : n0(site.subHoldbackPct))) await tx.site.update({ where: { id: siteId }, data: { subHoldbackPct: pct.value } });
+      if (rows.remove.length) await tx.subHoldback.deleteMany({ where: { siteId, contactId: { in: rows.remove } } });
+      for (const o of rows.upsert) await tx.subHoldback.upsert({ where: { siteId_contactId: { siteId, contactId: o.contactId } }, create: { siteId, contactId: o.contactId, pct: o.pct }, update: { pct: o.pct } });
+    }
+    await audit(tx, auth, 'site.sub_holdback', 'Site', siteId, null, mine);
   });
   return getSubHoldback(auth, siteId);
 }
@@ -142,12 +162,29 @@ export async function saveBudget(auth: AuthContext, siteId: string, input: JobBu
   const site = await jobGuard(auth, siteId, true);
   if (!(can(auth, 'budget:edit') || site.projectManagerId === auth.userId)) throw forbidden('Only admins, procurement and the job’s PM can change the budget.');
   await db.$transaction(async (tx) => {
-    await tx.jobBudget.deleteMany({ where: { siteId } });
-    const seen = new Set<string>();
-    for (const r of input.rows) {
-      if (seen.has(r.costCode.toUpperCase())) continue;
-      seen.add(r.costCode.toUpperCase());
-      await tx.jobBudget.create({ data: { siteId, costCode: r.costCode, amount: r.amount, notes: r.notes ?? null } });
+    // Saves of this job's budget queue here, so each one merges with what the last one saved.
+    await lockRow(tx, 'Site', siteId);
+    const now = await tx.jobBudget.findMany({ where: { siteId } });
+    const byCode = new Map(now.map((b) => [codeKey(b.costCode), b]));
+    // A row sent without notes keeps the notes it has (the screen doesn't edit notes).
+    const write = async (r: JobBudgetInput['rows'][number]) => {
+      const had = byCode.get(codeKey(r.costCode));
+      if (had) await tx.jobBudget.update({ where: { id: had.id }, data: { costCode: r.costCode, amount: r.amount, ...(r.notes !== undefined ? { notes: r.notes } : {}) } });
+      else await tx.jobBudget.create({ data: { siteId, costCode: r.costCode, amount: r.amount, notes: r.notes ?? null } });
+    };
+    if (!input.base) {
+      // Older apps: the whole list, as before (notes kept for rows that stay).
+      const seen = new Set<string>();
+      const keep = input.rows.filter((r) => !seen.has(codeKey(r.costCode)) && seen.add(codeKey(r.costCode)));
+      await tx.jobBudget.deleteMany({ where: { siteId, id: { notIn: now.filter((b) => seen.has(codeKey(b.costCode))).map((b) => b.id) } } });
+      for (const r of keep) await write(r);
+    } else {
+      // Only the rows this person changed since they opened the editor (core/domain/keyed-merge.ts).
+      const merged = mergeKeyed(input.base, input.rows, now.map((b) => ({ costCode: b.costCode, amount: n0(b.amount) })), (r) => codeKey(r.costCode), (a, b) => Math.abs(a.amount - b.amount) < 0.005);
+      if (merged.conflicts.length) throw conflict(`${staleEditMessage('budget')} Cost codes you both changed: ${merged.conflicts.join(', ')}.`);
+      const removed = new Set(merged.remove);
+      if (removed.size) await tx.jobBudget.deleteMany({ where: { id: { in: now.filter((b) => removed.has(codeKey(b.costCode))).map((b) => b.id) } } });
+      for (const r of merged.upsert) await write(r);
     }
     await audit(tx, auth, 'site.budget', 'Site', siteId, null, { rows: input.rows.length });
   });
@@ -301,6 +338,10 @@ function totalsFor(input: ArInvoiceInput) {
   return { lines, subtotal, gst, pst, total, holdbackAmount };
 }
 
+const SENT_LOCKED = 'Sent invoices can’t be changed. Void it and make a new one, or issue a credit.';
+/** A second email of the same invoice within this long is taken as a retry, not a re-send. */
+const RESEND_GAP_MS = 60_000;
+
 export async function saveArInvoice(auth: AuthContext, id: string | null, input: ArInvoiceInput) {
   requirePermission(auth, 'ar:work');
   const company = await assertCompanyAccessible(auth, input.companyId);
@@ -312,7 +353,7 @@ export async function saveArInvoice(auth: AuthContext, id: string | null, input:
   }
   if (id) {
     const before = await loadAr(auth, id);
-    if (before.status !== 'DRAFT') throw conflict('Sent invoices can’t be changed. Void it and make a new one, or issue a credit.');
+    if (before.status !== 'DRAFT') throw conflict(SENT_LOCKED);
   }
   const t = totalsFor(input);
   const data = {
@@ -333,6 +374,13 @@ export async function saveArInvoice(auth: AuthContext, id: string | null, input:
     holdbackAmount: t.holdbackAmount,
   };
   const saved = await db.$transaction(async (tx) => {
+    if (id) {
+      // Checked again under the row lock: a send that claimed it meanwhile wins, and the emailed
+      // PDF never differs from what is saved.
+      await lockRow(tx, 'ArInvoice', id);
+      const now = await tx.arInvoice.findUniqueOrThrow({ where: { id }, select: { status: true } });
+      if (now.status !== 'DRAFT') throw conflict(SENT_LOCKED);
+    }
     const clash = await tx.arInvoice.findFirst({ where: { companyId: input.companyId, invoiceNumber: input.invoiceNumber, ...(id ? { id: { not: id } } : {}) } });
     if (clash) throw conflict(`Invoice ${input.invoiceNumber} already exists.`);
     const inv = id ? await tx.arInvoice.update({ where: { id }, data }) : await tx.arInvoice.create({ data: { ...data, organizationId: auth.orgId, createdById: auth.userId } });
@@ -383,11 +431,39 @@ export async function getArPdf(auth: AuthContext, id: string) {
 
 /** Mark sent and email the customer (held for review by default). */
 export async function sendArInvoice(auth: AuthContext, id: string, opts: { email: boolean }) {
-  const i = await loadAr(auth, id);
-  if (i.status === 'VOID') throw conflict('This invoice was voided.');
-  const bytes = await renderArInvoicePdf(await arPdfData(i));
-  const asset = await saveUpload({ organizationId: auth.orgId, companyId: i.companyId, uploadedById: auth.userId, kind: 'AR_INVOICE', file: new File([new Uint8Array(bytes)], `Invoice-${i.invoiceNumber}.pdf`, { type: 'application/pdf' }), maxBytes: 20 * 1_048_576 });
-  await db.arInvoice.update({ where: { id }, data: { status: i.status === 'DRAFT' ? 'SENT' : i.status, sentAt: new Date(), fileId: asset.id } });
+  const before = await loadAr(auth, id);
+  if (before.status === 'VOID') throw conflict('This invoice was voided.');
+  if (opts.email && !before.customer.email) throw badRequest('This customer has no email address. Add one, or untick “Email it”.');
+  // Claim the send first, in one conditional update: two presses (or a retry) at once can't both
+  // file a PDF and email the customer, and a draft edit can't land after the send (saveArInvoice
+  // checks DRAFT under the same row lock).
+  const sentAt = new Date();
+  // A second email within a minute is a retry of the first (e.g. the signal dropped), not a re-send.
+  // Only emails that are going out or have gone out count: one that was discarded or failed can be sent again.
+  if (opts.email && (await db.emailOutbox.count({ where: { relatedType: 'ar_invoice', relatedId: id, status: { in: ['QUEUED', 'SENT', 'REVIEW'] }, createdAt: { gt: new Date(sentAt.getTime() - RESEND_GAP_MS) } } }))) throw conflict(JUST_SENT);
+  const claim = await db.arInvoice.updateMany({
+    where: { id, status: before.status === 'DRAFT' ? 'DRAFT' : { notIn: ['DRAFT', 'VOID'] }, sentAt: before.sentAt },
+    data: { status: before.status === 'DRAFT' ? 'SENT' : undefined, sentAt },
+  });
+  if (!claim.count) {
+    const now = await db.arInvoice.findUnique({ where: { id }, select: { status: true } });
+    throw conflict(now?.status === 'VOID' ? 'This invoice was voided.' : JUST_SENT);
+  }
+  let i: Ar;
+  let asset: { id: string };
+  try {
+    i = await loadAr(auth, id); // what is saved now, after the claim
+    const bytes = await renderArInvoicePdf(await arPdfData(i));
+    asset = await saveUpload({ organizationId: auth.orgId, companyId: i.companyId, uploadedById: auth.userId, kind: 'AR_INVOICE', file: new File([new Uint8Array(bytes)], `Invoice-${i.invoiceNumber}.pdf`, { type: 'application/pdf' }), maxBytes: 20 * 1_048_576 });
+  } catch (e) {
+    // Nothing went out: put it back as it was, so it can be sent again. Only what the claim
+    // changed: a draft goes back to DRAFT only if it is still the SENT the claim made it (a
+    // payment or a void in the meantime stays), and a re-send only gets its old sentAt back.
+    if (before.status === 'DRAFT') await db.arInvoice.updateMany({ where: { id, sentAt, status: 'SENT' }, data: { status: 'DRAFT', sentAt: before.sentAt } });
+    else await db.arInvoice.updateMany({ where: { id, sentAt }, data: { sentAt: before.sentAt } });
+    throw e;
+  }
+  await db.arInvoice.update({ where: { id }, data: { fileId: asset.id } });
   await fileDocument({ companyId: i.companyId, docType: 'AR_INVOICE', fileId: asset.id, vars: { job: await jobLabel(i.siteId) } });
   let state = 'SKIPPED';
   if (opts.email) {
@@ -411,21 +487,27 @@ export async function sendArInvoice(auth: AuthContext, id: string, opts: { email
   await audit(db, auth, 'ar.send', 'ArInvoice', id, null, { email: opts.email, state });
   return { state, invoice: await getArInvoice(auth, id) };
 }
+const JUST_SENT = 'This invoice was sent less than a minute ago. Check that it reached the customer before sending it again.';
 
 export async function voidArInvoice(auth: AuthContext, id: string) {
-  const i = await loadAr(auth, id);
-  if (n0(i.amountPaid) > 0) throw conflict('A payment has been recorded on this invoice.');
-  await db.arInvoice.update({ where: { id }, data: { status: 'VOID' } });
+  await loadAr(auth, id);
+  // Only while nothing is paid, checked and changed in one step (a payment locks the same row).
+  const r = await db.arInvoice.updateMany({ where: { id, amountPaid: 0 }, data: { status: 'VOID' } });
+  if (!r.count) throw conflict('A payment has been recorded on this invoice.');
   await audit(db, auth, 'ar.void', 'ArInvoice', id, null, null);
   return getArInvoice(auth, id);
 }
 
 export async function recordArPayment(auth: AuthContext, id: string, input: { paidOn: string; amount: number; reference?: string | null; holdbackRelease?: boolean }) {
-  const i = await loadAr(auth, id);
-  if (i.status === 'DRAFT' || i.status === 'VOID') throw conflict('Send the invoice first.');
-  const balance = n0(i.total) - n0(i.amountPaid);
-  if (input.amount > balance + 0.005) throw badRequest(`That's more than the ${money(balance)} still owing.`);
+  await loadAr(auth, id);
   await db.$transaction(async (tx) => {
+    // Payments on one invoice queue here, so each one adds to what the last one saved and the
+    // balance check uses the real balance.
+    await lockRow(tx, 'ArInvoice', id);
+    const i = await tx.arInvoice.findUniqueOrThrow({ where: { id }, select: { status: true, total: true, amountPaid: true } });
+    if (i.status === 'DRAFT' || i.status === 'VOID') throw conflict('Send the invoice first.');
+    const balance = n0(i.total) - n0(i.amountPaid);
+    if (input.amount > balance + 0.005) throw badRequest(`That's more than the ${money(balance)} still owing.`);
     await tx.arPayment.create({ data: { invoiceId: id, paidOn: toDate(input.paidOn), amount: input.amount, reference: input.reference ?? null, holdbackRelease: !!input.holdbackRelease, createdById: auth.userId } });
     const paid = cents(n0(i.amountPaid) + input.amount);
     await tx.arInvoice.update({ where: { id }, data: { amountPaid: paid, ...(paid >= n0(i.total) - 0.005 ? { status: 'PAID', paidAt: toDate(input.paidOn) } : {}) } });

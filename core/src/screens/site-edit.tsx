@@ -3,6 +3,7 @@
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
+import { offlineCopyAt, OFFLINE_EDIT_MESSAGE } from '../api-client';
 import { PROVINCES, provinceCode, taxProfile } from '../domain/tax';
 import type { GeocodeResult, SiteType } from '../models';
 import { can } from '../permissions';
@@ -53,6 +54,15 @@ const empty: Form = {
   pstExemptNumber: '',
 };
 
+/** The fields of an edit that differ from what was loaded (the map pin goes as a pair). */
+function changedOnly<T extends Record<string, unknown>>(sent: T, opened: Form): Partial<T> {
+  const was: Record<string, unknown> = { ...opened, startDate: opened.startDate || null, projectManagerId: opened.projectManagerId || null };
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(sent)) if (JSON.stringify(v) !== JSON.stringify(was[k])) out[k] = v;
+  if ('lat' in out || 'lng' in out) Object.assign(out, { lat: sent.lat, lng: sent.lng });
+  return out as Partial<T>;
+}
+
 export function SiteEditScreen() {
   const params = useSearchParams();
   const id = params.get('id');
@@ -62,6 +72,11 @@ export function SiteEditScreen() {
   const [type, setType] = useState<SiteType>(params.get('type') === 'YARD' ? 'YARD' : 'JOB');
   const [form, setForm] = useState<Form>({ ...empty, companyId: activeCompany?.id ?? '', yardCompanyIds: activeCompany ? [activeCompany.id] : [] });
   const [loaded, setLoaded] = useState(!id);
+  // The details as they were loaded: an edit sends only the fields changed here, so a change
+  // someone else saved meanwhile (e.g. the PM or PST exemption) isn't put back by this save.
+  const [opened, setOpened] = useState<Form | null>(null);
+  // Opened from the copy saved on this device (no signal): saving could undo newer changes.
+  const [offline, setOffline] = useState(false);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<GeocodeResult[] | null>(null);
@@ -79,7 +94,7 @@ export function SiteEditScreen() {
       .get(id)
       .then((s) => {
         setType(s.type);
-        setForm({
+        const f: Form = {
           jobNumber: s.jobNumber,
           name: s.name,
           companyId: s.companyId ?? '',
@@ -97,7 +112,10 @@ export function SiteEditScreen() {
           projectManagerId: s.projectManager?.id ?? '',
           pstExempt: s.pstExempt,
           pstExemptNumber: s.pstExemptNumber ?? '',
-        });
+        };
+        setForm(f);
+        setOpened(f);
+        setOffline(offlineCopyAt(s) != null);
         if (s.projectManager) setPeople((p) => (p.some((x) => x.id === s.projectManager!.id) ? p : [...p, { id: s.projectManager!.id, name: s.projectManager!.name }]));
         setLoaded(true);
       })
@@ -116,6 +134,7 @@ export function SiteEditScreen() {
   });
 
   const save = useAction(async () => {
+    if (offline) throw new Error(OFFLINE_EDIT_MESSAGE);
     const common = {
       jobNumber: form.jobNumber,
       name: form.name,
@@ -139,7 +158,7 @@ export function SiteEditScreen() {
         : {}),
     };
     const r = id
-      ? await api.sites.update(id, common)
+      ? await api.sites.update(id, opened ? changedOnly(common, opened) : common)
       : await api.sites.create({ ...common, type, companyId: type === 'JOB' ? form.companyId : null });
     router.replace(paths.site(r.id));
   });
@@ -196,6 +215,7 @@ export function SiteEditScreen() {
         />
       </div>
       <ErrorBanner error={save.error} />
+      {offline && <Notice tone="warn">{OFFLINE_EDIT_MESSAGE}</Notice>}
 
       <Card title="Details">
         <div className="grid gap-4 sm:grid-cols-2">

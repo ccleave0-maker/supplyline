@@ -187,19 +187,34 @@ export async function verifyLoginCode(rawEmail: string, code: string, client: Cl
     logCodeCheck(email, 'expired');
     throw badRequest('That code has expired. Request a new one.');
   }
-  if (record.attempts >= MAX_ATTEMPTS) {
+
+  // The try is counted before the code is compared, in one statement, so guesses sent at the same
+  // moment can't all slip in under the limit: only MAX_ATTEMPTS of them ever get compared.
+  const counted = await db.$queryRaw<{ attempts: number }[]>`UPDATE "LoginCode" SET "attempts" = "attempts" + 1
+    WHERE "id" = ${record.id} AND "attempts" < ${MAX_ATTEMPTS} AND "consumedAt" IS NULL RETURNING "attempts"`;
+  if (!counted.length) {
+    const now = await db.loginCode.findUnique({ where: { id: record.id }, select: { consumedAt: true } });
+    if (now?.consumedAt) {
+      logCodeCheck(email, 'expired');
+      throw badRequest('That code has expired. Request a new one.');
+    }
     logCodeCheck(email, 'too-many-tries');
     throw tooMany('Too many wrong tries. Request a new code.');
   }
+  const attempts = counted[0]!.attempts;
 
   if (!safeEqual(record.codeHash, hashSecret(`${email}:${code}`))) {
-    await db.loginCode.update({ where: { id: record.id }, data: { attempts: { increment: 1 } } });
-    logCodeCheck(email, record.attempts + 1 >= MAX_ATTEMPTS ? 'locked' : 'wrong-code');
+    logCodeCheck(email, attempts >= MAX_ATTEMPTS ? 'locked' : 'wrong-code');
     const who = await db.user.findUnique({ where: { email }, select: { id: true, organizationId: true } });
-    if (who && record.attempts + 1 >= MAX_ATTEMPTS) await audit(db, null, 'auth.code_locked', 'User', who.id, null, { ip: client.ip }, who.organizationId);
+    if (who && attempts >= MAX_ATTEMPTS) await audit(db, null, 'auth.code_locked', 'User', who.id, null, { ip: client.ip }, who.organizationId);
     throw badRequest("That code isn't right. Check the email and try again.");
   }
-  await db.loginCode.update({ where: { id: record.id }, data: { consumedAt: new Date() } });
+  // A code signs in once: if two requests bring the right code at the same moment, one wins.
+  const used = await db.loginCode.updateMany({ where: { id: record.id, consumedAt: null }, data: { consumedAt: new Date() } });
+  if (!used.count) {
+    logCodeCheck(email, 'expired');
+    throw badRequest('That code has expired. Request a new one.');
+  }
 
   // The code is right, but the sign-in can still be refused (trial ended, access removed, not
   // invited, free trials full today), so "ok" is logged only once the session has started.

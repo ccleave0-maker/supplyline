@@ -43,9 +43,13 @@ export async function unregisterPush(auth: AuthContext, endpoint: string) {
 
 /** Send new notifications as pushes. Runs every 20 seconds; each notification goes once. */
 export async function dispatchPushes(): Promise<{ sent: number; gone: number }> {
-  const pending = await db.notification.findMany({ where: { pushedAt: null }, orderBy: { createdAt: 'asc' }, take: 200 });
-  if (!pending.length) return { sent: 0, gone: 0 };
-  await db.notification.updateMany({ where: { id: { in: pending.map((n) => n.id) } }, data: { pushedAt: new Date() } });
+  // Claimed and marked in one statement: when two runners overlap (two servers, a deploy), each
+  // notification goes to exactly one of them, so nobody gets the same push twice.
+  const claimed = await db.$queryRaw<{ id: string }[]>`UPDATE "Notification" SET "pushedAt" = now()
+    WHERE "id" IN (SELECT "id" FROM "Notification" WHERE "pushedAt" IS NULL ORDER BY "createdAt" LIMIT 200 FOR UPDATE SKIP LOCKED)
+    RETURNING "id"`;
+  if (!claimed.length) return { sent: 0, gone: 0 };
+  const pending = await db.notification.findMany({ where: { id: { in: claimed.map((n) => n.id) } }, orderBy: { createdAt: 'asc' } });
   if (!enabled() && !forced) return { sent: 0, gone: 0 };
   // Only recent ones (nobody wants yesterday's alerts buzzing when the server restarts).
   const fresh = pending.filter((n) => Date.now() - n.createdAt.getTime() < 15 * 60_000);

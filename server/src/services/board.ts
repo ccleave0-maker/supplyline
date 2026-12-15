@@ -11,6 +11,7 @@ import { audit } from '../lib/audit';
 import { isAdmin, requirePermission, type AuthContext } from '../lib/auth';
 import { db } from '../lib/db';
 import { badRequest, notFound } from '../lib/errors';
+import { setOrgSetting } from '../lib/settings';
 import { allUnitIds } from './access';
 import { createBol } from './bols';
 
@@ -27,10 +28,9 @@ export async function getBoardSettings(auth: AuthContext) {
 
 export async function saveBoardSettings(auth: AuthContext, input: BoardSettings) {
   requirePermission(auth, 'org:manage');
-  const o = await db.organization.findUniqueOrThrow({ where: { id: auth.orgId }, select: { settings: true } });
   if (input.companyIds?.length && (await db.company.count({ where: { id: { in: input.companyIds }, organizationId: auth.orgId } })) !== input.companyIds.length) throw badRequest('Pick companies from this organization.');
   if (input.mapProvider === 'google' && !input.googleMapsKey) throw badRequest('Add the Google Maps key to use Google Maps, or choose OpenStreetMap.');
-  await db.organization.update({ where: { id: auth.orgId }, data: { settings: { ...((o.settings as Record<string, unknown>) ?? {}), loadBoard: input } as Prisma.InputJsonValue } });
+  await setOrgSetting(db, auth.orgId, 'loadBoard', input);
   await audit(db, auth, 'org.load_board', 'Organization', auth.orgId, null, { ...input, googleMapsKey: input.googleMapsKey ? '(set)' : null });
   return input;
 }
