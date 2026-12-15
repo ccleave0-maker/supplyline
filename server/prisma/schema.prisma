@@ -335,6 +335,8 @@ model User {
   active              Boolean   @default(true)
   lastLoginAt         DateTime?
   deletedAt           DateTime? // in-app account deletion: personal data anonymized
+  /// "Learn from my corrections": voice remembers what they meant when they fix what it filled in
+  voiceMemoryLearn    Boolean   @default(true)
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 
@@ -356,6 +358,7 @@ model User {
   equipmentMoves  EquipmentMovement[]
   managedSites    Site[]               @relation("ProjectManager")
   notifyRules     SiteNotifyRule[]
+  voiceMemories   VoiceMemory[]
 
   @@index([companyId])
   @@index([organizationId])
@@ -2197,6 +2200,31 @@ model Nickname {
   createdAt      DateTime @default(now())
 
   @@index([organizationId, phrase])
+}
+
+/// One person's own words for voice ("when I say X I mean Y"), learned from their corrections or
+/// taught on "My voice words". Only the words, never audio; only that person sees them. Goes with
+/// the user (cascade) and with the organization (deleteOrganizationCompletely finds organizationId).
+model VoiceMemory {
+  id             String   @id @default(cuid())
+  organizationId String
+  userId         String
+  /// As recognised: lower-case, single spaces
+  heard          String   @db.VarChar(200)
+  meant          String   @db.VarChar(300)
+  /// description | job | vendor | uom | any
+  field          String   @db.VarChar(40)
+  uses           Int      @default(1)
+  /// correction | taught
+  source         String   @db.VarChar(20)
+  createdAt      DateTime @default(now())
+  lastUsedAt     DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, heard, field])
+  @@index([userId, lastUsedAt])
+  @@index([organizationId])
 }
 
 /// Did the person keep a suggested default or change it? Used to rank suggestions (this organization only).

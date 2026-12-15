@@ -5,6 +5,22 @@ where to find it, and any setting you need to choose.
 
 ## 14 December 2026
 
+### Voice remembers how each person talks
+- **What:** voice can't be trained on someone's voice, but it now learns each person's **words**:
+  their shorthand, trade names, job and supplier names, and the fixes they make. When voice fills in an
+  order list and the person fixes a mis-heard description or unit and the list is saved, Bowron
+  remembers "when they say X they mean Y" and uses it in their next voice fills. Only fixes count: a
+  change of mind (a different item), a different size (25M → 20M) or another unit code (M → ROLL) is
+  never learned, and a learned word whose meaning the person then changes is dropped. Server
+  speech-to-text (OpenAI) is also given their usual words and the job and supplier names.
+- **Where:** Account › **My voice words** (also a small "Teach a word" form in the voice panel, which
+  stays on the page so nothing typed is lost): see what was learned,
+  change or delete a word, delete them all, add one ("When I say … I mean …"), and switch off
+  "Learn from my corrections".
+- **Privacy:** only words are kept, never recordings. Each list is private to its person (admins don't
+  see it). Words go with the person's account and with the organization.
+- **Default:** learning is on for everyone. Nothing to set up.
+
 ### Sign-in logging and "Sign-in emails" (live and sandbox)
 - **What:** the server log now has one line per sign-in code request and per code check, for example
   `[auth] code request c***@gmail.com -> sent` or `[auth] code check c***@gmail.com -> wrong-code`.

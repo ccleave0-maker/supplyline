@@ -289,8 +289,16 @@ describe('sample data in a new trial', () => {
   it('the course: nothing ticks from the sample data; pointers to sample records; the person acting on them counts', async () => {
     const c = await getCourse(t.auth);
     expect([c.doneCount, c.sampleData]).toEqual([0, 'done']);
-    expect(c.steps.filter((s) => s.sample).length).toBeGreaterThanOrEqual(10);
+    expect(c.steps.filter((s) => s.sample).length).toBeGreaterThanOrEqual(12);
     const pointer = (key: string) => c.steps.find((s) => s.key === key)!.sample!;
+    // The ordering steps point at the sample job Riverside Bridge (2401): a new list to type an order,
+    // then that job's lists for voice (a draft from the step before can be used: no extra empty drafts).
+    const job2401 = await db.site.findFirstOrThrow({ where: { organizationId: t.orgId, jobNumber: '2401' } });
+    expect(pointer('placeOrder').link).toBe(`/orders/?siteId=${job2401.id}&new=1`);
+    expect(pointer('voiceOrder').link).toBe(`/orders/?siteId=${job2401.id}`);
+    for (const key of ['placeOrder', 'voiceOrder']) expect(pointer(key).label).toMatch(/Riverside Bridge Abutments/);
+    // The step titles open Order lists, which makes no draft by itself.
+    for (const key of ['placeOrder', 'voiceOrder']) expect(c.steps.find((s) => s.key === key)!.link).toBe('/orders/');
 
     // Approve the sample invoice waiting for approval.
     const approveId = new URL(pointer('approve').link, 'http://x').searchParams.get('id')!;
@@ -321,6 +329,23 @@ describe('sample data in a new trial', () => {
     expect(letter.status).toBe('SENT');
     expect(letter.error).toBeNull();
   }, LONG);
+
+  it('trials whose sample data was made before the ordering steps still get pointers for them', async () => {
+    const key = `sandbox-sample:${t.orgId}`;
+    const row = await db.platformSetting.findUniqueOrThrow({ where: { key } });
+    const v = row.value as { steps: unknown; pointers: Record<string, unknown> };
+    const { placeOrder, voiceOrder, ...older } = v.pointers;
+    expect(placeOrder && voiceOrder).toBeTruthy();
+    try {
+      await db.platformSetting.update({ where: { key }, data: { value: { ...v, pointers: older } as object } });
+      const c = await getCourse(t.auth);
+      expect(c.steps.find((s) => s.key === 'placeOrder')!.sample).toEqual(placeOrder);
+      expect(c.steps.find((s) => s.key === 'voiceOrder')!.sample).toEqual(voiceOrder);
+      expect(c.steps.find((s) => s.key === 'approve')!.sample).toEqual(v.pointers.approve);
+    } finally {
+      await db.platformSetting.update({ where: { key }, data: { value: v as object } });
+    }
+  });
 
   it('trial deletion removes everything the sample data made, with nothing left over', async () => {
     const orgId = t.orgId;

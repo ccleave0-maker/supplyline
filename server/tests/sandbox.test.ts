@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DEFAULT_ACCOUNTING, emptyDraftRow, type InvoiceScanResult } from '@supplyline/core/models';
+import { DEFAULT_ACCOUNTING, DEFAULT_AI_MODEL, emptyDraftRow, type InvoiceScanResult } from '@supplyline/core/models';
 import * as signupRoutes from '../app/api/v1/sandbox/signup/route';
 import * as trialsRoutes from '../app/api/v1/platform/trials/route';
 import { GET as signupInfoRoute, OPTIONS as signupOptions, POST as signupRoute } from '../app/api/v1/sandbox/signup/route';
@@ -13,7 +13,9 @@ import { env } from '../src/lib/env';
 import { resetRateLimits } from '../src/lib/rate-limit';
 import { sendEmail } from '../src/integrations/email';
 import { setClaudeForTests } from '../src/integrations/claude';
-import { saveAiSettings } from '../src/services/ai';
+import { aiStatus, getAiSettings, PLATFORM_AI_PRICES, saveAiSettings, voiceFill } from '../src/services/ai';
+import { getCourse, VOICE_OFF_NOTE } from '../src/services/course';
+import { trialAuth } from '../src/services/sandbox-sample';
 import { receiveInvoice, saveAccountingSettings } from '../src/services/ap';
 import { recordArPayment, saveArInvoice, saveCustomer, sendArInvoice } from '../src/services/accounting';
 import { requestLoginCode, verifyLoginCode } from '../src/services/auth';
@@ -44,6 +46,7 @@ import {
   pendingSignupKey,
   SIGNUPS_PER_IP_PER_HOUR,
   TRIALS_FULL_MESSAGE,
+  TRIAL_AI_FALLBACK_CAP_CAD,
 } from '../src/services/sandbox';
 import { setSampleDataMode } from '../src/services/sandbox-sample';
 import { createInvite } from '../src/services/users';
@@ -294,6 +297,69 @@ describe('trial sign-up', () => {
     // Order and yard emails for the made-up companies go to the person trying Bowron only.
     const recipients = await db.companyEmailRecipient.findMany({ where: { company: { organizationId: o.id } } });
     expect(new Set(recipients.map((r) => r.email))).toEqual(new Set([e]));
+  });
+
+  it('a new trial is ready for voice: the platform key allowed with a 3 CAD monthly cap, AI on, order lists switched on for its admin', async () => {
+    const t = await trial({ name: 'Val Voice', email: email() });
+    const o = await db.organization.findUniqueOrThrow({ where: { id: t.organizationId } });
+    expect(TRIAL_AI_FALLBACK_CAP_CAD).toBe(3);
+    expect([o.aiFallbackEnabled, Number(o.aiFallbackMonthlyCapCad)]).toEqual([true, 3]);
+    const cfg = await db.aiConfig.findUniqueOrThrow({ where: { organizationId: t.organizationId } });
+    expect([cfg.enabled, cfg.apiKeyEncrypted, cfg.sttProvider]).toEqual([true, null, null]);
+    // Everything else as it was: no model of its own (follows the default) and the default prices.
+    expect([cfg.model, Number(cfg.usdToCad), Number(cfg.priceInputUsdPerM), Number(cfg.priceOutputUsdPerM)]).toEqual([null, 1.37, 3, 15]);
+    expect(await db.aiToggle.findMany({ where: { organizationId: t.organizationId }, select: { companyId: true, role: true, screen: true, enabled: true } })).toEqual([{ companyId: null, role: 'ADMIN', screen: 'order', enabled: true }]);
+    const auth = await trialAuth(t.organizationId, t.userId);
+
+    // This sandbox server has no platform key: voice is off, and the course says so (the step is optional).
+    const before = env().PLATFORM_ANTHROPIC_API_KEY;
+    expect(before).toBeFalsy();
+    expect((await aiStatus(auth)).available).toBe(false);
+    const step = (await getCourse(auth)).steps.find((x) => x.key === 'voiceOrder')!;
+    expect(step).toMatchObject({ optional: true, note: VOICE_OFF_NOTE });
+
+    // With the platform key on the server, voice works on order lists, on that key (never a real call here).
+    try {
+      env().PLATFORM_ANTHROPIC_API_KEY = 'sk-ant-platform-key-for-tests-0000000000';
+      const status = await aiStatus(auth);
+      expect(status.available).toBe(true);
+      expect(status.screens).toContain('order');
+      expect((await getCourse(auth)).steps.find((x) => x.key === 'voiceOrder')).toMatchObject({ optional: false, note: null });
+      const keys: string[] = [];
+      setClaudeForTests(async (c) => (keys.push(c.apiKey), { input: { set: {}, rowOps: [], summary: 'ok', question: null }, inputTokens: 10, outputTokens: 5 }));
+      await voiceFill(auth, { transcript: 'ten 25M rebar', schema: { screen: 'order', title: 'Order list', fields: [], rows: null }, current: { values: {}, rows: [] } });
+      expect(keys).toEqual(['sk-ant-platform-key-for-tests-0000000000']);
+      expect((await db.aiRequestLog.findFirstOrThrow({ where: { organizationId: t.organizationId } })).usedPlatformKey).toBe(true);
+    } finally {
+      env().PLATFORM_ANTHROPIC_API_KEY = before;
+    }
+  });
+
+  it('a trial admin can’t switch off the 3 CAD cap: calls on the platform key are costed with the platform’s prices and model', async () => {
+    const t = await trial({ name: 'Zed Zero', email: email() });
+    const auth = await trialAuth(t.organizationId, t.userId);
+    // The trial person is the admin: prices set to 0 and a model the platform doesn't offer.
+    const s = await getAiSettings(auth);
+    await saveAiSettings(auth, { enabled: true, model: 'claude-made-up-model', monthlyCapCad: null, usdToCad: 0.5, priceInputUsdPerM: 0, priceOutputUsdPerM: 0, sttProvider: s.sttProvider });
+    const before = env().PLATFORM_ANTHROPIC_API_KEY;
+    try {
+      env().PLATFORM_ANTHROPIC_API_KEY = 'sk-ant-platform-key-for-tests-0000000000';
+      const models: string[] = [];
+      // A big answer: 1,000,000 tokens in and 100,000 out (never a real call here).
+      setClaudeForTests(async (c) => (models.push(c.model), { input: { set: {}, rowOps: [], summary: 'ok', question: null }, inputTokens: 1_000_000, outputTokens: 100_000 }));
+      const fill = () => voiceFill(auth, { transcript: 'ten 25M rebar', schema: { screen: 'order', title: 'Order list', fields: [], rows: null }, current: { values: {}, rows: [] } });
+      await fill();
+      // The platform's model and prices: (1,000,000 × 2 + 100,000 × 10) USD per million × 1.37 = 4.11 CAD.
+      expect(models).toEqual([DEFAULT_AI_MODEL]);
+      const log = await db.aiRequestLog.findFirstOrThrow({ where: { organizationId: t.organizationId } });
+      expect([log.usedPlatformKey, log.model, Number(log.costCad)]).toEqual([true, DEFAULT_AI_MODEL, 4.11]);
+      expect(PLATFORM_AI_PRICES[DEFAULT_AI_MODEL]).toEqual({ inputUsdPerM: 2, outputUsdPerM: 10 });
+      // Over the 3 CAD allowance: no more calls on the platform key this month.
+      await expect(fill()).rejects.toThrow(/allowance on the shared AI key has been used up/);
+      expect(models).toHaveLength(1);
+    } finally {
+      env().PLATFORM_ANTHROPIC_API_KEY = before;
+    }
   });
 
   it('answers an existing account exactly like a new email, and only signs them in', async () => {

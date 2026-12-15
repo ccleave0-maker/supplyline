@@ -7,6 +7,10 @@
 //  - A trial organization: plan TRIAL, trialEndsAt = now + SANDBOX_TRIAL_DAYS,
 //    settings.sandboxTrial = true, the person as its admin, fictional companies, a yard,
 //    jobs and suppliers (all @example.com), PO numbers job-style from 101.
+//  - Voice ready to use: the platform owner's Claude key is allowed for the trial, capped at
+//    TRIAL_AI_FALLBACK_CAP_CAD a month, and voice is on (order lists switched on for its admin).
+//    It only works when this sandbox server has PLATFORM_ANTHROPIC_API_KEY; without it the
+//    guided course says voice ordering is off here and makes that step optional.
 //  - Right after, in the background, a week of sample work (sandbox-sample.ts): order
 //    lists, POs, receipts, BOLs and loads, vendor invoices. Quietly (no emails or
 //    notifications), and a failure there never blocks the sign-up.
@@ -31,6 +35,7 @@ import { logCodeRequest, SIGNIN_HELP_EMAIL, type CodeRequestOutcome } from '../l
 import { isSandboxTrial, TRIAL_ENDED_MESSAGE } from '../lib/trial';
 import { recordEmail, sendEmail, sendRecordedEmail } from '../integrations/email';
 import { storageFor, type StorageKind } from '../integrations/storage';
+import { getAiSettings, saveAiSettings, saveToggles } from './ai';
 import { deleteRowsInFkOrder, q, readCatalog } from '../lib/table-rows';
 import { deliveryOutcome, MAX_CODES_PER_15_MIN, recentSignInEmails, requestLoginCode, sendLoginCode, type ClientInfo } from './auth';
 import { orgSetupSchema, runOrgSetup, type OrgSetup } from './platform-setup';
@@ -46,6 +51,8 @@ export const TRIALS_FULL_MESSAGE = 'Free trials are full for today, please try a
 export const SIGNUP_EMAILS_PER_DAY = 300;
 export const SIGNUPS_PER_EMAIL_PER_15_MIN = 5;
 export const TOO_MANY_SIGNUPS_MESSAGE = 'Too many sign-ups right now, please try again later';
+/** A trial may spend this much (CAD) a month on the platform owner's Claude key (voice ordering and the rest). */
+export const TRIAL_AI_FALLBACK_CAP_CAD = 3;
 /** Of those, at most this many may be sign-in help notes (no trial yet / trial ended), so sign-ups always have room. */
 export const SIGNIN_HELP_EMAILS_PER_DAY = 100;
 /** Serializes the daily-cap count with trial creation (any number of servers). */
@@ -180,7 +187,16 @@ export async function createSandboxTrial(
         if ((await signupTrialsToday(tx)) >= opts.dailyCap) throw new ApiError(429, 'trials_full', TRIALS_FULL_MESSAGE);
       }
       const org = await tx.organization.create({
-        data: { name: orgName, slug, plan: 'TRIAL', trialEndsAt: new Date(Date.now() + days * 86_400_000), settings: { sandboxTrial: true, trialSource: source } },
+        data: {
+          name: orgName,
+          slug,
+          plan: 'TRIAL',
+          trialEndsAt: new Date(Date.now() + days * 86_400_000),
+          settings: { sandboxTrial: true, trialSource: source },
+          // Voice in the sandbox runs on the platform owner's key, with a small monthly cap.
+          aiFallbackEnabled: true,
+          aiFallbackMonthlyCapCad: TRIAL_AI_FALLBACK_CAP_CAD,
+        },
       });
       const user = await tx.user.create({ data: { organizationId: org.id, email, name, initials: initialsFromName(name), roles: ['ADMIN'], isPlatformOwner: false } });
       return { orgId: org.id, userId: user.id };
@@ -196,7 +212,9 @@ export async function createSandboxTrial(
   try {
     await runOrgSetup(dummySetup(slug, orgName, { name, email }), undefined, { ownerIsPlatformOwner: false });
     await addDummyContacts(created.orgId);
-    await setTrialPoNumbering(await trialAuth(created.orgId, created.userId));
+    const admin = await trialAuth(created.orgId, created.userId);
+    await setTrialPoNumbering(admin);
+    await turnOnTrialVoice(admin);
     await audit(db, by, source === 'signup' ? 'sandbox.trial_signup' : 'sandbox.trial_created', 'Organization', created.orgId, null, { email, name, companyName: input.companyName ?? null, days }, created.orgId);
   } catch (e) {
     await deleteOrganizationCompletely(created.orgId).catch((err) => console.error('[sandbox] could not undo a half-made trial', created.orgId, err));
@@ -206,6 +224,20 @@ export async function createSandboxTrial(
   // failure there is logged and recorded but never undoes the trial (startSampleData never throws).
   await startSampleData(created.orgId, created.userId);
   return { created: true, organizationId: created.orgId, userId: created.userId };
+}
+
+/**
+ * Voice on for a new trial, through the same settings and switches an admin uses (Admin › AI):
+ * AI on and everything else as it is (the defaults; no model of its own, so it follows the
+ * default model), no key of its own (the platform key is allowed, see aiFallbackEnabled; its calls
+ * are costed with the platform's prices, see PLATFORM_AI_PRICES in ai.ts), and voice switched on
+ * for order lists for admins (the trial person).
+ */
+async function turnOnTrialVoice(admin: AuthContext) {
+  const s = await getAiSettings(admin);
+  const own = await db.aiConfig.findUnique({ where: { organizationId: admin.orgId }, select: { model: true } });
+  await saveAiSettings(admin, { enabled: true, model: own?.model ?? null, monthlyCapCad: s.monthlyCapCad, usdToCad: s.usdToCad, priceInputUsdPerM: s.priceInputUsdPerM, priceOutputUsdPerM: s.priceOutputUsdPerM, sttProvider: s.sttProvider });
+  await saveToggles(admin, { toggles: [{ companyId: null, role: 'ADMIN', screen: 'order', enabled: true }] });
 }
 
 /**

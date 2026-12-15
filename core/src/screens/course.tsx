@@ -128,7 +128,7 @@ export function GuidedTourCard() {
         <>
           <p className="mb-1 text-muted">
             {finished
-              ? 'All done — nice work. You’ve seen the whole flow: loads and POs, the yard, BOLs and the job, invoices, and the views for the office and the PM.'
+              ? 'All done — nice work. You’ve seen the whole flow: ordering, loads and POs, the yard, BOLs and the job, invoices, and the views for the office and the PM.'
               : 'Try Bowron with this sample company. It already has a week of sample work in it; each step ticks itself off once you’ve done it yourself.'}
           </p>
           <div className="mb-3 flex items-center gap-3">
@@ -149,6 +149,8 @@ export function GuidedTourCard() {
           <ol className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
             {c.steps.map((s, i) => {
               const next = s.key === c.nextKey;
+              // Optional (e.g. voice when this sandbox has no Claude key): never "not done", just optional.
+              const muted = s.done || s.optional;
               return (
                 <li key={s.key}>
                   <Link
@@ -161,19 +163,22 @@ export function GuidedTourCard() {
                       className={cx(
                         'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-sm font-bold',
                         s.done ? 'border-ok text-ok' : next ? 'border-brand bg-brand text-brand-fg' : 'border-line text-muted',
+                        !s.done && s.optional && 'border-dashed',
                       )}
                     >
                       {s.done ? '✓' : i + 1}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className={cx('block font-semibold break-words', s.done ? 'text-muted line-through' : 'text-ink')}>
+                      <span className={cx('block font-semibold break-words', s.done ? 'text-muted line-through' : muted ? 'text-muted' : 'text-ink')}>
                         {s.title}
-                        <span className="sr-only">{s.done ? ' (done)' : ' (not done yet)'}</span>
+                        <span className="sr-only">{s.done ? ' (done)' : s.optional ? ' (optional)' : ' (not done yet)'}</span>
                       </span>
+                      {s.note && !s.done && <span className="block text-sm font-semibold text-ink">{s.note}</span>}
                       {!s.done && <span className="block text-sm text-muted">{s.what}</span>}
                       {!s.done && s.lookOnly && <span className="block text-xs text-muted">Ticks when you open it.</span>}
                     </span>
                     {next && <Badge tone="brand">Next</Badge>}
+                    {!s.done && s.optional && <Badge>Optional</Badge>}
                     <span aria-hidden="true" className="sl-chevron self-center text-muted">
                       ›
                     </span>

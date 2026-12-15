@@ -13,3 +13,4 @@ export * from './ap-match';
 export * from './loads';
 export * from './map-links';
 export * from './repository';
+export * from './voice-memory';

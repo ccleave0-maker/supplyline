@@ -233,3 +233,56 @@ export interface PackingSlipRead {
   poNumber: string | null;
   lines: { poLineId: string | null; description: string; qty: number }[];
 }
+
+// Voice memory: each person's own words -------------------------------------------
+// Bowron can't adapt the speech engine to someone's voice, but it can learn their WORDS:
+// shorthand, trade names, job and vendor names, and the corrections they make after voice
+// filled something in. Only the words are kept (never audio), per person, and only they see them.
+export const VOICE_MEMORY_FIELDS = [
+  { key: 'any', label: 'Anything' },
+  { key: 'description', label: 'Material / item' },
+  { key: 'job', label: 'Job' },
+  { key: 'vendor', label: 'Vendor' },
+  { key: 'uom', label: 'Unit' },
+] as const;
+export type VoiceMemoryField = (typeof VOICE_MEMORY_FIELDS)[number]['key'];
+const VOICE_MEMORY_FIELD_KEYS = VOICE_MEMORY_FIELDS.map((f) => f.key) as [VoiceMemoryField, ...VoiceMemoryField[]];
+/** Corrections learned from one save, at most. */
+export const VOICE_MEMORY_PER_SAVE = 20;
+/** Words kept per person, at most (the least recently used go first). */
+export const VOICE_MEMORY_MAX = 500;
+
+/** "When I say … I mean …" (teaching a word, or editing one). */
+export const voiceMemoryInput = z.object({
+  heard: z.string().trim().min(1, 'Enter what you say').max(200, 'Keep it under 200 characters'),
+  meant: z.string().trim().min(1, 'Enter what you mean').max(300, 'Keep it under 300 characters'),
+  field: z.enum(VOICE_MEMORY_FIELD_KEYS).default('any'),
+});
+export type VoiceMemoryInput = z.input<typeof voiceMemoryInput>;
+
+/** Corrections after a voice fill: what voice put in a field, and what the person saved instead. */
+export const voiceMemoryLearnInput = z.object({
+  pairs: z
+    .array(z.object({ heard: z.string().max(500), meant: z.string().max(500), field: z.enum(VOICE_MEMORY_FIELD_KEYS) }))
+    .max(100),
+});
+export type VoiceMemoryLearnInput = z.infer<typeof voiceMemoryLearnInput>;
+export type VoiceMemoryPair = VoiceMemoryLearnInput['pairs'][number];
+
+export const voiceMemorySettingsInput = z.object({ learn: z.boolean() });
+
+export interface VoiceMemoryView {
+  id: string;
+  heard: string;
+  meant: string;
+  field: VoiceMemoryField;
+  uses: number;
+  source: 'correction' | 'taught';
+  createdAt: string;
+  lastUsedAt: string;
+}
+export interface VoiceMemoryList {
+  /** "Learn from my corrections" (on unless the person switched it off) */
+  learn: boolean;
+  words: VoiceMemoryView[];
+}
