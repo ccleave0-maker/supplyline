@@ -61,6 +61,8 @@ const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2026-10-20
 export const rescheduleInput = z
   .object({
     shiftDays: z.number().int().min(-366).max(366).optional(),
+    /** The load's first date as the screen showed it (shiftDays counts from it): the move is refused if the load has moved since */
+    baseFirstDate: date.nullable().optional(),
     /** For a load with no dates yet: put the whole trip on this day */
     setDate: date.optional(),
     stops: z

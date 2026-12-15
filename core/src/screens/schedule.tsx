@@ -120,7 +120,7 @@ export function ScheduleScreen() {
     setPending(null);
     setPicking(null);
     if (load.firstDate === date) return;
-    await api.bols.reschedule(load.id, load.firstDate ? { shiftDays: daysBetween(load.firstDate, date), notify: true } : { setDate: date, notify: true });
+    await api.bols.reschedule(load.id, load.firstDate ? { shiftDays: daysBetween(load.firstDate, date), baseFirstDate: load.firstDate, notify: true } : { setDate: date, baseFirstDate: null, notify: true });
     await loads.reload();
   });
   const requestMove = (load: ScheduleLoad, date: string) => {
