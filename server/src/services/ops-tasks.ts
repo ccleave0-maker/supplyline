@@ -144,6 +144,7 @@
 // AssistantMessage         clear     assistant chats
 // Nickname                 keep      what people call things: set-up
 // VoiceMemory              keep      each person's voice words (what they say -> what they mean): set-up
+// NamedLease               keep      short leases on named locks ("one at a time" sends); they run out on their own
 // SuggestionEvent          clear     log of kept / changed suggestions
 // ProjectDocument          keep      ask: drawings etc. attached to a project (kept with their files)
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -381,6 +382,8 @@ export const CLEAR_RECORDS_RULES: Rule[] = [
   ...['Vendor', 'ShippingLocation', 'Contact', 'Equipment', 'StorageConnection', 'MailboxConnection', 'AiConfig', 'AiToggle'].map(KEEP),
   ...['ExportMapping', 'NetworkSyncSetting', 'EmailTemplate', 'SiteNotifyRule', 'SubHoldback', 'Customer', 'SyncDevice', 'Trailer'].map(KEEP),
   ...['MeetingTemplate', 'ShipVia', 'SavedReport', 'Nickname', 'VoiceMemory'].map(KEEP),
+  // Short leases on named locks (lib/claims.ts): they run out on their own in a minute or two.
+  KEEP('NamedLease'),
   // Kept until the owner says otherwise (see the questions in the table above).
   ...['SubcontractDocument', 'ComplianceRecord', 'JobBudget', 'JobEquipmentNeed', 'ProjectDocument'].map(KEEP),
 

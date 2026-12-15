@@ -48,7 +48,8 @@ export async function register() {
   };
   setTimeout(run, 60_000);
   setInterval(run, 60 * 60_000).unref();
-  // AP: pick up invoices dropped into each company's network inbox folder.
+  // AP: pick up invoices dropped into each company's network inbox folder. A scan can outlast the 2 minutes;
+  // scanApFolders then joins the one still running (unless it looks stuck), and no file is brought in twice.
   const { scanApFolders } = await import('./src/services/ap-folders');
   const scan = () =>
     scanApFolders()
