@@ -84,6 +84,11 @@ export const emptyDraftRow = (initials = ''): DraftRow => ({
 
 export const isBlankRow = (r: Pick<DraftRow, 'description' | 'quantity' | 'uom' | 'costCode'>) => !r.description.trim() && !r.quantity.trim() && !r.uom.trim() && !r.costCode.trim();
 
+/** The most lines one order list can have (everyone's lines together). */
+export const MAX_DRAFT_ROWS = 500;
+/** Shown when a save would take a shared list past MAX_DRAFT_ROWS. */
+export const DRAFT_TOO_LONG_MESSAGE = `This list has reached ${MAX_DRAFT_ROWS} lines. Start a new list for the rest.`;
+
 const savedNotes = z.string().trim().max(2000).nullable().optional();
 
 /**
@@ -100,7 +105,7 @@ export const draftChangesInput = z.object({
         .pick({ id: true, description: true, quantity: true, uom: true, costCode: true, orderedByInitials: true, requiredOnSite: true })
         .extend({ baseRev: z.number().int().min(0).nullable().optional() }),
     )
-    .max(500, 'An order list can have up to 500 lines')
+    .max(MAX_DRAFT_ROWS, `An order list can have up to ${MAX_DRAFT_ROWS} lines`)
     .default([]),
   /** Removed rows, by id (optionally with the rev the app last saw) */
   delete: z
@@ -119,7 +124,7 @@ export type DraftChanges = z.infer<typeof draftChangesInput>;
 /** Saving a draft the old way (older installed apps): the whole list as that person sees it. */
 export const legacySaveDraftInput = z.object({
   notes: savedNotes,
-  rows: z.array(looseDraftRowSchema).max(500, 'An order list can have up to 500 lines'),
+  rows: z.array(looseDraftRowSchema).max(MAX_DRAFT_ROWS, `An order list can have up to ${MAX_DRAFT_ROWS} lines`),
 });
 export type LegacySaveDraftInput = z.input<typeof legacySaveDraftInput>;
 

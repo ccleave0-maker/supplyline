@@ -107,6 +107,38 @@ describe('shared draft order lists', () => {
     expect(after.draftRows.map((r) => r.quantity)).toEqual(['6', '4', '2']);
   });
 
+  it('one person on an older phone app and the current web app: the phone’s first save keeps their web work', async () => {
+    const { mike, id } = await setup();
+    const web = { ...mike, sessionId: 'mike-web' };
+    const a = await saveDraft(web, id, { baseVersion: 0, upsert: [row('Rebar', '5')] });
+    // The phone (older app) opens the list now.
+    const phone = (await getOrder(mike, id)).draftRows;
+    // On the web he changes the quantity and adds a line.
+    const r = a.rows[0]!;
+    await saveDraft(web, id, { baseVersion: a.version, upsert: [{ ...r, quantity: '50', baseRev: r.rev }, row('Web line')] });
+    // Back on the phone he adds a line: the phone's first save, with its old copy of Rebar.
+    await saveDraft(mike, id, { rows: [...phone, oldRow('Phone line')] });
+    const o = await getOrder(mike, id);
+    expect(o.draftRows.map((x) => `${x.description}:${x.quantity}`)).toEqual(['Rebar:50', 'Web line:1', 'Phone line:1']);
+  });
+
+  it('a shared list past 500 lines: a clear refusal, and the saved list is unchanged', async () => {
+    const { mike, sue, id } = await setup();
+    const full = await saveDraft(mike, id, { baseVersion: 0, upsert: Array.from({ length: 500 }, (_, i) => row(`Line ${i + 1}`)) });
+    expect(full.rows).toHaveLength(500);
+    await expect(saveDraft(sue, id, { baseVersion: 0, upsert: [row('One more', '1', 'SL')] })).rejects.toMatchObject({
+      status: 400,
+      code: 'draft_too_long',
+      message: expect.stringMatching(/reached 500 lines\. Start a new list for the rest/),
+    });
+    const o = await getOrder(sue, id);
+    expect([o.draftRows.length, o.draftVersion]).toEqual([500, 1]);
+    // Changing a line still works.
+    const first = o.draftRows[0]!;
+    const ok = await saveDraft(sue, id, { baseVersion: 1, upsert: [{ ...first, quantity: '3', baseRev: first.rev }] });
+    expect(ok.rows[0]!.quantity).toBe('3');
+  });
+
   it('a single person on an older app gets exactly what they sent, as before', async () => {
     const { mike, id } = await setup();
     const one = await saveDraft(mike, id, { rows: [oldRow('Rebar', '10'), oldRow('Wire', '2')], notes: 'Gate 2' });

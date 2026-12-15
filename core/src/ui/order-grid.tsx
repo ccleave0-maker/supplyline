@@ -4,12 +4,15 @@ import { ItemList } from './suggest';
 import type { ItemSuggestion } from '../models';
 import { Fragment, useId, useRef, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { formatLineNo } from '../domain/numbering';
-import { emptyDraftRow, isBlankRow, UOM_SUGGESTIONS, type DraftRow, type RowErrors } from '../models/order';
+import { UOM_SUGGESTIONS, type DraftRow, type RowErrors } from '../models/order';
+import { DRAFT_COLS, isPastedBlock, pasteDraftBlock, removeDraftRow, setDraftCell, type DraftCol } from './order-grid-edit';
 import { cx } from './components';
 import { useWideScreen } from './hooks';
 
-const COLS = ['description', 'quantity', 'uom', 'costCode', 'orderedByInitials', 'requiredOnSite'] as const;
-type Col = (typeof COLS)[number];
+const COLS = DRAFT_COLS;
+type Col = DraftCol;
+
+export { withTrailingBlank } from './order-grid-edit';
 
 export const COL_LABELS: Record<Col, string> = {
   description: 'Description',
@@ -20,34 +23,13 @@ export const COL_LABELS: Record<Col, string> = {
   requiredOnSite: 'Required on site',
 };
 
-/** Always keep exactly one empty row at the bottom, like a spreadsheet. */
-export function withTrailingBlank(rows: DraftRow[], initials: string): DraftRow[] {
-  const out = [...rows];
-  while (out.length > 1 && isBlankRow(out[out.length - 1]!) && isBlankRow(out[out.length - 2]!)) out.pop();
-  if (out.length === 0 || !isBlankRow(out[out.length - 1]!)) out.push(emptyDraftRow(initials));
-  return out;
-}
-
-/** Accepts 2026-10-15, 10/15/2026 or 15/10/2026-style input from pasted spreadsheets. */
-function normalizeDate(v: string): string {
-  const s = v.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(s);
-  if (!m) return s;
-  let [a, b] = [Number(m[1]), Number(m[2])];
-  if (a > 12) [a, b] = [b, a]; // day/month order
-  return `${m[3]}-${String(a).padStart(2, '0')}-${String(b).padStart(2, '0')}`;
-}
-
-function clean(col: Col, value: string): string {
-  if (col === 'uom' || col === 'orderedByInitials') return value.toUpperCase();
-  if (col === 'requiredOnSite') return normalizeDate(value);
-  return value;
-}
-
 interface GridProps {
   rows: DraftRow[];
-  onChange: (rows: DraftRow[]) => void;
+  /**
+   * Called with each edit as a function of the list. The editor applies it to its latest rows,
+   * which may already hold lines that came in from other people since this screen was drawn.
+   */
+  onChange: (update: (rows: DraftRow[]) => DraftRow[]) => void;
   errors: RowErrors;
   costCodes: { code: string; description: string | null }[];
   initials: string;
@@ -73,33 +55,16 @@ export function DraftGrid(props: GridProps) {
   return wide ? <GridTable {...props} /> : <GridCards {...props} />;
 }
 
-function useGridEditing({ rows, onChange, initials, items, onTyping }: GridProps) {
-  const setCell = (r: number, col: Col, value: string) => {
+function useGridEditing({ onChange, initials, items, onTyping }: GridProps) {
+  const setCell = (rowId: string, col: Col, value: string) => {
     if (col === 'description') onTyping?.(value);
-    // Picked a suggestion: fill its unit and cost code when they're empty.
-    const hit = col === 'description' ? items?.find((s) => s.description === value) : undefined;
-    const next = rows.map((row, i) => (i === r ? { ...row, [col]: clean(col, value), ...(hit && !row.uom.trim() && hit.uom ? { uom: hit.uom } : {}), ...(hit && !row.costCode.trim() && hit.costCode ? { costCode: hit.costCode } : {}) } : row));
-    onChange(withTrailingBlank(next, initials));
+    onChange((rows) => setDraftCell(rows, rowId, col, value, initials, items));
   };
-  const removeRow = (r: number) => onChange(withTrailingBlank(rows.filter((_, i) => i !== r), initials));
-  /** Paste a block copied from Excel/Sheets: fills cells starting at (r, c). */
-  const pasteBlock = (r: number, c: number, text: string): boolean => {
-    if (!/[\t\n]/.test(text.replace(/\r?\n$/, ''))) return false;
-    const lines = text.replace(/\r/g, '').split('\n');
-    if (lines.at(-1) === '') lines.pop();
-    const next = [...rows];
-    lines.forEach((line, i) => {
-      const target = r + i;
-      while (next.length <= target) next.push(emptyDraftRow(initials));
-      const row = { ...next[target]! };
-      line.split('\t').forEach((cell, j) => {
-        const col = COLS[c + j];
-        if (col) row[col] = clean(col, cell.trim());
-      });
-      if (!row.orderedByInitials) row.orderedByInitials = initials;
-      next[target] = row;
-    });
-    onChange(withTrailingBlank(next, initials));
+  const removeRow = (rowId: string) => onChange((rows) => removeDraftRow(rows, rowId, initials));
+  /** Paste a block copied from Excel/Sheets: fills cells starting at that row and column. */
+  const pasteBlock = (rowId: string, c: number, text: string): boolean => {
+    if (!isPastedBlock(text)) return false;
+    onChange((rows) => pasteDraftBlock(rows, rowId, c, text, initials));
     return true;
   };
   return { setCell, removeRow, pasteBlock };
@@ -153,8 +118,8 @@ function GridTable(props: GridProps) {
     }
   };
 
-  const onPaste = (e: ClipboardEvent<HTMLInputElement>, r: number, c: number) => {
-    if (pasteBlock(r, c, e.clipboardData.getData('text/plain'))) e.preventDefault();
+  const onPaste = (e: ClipboardEvent<HTMLInputElement>, rowId: string, c: number) => {
+    if (pasteBlock(rowId, c, e.clipboardData.getData('text/plain'))) e.preventDefault();
   };
 
   const widths: Record<Col, string> = {
@@ -214,9 +179,9 @@ function GridTable(props: GridProps) {
                           aria-invalid={!!err}
                           title={err}
                           value={row[col]}
-                          onChange={(e) => setCell(r, col, e.target.value)}
+                          onChange={(e) => setCell(row.id, col, e.target.value)}
                           onKeyDown={(e) => onKeyDown(e, r, c)}
-                          onPaste={(e) => onPaste(e, r, c)}
+                          onPaste={(e) => onPaste(e, row.id, c)}
                           type={col === 'requiredOnSite' ? 'date' : 'text'}
                           inputMode={col === 'quantity' ? 'decimal' : undefined}
                           list={col === 'uom' ? `${uid}-uom` : col === 'costCode' && costCodes.length ? `${uid}-codes` : col === 'description' ? `${uid}-items` : undefined}
@@ -235,7 +200,7 @@ function GridTable(props: GridProps) {
                     {!last && (
                       <button
                         type="button"
-                        onClick={() => removeRow(r)}
+                        onClick={() => removeRow(row.id)}
                         aria-label={`Delete ${formatLineNo(r + 1)}`}
                         className="h-11 w-11 rounded-md text-muted hover:bg-surface-2 hover:text-danger"
                       >
@@ -283,7 +248,7 @@ function GridCards(props: GridProps) {
             <input
               aria-invalid={!!err[col]}
               value={row[col]}
-              onChange={(e) => setCell(r, col, e.target.value)}
+              onChange={(e) => setCell(row.id, col, e.target.value)}
               className={cx('min-h-12 w-full rounded-lg border bg-surface px-3 text-base text-ink', err[col] ? 'border-danger' : 'border-line')}
               {...extra}
             />
@@ -307,7 +272,7 @@ function GridCards(props: GridProps) {
               </div>
               {field('requiredOnSite', { type: 'date' })}
               {!last && (
-                <button type="button" onClick={() => removeRow(r)} className="min-h-12 self-start rounded-lg px-3 font-semibold text-danger">
+                <button type="button" onClick={() => removeRow(row.id)} className="min-h-12 self-start rounded-lg px-3 font-semibold text-danger">
                   Delete {formatLineNo(r + 1)}
                 </button>
               )}

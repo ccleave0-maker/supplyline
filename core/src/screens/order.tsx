@@ -7,12 +7,24 @@ import { usePlatform } from '@supplyline/platform';
 import { formatCad, formatQty } from '../domain/inventory';
 import { displayPoNumber, formatLineNo, poFileName, poRef } from '../domain/numbering';
 import { checkDraftRows, describeRowErrors } from '../domain/order-validation';
-import { draftChangesSince, firstName, rebaseDraft, type DraftRebase, type DraftSync } from '../domain/draft-merge';
+import {
+  applyVoiceOps,
+  draftChangesSince,
+  dropRemovedConflicts,
+  firstName,
+  rebaseDraft,
+  undoVoiceOps,
+  type DraftRebase,
+  type DraftSync,
+  type DraftVoiceEdit,
+} from '../domain/draft-merge';
 import { canCancelLine, LINE_STATUS_LABELS, ORDER_STATUS_LABELS, type LineStatus } from '../domain/status';
 import {
+  DRAFT_TOO_LONG_MESSAGE,
   emptyDraftRow,
   isBlankRow,
   newDraftRowId,
+  type DraftChanges,
   type DraftConflict,
   type DraftNotesConflict,
   type DraftPresence,
@@ -30,7 +42,7 @@ import { DraftGrid, withTrailingBlank } from '../ui/order-grid';
 import { useAuthed, useLive } from '../ui/session';
 import { useItemSuggestions } from '../ui/suggest';
 import { DropZone } from '../ui/drop-zone';
-import { applyRowOps, str, VoiceButton } from '../ui/voice';
+import { str, VoiceButton } from '../ui/voice';
 import { ExportButtons } from '../ui/export';
 import { useCourseSeen } from './course';
 import { ShipmentList } from './schedule';
@@ -202,6 +214,8 @@ function DraftEditor({
   const [notesConflict, setNotesConflictState] = useState<DraftNotesConflict | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved');
+  /** Why the last save failed: no answer (tried again by itself), or the list is at its line limit. */
+  const [saveFailure, setSaveFailure] = useState<'noAnswer' | 'tooLong' | 'other' | null>(null);
   const [showErrors, setShowErrors] = useState(false);
   const [serverErrors, setServerErrors] = useState<RowErrors>({});
   const [importNote, setImportNote] = useState('');
@@ -220,18 +234,33 @@ function DraftEditor({
   const queueRef = useRef<Promise<unknown>>(Promise.resolve());
   /** Someone else's change came in since the person last opened the submit check. */
   const othersSinceConfirm = useRef(false);
+  /**
+   * Saves whose answer never came (timeout, flaky network): the server may have applied them. The
+   * next save first takes in the saved list, so the person's own earlier save isn't taken for
+   * someone else's change.
+   */
+  const unansweredRef = useRef<DraftChanges | null>(null);
+  /** Voice fill: the rows the AI was shown (ids, in order), and what the last fill changed (for Undo). */
+  const voiceIdsRef = useRef<string[]>([]);
+  const voiceEditRef = useRef<{ edit: DraftVoiceEdit; notes: string | null } | null>(null);
 
-  const setRows = useCallback((r: DraftRow[]) => {
-    rowsRef.current = r;
-    setRowsState(r);
-  }, []);
-  const setNotes = useCallback((n: string) => {
-    notesRef.current = n;
-    setNotesState(n);
-  }, []);
   const setConflicts = useCallback((c: Record<string, DraftConflict>) => {
     conflictsRef.current = c;
     setConflictsState(c);
+  }, []);
+  const setRows = useCallback(
+    (r: DraftRow[]) => {
+      rowsRef.current = r;
+      setRowsState(r);
+      // A line with a conflict note that the person removed: their removal settles it (and is saved).
+      const c = dropRemovedConflicts(conflictsRef.current, r);
+      if (c !== conflictsRef.current) setConflicts(c);
+    },
+    [setConflicts],
+  );
+  const setNotes = useCallback((n: string) => {
+    notesRef.current = n;
+    setNotesState(n);
   }, []);
   const setNotesConflict = useCallback((c: DraftNotesConflict | null) => {
     notesConflictRef.current = c;
@@ -261,10 +290,46 @@ function DraftEditor({
     [initials, setRows, setNotes, setConflicts, setNotesConflict],
   );
 
+  /**
+   * Takes in the saved list (other people's changes) if it is newer than the editor's copy. Run
+   * inside the queue. False when the list is no longer a draft here (submitted or deleted).
+   */
+  const pull = useCallback(async (): Promise<boolean> => {
+    let o: OrderDetail;
+    try {
+      o = await api.orders.get(order.id);
+    } catch (e) {
+      if ((e as { status?: number }).status === 404) {
+        onGone(e);
+        return false;
+      }
+      return true;
+    }
+    if (o.status !== 'DRAFT') {
+      onSubmittedElsewhere(o);
+      return false;
+    }
+    if (o.draftVersion <= syncRef.current.version) return true;
+    applyRebase(
+      rebaseDraft({
+        local: rowsRef.current,
+        localNotes: notesRef.current,
+        sync: syncRef.current,
+        server: { rows: o.draftRows, version: o.draftVersion, notes: o.notes, notesBy: o.notesBy },
+        unanswered: unansweredRef.current,
+        conflicts: conflictsRef.current,
+        notesConflict: notesConflictRef.current,
+      }),
+    );
+    return true;
+  }, [api, order.id, applyRebase, onGone, onSubmittedElsewhere]);
+
   /** Saves what changed since the last copy from the server, then merges the server's answer in. */
   const flush = useCallback(
     () =>
       queue(async () => {
+        // An earlier save got no answer: take in the saved list first (it may hold that save).
+        if (unansweredRef.current && !(await pull())) return null;
         const changes = draftChangesSince(syncRef.current, rowsRef.current, notesRef.current, hold());
         if (!changes) {
           setDirty(false);
@@ -280,48 +345,37 @@ function DraftEditor({
             sync: syncRef.current,
             server: res,
             sent: changes,
+            unanswered: unansweredRef.current,
             serverConflicts: res.conflicts,
             serverNotesConflict: res.notesConflict,
             conflicts: conflictsRef.current,
             notesConflict: notesConflictRef.current,
           });
+          unansweredRef.current = null;
           applyRebase(rb);
+          setSaveFailure(null);
           setSaveState('saved');
           return rb;
         } catch (e) {
+          const err = e as { status?: number; code?: string };
+          // No answer, or the server failed part-way: the save may have been applied.
+          const noAnswer = !err.status || err.status >= 500;
+          if (noAnswer) {
+            const prev = unansweredRef.current;
+            unansweredRef.current = prev
+              ? { ...changes, upsert: [...(prev.upsert ?? []).filter((u) => !changes.upsert?.some((c) => c.id === u.id)), ...(changes.upsert ?? [])], notes: changes.notes !== undefined ? changes.notes : prev.notes }
+              : changes;
+          }
+          setSaveFailure(noAnswer ? 'noAnswer' : err.code === 'draft_too_long' ? 'tooLong' : 'other');
           setSaveState('error');
           throw e;
         }
       }),
-    [api, order.id, queue, applyRebase],
+    [api, order.id, queue, applyRebase, pull],
   );
 
   /** Takes in other people's saved changes (live update, window focus, or a newer version seen). */
-  const refresh = useCallback(
-    () =>
-      queue(async () => {
-        let o: OrderDetail;
-        try {
-          o = await api.orders.get(order.id);
-        } catch (e) {
-          if ((e as { status?: number }).status === 404) onGone(e);
-          return;
-        }
-        if (o.status !== 'DRAFT') return onSubmittedElsewhere(o);
-        if (o.draftVersion <= syncRef.current.version) return;
-        applyRebase(
-          rebaseDraft({
-            local: rowsRef.current,
-            localNotes: notesRef.current,
-            sync: syncRef.current,
-            server: { rows: o.draftRows, version: o.draftVersion, notes: o.notes, notesBy: o.notesBy },
-            conflicts: conflictsRef.current,
-            notesConflict: notesConflictRef.current,
-          }),
-        );
-      }),
-    [api, order.id, queue, applyRebase, onGone, onSubmittedElsewhere],
-  );
+  const refresh = useCallback(() => queue(pull), [queue, pull]);
 
   useLive((e) => {
     if (e.orderId === order.id) void refresh();
@@ -348,7 +402,8 @@ function DraftEditor({
   const importing = useAction(async (f: { blob: Blob; name: string }) => {
     setImportNote('');
     const r = await api.importOrderSheet(order.siteId, f.blob, f.name);
-    const kept = rowsRef.current.filter((x) => x.description.trim() || x.quantity.trim());
+    // Only empty lines make way (a line with just a unit or cost code may be someone else's work in progress).
+    const kept = rowsRef.current.filter((x) => !isBlankRow(x));
     setRows(withTrailingBlank([...kept, ...r.rows], initials));
     setDirty(true);
     setImportNote(`Added ${r.rows.length} line${r.rows.length === 1 ? '' : 's'} from ${f.name}.${r.note ? ` ${r.note}` : ''}`);
@@ -364,12 +419,14 @@ function DraftEditor({
   const errors = showErrors ? { ...serverErrors, ...check.errors } : {};
   const conflictCount = Object.keys(conflicts).length + (notesConflict ? 1 : 0);
 
-  // Autosave about a second after typing stops.
+  // Autosave about a second after typing stops; after a save that got no answer, try again every
+  // 15 seconds (other refusals, such as the line limit, wait for the person's next change).
+  const retrying = saveState === 'error' && saveFailure === 'noAnswer';
   useEffect(() => {
     if (!dirty) return;
-    const t = setTimeout(() => void flush().catch(() => undefined), 1000);
+    const t = setTimeout(() => void flush().catch(() => undefined), retrying ? 15_000 : 1000);
     return () => clearTimeout(t);
-  }, [dirty, rows, notes, flush]);
+  }, [dirty, rows, notes, flush, retrying]);
 
   const edited = () => {
     setDirty(true);
@@ -421,8 +478,9 @@ function DraftEditor({
     } catch (e) {
       const err = e as { code?: string; details?: { rows?: RowErrors } };
       if (err.code === 'draft_changed') {
-        othersSinceConfirm.current = false;
         await refresh();
+        // The final list shown now includes what just came in: the next "Yes" submits it.
+        othersSinceConfirm.current = false;
         setFinalList(rowsRef.current.filter((r) => !isBlankRow(r)));
         return;
       }
@@ -474,7 +532,17 @@ function DraftEditor({
       )}
 
       <p aria-live="polite" className="text-sm text-muted">
-        {saveState === 'saving' ? 'Saving…' : saveState === 'error' ? "Couldn't save — check your connection" : dirty ? 'Unsaved changes' : 'All changes saved'}
+        {saveState === 'saving'
+          ? 'Saving…'
+          : saveState === 'error'
+            ? saveFailure === 'tooLong'
+              ? `${DRAFT_TOO_LONG_MESSAGE} Your newest changes aren't saved yet.`
+              : saveFailure === 'noAnswer'
+                ? "Couldn't save — check your connection. Trying again shortly."
+                : "Couldn't save — check your connection"
+            : dirty
+              ? 'Unsaved changes'
+              : 'All changes saved'}
         {conflictCount > 0 && ` · ${conflictCount === 1 ? 'One change needs' : `${conflictCount} changes need`} you to pick a version (marked below)`}
         {othersNote && ` · ${othersNote}`}
         {order.costCodes.length === 0 && ' · No cost code list set up: any code is accepted.'}
@@ -507,7 +575,12 @@ function DraftEditor({
                 ],
               },
             },
-            current: () => ({ values: { notes: notesRef.current }, rows: rowsRef.current.slice(0, -1).filter((r) => !isBlankRow(r)) }),
+            current: () => {
+              const shown = rowsRef.current.slice(0, -1).filter((r) => !isBlankRow(r));
+              // The AI numbers these rows; its changes are matched back to them by id (see apply).
+              voiceIdsRef.current = shown.map((r) => r.id);
+              return { values: { notes: notesRef.current }, rows: shown };
+            },
             apply: (r) => {
               const map = (v: Record<string, string | number | boolean | null>) => ({
                 ...(v.description !== undefined ? { description: str(v.description) } : {}),
@@ -517,15 +590,27 @@ function DraftEditor({
                 ...(v.requiredOnSite !== undefined ? { requiredOnSite: str(v.requiredOnSite) } : {}),
               });
               if (r.set.notes !== undefined) setNotes(str(r.set.notes));
-              const base = rowsRef.current.slice(0, -1).filter((x) => !isBlankRow(x));
-              // New lines get their own ids (emptyDraftRow); changed lines keep theirs.
-              setRows(withTrailingBlank(applyRowOps(base, r.rowOps, (row, v) => ({ ...row, ...map(v) }), (v) => ({ ...emptyDraftRow(initials), ...map(v) })), initials));
+              // Other people's lines may have come in while the AI worked: changes go to the rows it
+              // was shown, by id. New lines get their own ids (emptyDraftRow); changed lines keep theirs.
+              const v = applyVoiceOps(
+                rowsRef.current.slice(0, -1),
+                voiceIdsRef.current,
+                r.rowOps,
+                (row, values) => ({ ...row, ...map(values) }),
+                (values) => ({ ...emptyDraftRow(initials), ...map(values) }),
+              );
+              voiceEditRef.current = { edit: v.edit, notes: r.set.notes !== undefined ? notesRef.current : null };
+              setRows(withTrailingBlank(v.rows, initials));
               edited();
             },
-            snapshot: () => ({ rows: rowsRef.current, notes: notesRef.current }),
+            snapshot: () => ({ notes: notesRef.current }),
+            // Undo takes back only what the voice fill did; lines others added meanwhile stay.
             restore: (s) => {
-              setRows(s.rows);
-              setNotes(s.notes);
+              const v = voiceEditRef.current;
+              voiceEditRef.current = null;
+              if (!v) return;
+              setRows(withTrailingBlank(undoVoiceOps(rowsRef.current.slice(0, -1), v.edit), initials));
+              if (v.notes != null && notesRef.current === v.notes) setNotes(s.notes);
               edited();
             },
           }}
@@ -544,8 +629,8 @@ function DraftEditor({
 
       <DraftGrid
         rows={rows}
-        onChange={(r) => {
-          setRows(r);
+        onChange={(update) => {
+          setRows(update(rowsRef.current));
           edited();
         }}
         errors={errors}

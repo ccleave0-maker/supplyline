@@ -44,6 +44,16 @@ export interface DraftTombstone {
   row: DraftContent;
 }
 
+/**
+ * A row's typed content at an earlier rev. Kept for a while so that an older app's late change
+ * can be compared with the copy it started from (see applyLegacySave).
+ */
+export interface DraftRowVersion {
+  id: string;
+  rev: number;
+  c: DraftContent;
+}
+
 /** What an older app (whole-list saves) last sent, per sign-in session. */
 export interface LegacyView {
   at: string;
@@ -61,6 +71,8 @@ export interface DraftState {
   notesById: string | null;
   notesAt: string | null;
   removed: DraftTombstone[];
+  /** Earlier content of changed rows (newest last) */
+  history?: DraftRowVersion[];
 }
 
 export interface DraftApplyResult {
@@ -72,9 +84,12 @@ export interface DraftApplyResult {
 
 /** How many removed rows are remembered. */
 export const DRAFT_TOMBSTONES_KEPT = 300;
+/** How many earlier row contents are remembered. */
+export const DRAFT_HISTORY_KEPT = 200;
 /**
- * Older apps: rows someone else added or changed within this time are never removed by an older
- * app's first whole-list save (it can't say what it had loaded). See applyLegacySave.
+ * Older apps: when an older app sends no row revs at all (so it can't say what it had loaded),
+ * rows someone else added or changed within this time are never removed by its first whole-list
+ * save. See applyLegacySave.
  */
 export const LEGACY_KEEP_MS = 12 * 60 * 60 * 1000;
 /** Older apps: what an app last sent is used for this long. */
@@ -146,6 +161,7 @@ export function applyDraftChanges(state: DraftState, changes: DraftChanges, who:
   const stamp = (id: string, c: DraftContent): DraftRow => ({ id, ...c, lastEditedBy: who.name, editedById: who.userId, editedAt: at, rev: version });
   const rows = new Map(state.rows.map((r) => [r.id, r]));
   const tombs = new Map(state.removed.map((t) => [t.id, t]));
+  const history = [...(state.history ?? [])];
   const added: DraftRow[] = [];
   const conflicts: DraftConflict[] = [];
   let changed = false;
@@ -170,6 +186,7 @@ export function applyDraftChanges(state: DraftState, changes: DraftChanges, who:
         conflicts.push({ id: up.id, kind: 'bothChanged', mine: { ...cur, ...c }, theirs: cur, by: cur.lastEditedBy ?? null });
         continue;
       }
+      history.push({ id: up.id, rev: revOf(cur), c: contentOf(cur) });
       rows.set(up.id, stamp(up.id, c));
       changed = true;
     }
@@ -224,6 +241,7 @@ export function applyDraftChanges(state: DraftState, changes: DraftChanges, who:
       notes,
       ...notesMeta,
       removed: [...tombs.values()].sort((a, b) => a.rev - b.rev).slice(-DRAFT_TOMBSTONES_KEPT),
+      history: history.slice(-DRAFT_HISTORY_KEPT),
     },
     changed: true,
     conflicts,
@@ -236,19 +254,27 @@ const recentlyBySomeoneElse = (byId: string | null | undefined, at: string | nul
 
 /**
  * The server side of a save from an older installed app, which sends the whole list as that
- * person sees it (it never takes in other people's rows while open). Rule:
+ * person sees it (it never takes in other people's rows while open). Rows it loaded from the
+ * server come back with their id and rev (the list version in which the row last changed), so
+ * the server can tell which copy of each row the app started from. Rule:
  *
  * - What the same sign-in session last sent (kept on the draft for 7 days) is the base: the
- *   difference between that and this save is exactly what the person did. Their changes are
- *   merged like a current app's. Rows they never had are kept.
- * - With no base (the first save from that session), rows the list has but the app didn't send are
- *   removed as before, except rows someone else added or changed in the last 12 hours, which are
- *   kept (the app may simply not have had them).
+ *   difference between that and this save is what the person did. Their changes are merged like a
+ *   current app's. Rows they never had are kept.
+ * - For rows the app loaded, the copy it started from is found from the rev it sent (the current
+ *   row, or earlier content kept in `history`). Only a real change by this person counts; an old
+ *   copy is not a change, even when the same person changed the row elsewhere (one person on two
+ *   devices).
+ * - The app loaded the list no earlier than the highest rev it sends (its "load point"). A saved
+ *   row the app didn't send is removed only if the app certainly had it: its rev is at or below
+ *   the load point, or it is what this session last sent. Rows added or changed later, by anyone,
+ *   are kept. An app that sends no revs at all (it only has rows it made, or rows from before rows
+ *   had revs) removes rows as before, except rows someone else added or changed in the last 12 hours.
  * - The older app can't show a conflict, so nothing is overwritten: if the person changed a row
  *   that someone else also changed or removed, their version is added as a new row next to it;
  *   removing a row someone else changed meanwhile keeps the row.
  * - Notes: if someone else changed them too, both texts are kept.
- * A single person using one older app gets exactly what they sent, as before.
+ * A single person using one older app gets what they sent, as before.
  */
 export function applyLegacySave(
   state: DraftState,
@@ -262,6 +288,26 @@ export function applyLegacySave(
   const fresh = view && now.getTime() - Date.parse(view.at) < (opts.viewTtlMs ?? LEGACY_VIEW_TTL_MS) ? view : null;
   const server = new Map(state.rows.map((r) => [r.id, r]));
   const tombs = new Map(state.removed.map((t) => [t.id, t]));
+  const history = state.history ?? [];
+
+  /** The row's content at that rev, if still known. */
+  const contentAt = (id: string, rev: number): DraftContent | null => {
+    const s = server.get(id);
+    if (s && revOf(s) === rev) return contentOf(s);
+    const h = history.find((h) => h.id === id && h.rev === rev);
+    if (h) return h.c;
+    const tb = tombs.get(id);
+    return tb && tb.rowRev === rev ? tb.row : null;
+  };
+  /** The text is one the row has had (the app's copy may just be old). */
+  const hadContent = (id: string, c: DraftContent): boolean => {
+    const s = server.get(id);
+    const tb = tombs.get(id);
+    return (!!s && sameContent(s, c)) || (!!tb && sameContent(tb.row, c)) || history.some((h) => h.id === id && sameContent(h.c, c));
+  };
+  // The load point: the app loaded the list no earlier than the newest row it has.
+  const revs = input.rows.filter((r) => r.id && r.rev != null).map((r) => Math.min(r.rev!, state.version));
+  const loadPoint = revs.length ? Math.max(...revs) : null;
 
   type Target = { inc: LooseDraftRow; c: DraftContent; id: string | null; newId?: string; baseRev: number; baseC: DraftContent | null };
   const targets: (Target | undefined)[] = new Array(input.rows.length);
@@ -280,12 +326,16 @@ export function applyLegacySave(
       t = { inc, c, id: e.id, baseRev: e.rev, baseC: e.c };
     } else if (server.has(inc.id)) {
       const s = server.get(inc.id)!;
-      // Same rev as saved, or last changed by this person (or before rows recorded who): the saved copy is what they started from.
-      const known = (inc.rev != null && inc.rev === revOf(s)) || !s.editedById || s.editedById === who.userId;
-      t = known ? { inc, c, id: s.id, baseRev: revOf(s), baseC: contentOf(s) } : { inc, c, id: s.id, baseRev: inc.rev ?? 0, baseC: null };
+      if (inc.rev != null) {
+        // The rev it sent says which copy it started from.
+        t = { inc, c, id: s.id, baseRev: inc.rev, baseC: contentAt(s.id, inc.rev) };
+      } else {
+        // No rev (loaded before rows had revs): the saved copy is what it started from, if no one else changed it since.
+        const known = !s.editedById || s.editedById === who.userId;
+        t = known ? { inc, c, id: s.id, baseRev: revOf(s), baseC: contentOf(s) } : { inc, c, id: s.id, baseRev: 0, baseC: null };
+      }
     } else if (tombs.has(inc.id)) {
-      const tb = tombs.get(inc.id)!;
-      t = { inc, c, id: inc.id, baseRev: inc.rev ?? 0, baseC: inc.rev != null && inc.rev === tb.rowRev ? tb.row : null };
+      t = { inc, c, id: inc.id, baseRev: inc.rev ?? 0, baseC: inc.rev != null ? contentAt(inc.id, inc.rev) : null };
     } else {
       t = { inc, c, id: null, newId: inc.id, baseRev: 0, baseC: null };
     }
@@ -342,7 +392,8 @@ export function applyLegacySave(
       continue;
     }
     const s = server.get(t.id);
-    const changedHere = t.baseC ? !sameContent(t.c, t.baseC) : false;
+    // With the copy it started from unknown (too old to be kept), text the row never had is a change by this person.
+    const changedHere = t.baseC ? !sameContent(t.c, t.baseC) : !hadContent(t.id, t.c);
     if (!s) {
       // Someone removed it. Kept only if this person changed it (their version, as a new row).
       if (changedHere) fork(t, null);
@@ -355,7 +406,7 @@ export function applyLegacySave(
     } else if (sameContent(t.c, s)) {
       order.push(t.id);
       entries.push({ key: t.inc.id ?? null, id: t.id, rev: revOf(s), c: t.c });
-    } else if (revOf(s) > t.baseRev) {
+    } else if (revOf(s) > t.baseRev || !t.baseC) {
       fork(t, t.id); // someone else changed it too: keep theirs, add this person's next to it
     } else {
       upsert.push({ id: t.id, ...t.c, baseRev: t.baseRev });
@@ -364,17 +415,16 @@ export function applyLegacySave(
     }
   }
 
-  if (fresh) {
-    for (const e of fresh.rows) {
-      if (usedEntries.has(e) || usedServer.has(e.id)) continue;
-      const s = server.get(e.id);
-      if (s && revOf(s) <= e.rev) del.push({ id: e.id, baseRev: revOf(s) });
-    }
-  } else {
-    for (const s of state.rows) {
-      if (usedServer.has(s.id) || recentlyBySomeoneElse(s.editedById, s.editedAt, who, now, keepMs)) continue;
-      del.push({ id: s.id, baseRev: revOf(s) });
-    }
+  // Saved rows the app didn't send: removed only if the app certainly had them (see above).
+  const viewRev = new Map((fresh?.rows ?? []).filter((e) => !usedEntries.has(e)).map((e) => [e.id, e.rev]));
+  for (const s of state.rows) {
+    if (usedServer.has(s.id)) continue;
+    const sentLast = viewRev.get(s.id);
+    const remove =
+      (sentLast != null && revOf(s) <= sentLast) ||
+      (loadPoint != null && revOf(s) <= loadPoint) ||
+      (!fresh && loadPoint == null && !recentlyBySomeoneElse(s.editedById, s.editedAt, who, now, keepMs));
+    if (remove) del.push({ id: s.id, baseRev: revOf(s) });
   }
 
   // Notes
@@ -453,6 +503,17 @@ export function draftChangesSince(sync: DraftSync, local: DraftRow[], localNotes
   };
 }
 
+/**
+ * Conflicts on lines the person has since removed are settled by that removal: they are dropped,
+ * so the removal is saved (against the saved copy's rev) instead of waiting for a choice forever.
+ * Returns the same object when nothing changes.
+ */
+export function dropRemovedConflicts(conflicts: Record<string, DraftConflict>, local: { id: string }[]): Record<string, DraftConflict> {
+  const ids = new Set(local.map((r) => r.id));
+  if (Object.keys(conflicts).every((id) => ids.has(id))) return conflicts;
+  return Object.fromEntries(Object.entries(conflicts).filter(([id]) => ids.has(id)));
+}
+
 export interface DraftRebase {
   rows: DraftRow[];
   notes: string | null;
@@ -477,6 +538,11 @@ export function rebaseDraft(input: {
   server: { rows: DraftRow[]; version: number; notes: string | null; notesBy?: string | null };
   /** The save the server just answered, if any (to recognise this person's own changes) */
   sent?: DraftChanges | null;
+  /**
+   * A save whose answer never came (timeout, flaky network): the server may or may not have applied
+   * it. Its new and changed rows and notes, if saved, are this person's own, not someone else's.
+   */
+  unanswered?: DraftChanges | null;
   /** Conflicts the server reported for that save */
   serverConflicts?: DraftConflict[];
   serverNotesConflict?: DraftNotesConflict | null;
@@ -491,7 +557,7 @@ export function rebaseDraft(input: {
   }
   const base = new Map(sync.base.map((r) => [r.id, r]));
   const srv = new Map(server.rows.map((r) => [r.id, r]));
-  const sentUp = new Map((sent?.upsert ?? []).map((u) => [u.id, u]));
+  const sentUp = new Map([...(input.unanswered?.upsert ?? []), ...(sent?.upsert ?? [])].map((u) => [u.id, u]));
   const sentDel = new Set((sent?.delete ?? []).map((d) => (typeof d === 'string' ? d : d.id)));
   const conflicts: Record<string, DraftConflict> = {};
   let fromOthers = false;
@@ -510,8 +576,12 @@ export function rebaseDraft(input: {
       } else if (sameContent(l, s)) out.push({ ...s });
       else if (!b) out.push(l); // their new row was saved; they've typed more since
       else if (sameContent(l, b)) {
-        if (revOf(s) !== revOf(b) && !(sentUp.has(l.id) && sameContent(s, sentUp.get(l.id)!))) fromOthers = true;
-        out.push({ ...s });
+        const ownSave = sentUp.has(l.id) && sameContent(s, sentUp.get(l.id)!);
+        if (ownSave) out.push(l); // what was sent is saved, but the person has changed it back since
+        else {
+          if (revOf(s) !== revOf(b)) fromOthers = true;
+          out.push({ ...s });
+        }
       } else if (revOf(s) === revOf(b) || (sentUp.has(l.id) && sameContent(s, sentUp.get(l.id)!))) out.push(l);
       else {
         out.push(l);
@@ -557,7 +627,8 @@ export function rebaseDraft(input: {
   const sn = normNotes(server.notes);
   let notes: string | null = input.localNotes;
   let notesConflict: DraftNotesConflict | null = input.notesConflict ? { ...input.notesConflict, theirs: sn, by: server.notesBy ?? input.notesConflict.by } : null;
-  const sentNotes = sent && sent.notes !== undefined ? normNotes(sent.notes) : undefined;
+  const sentNotes =
+    sent && sent.notes !== undefined ? normNotes(sent.notes) : input.unanswered && input.unanswered.notes !== undefined ? normNotes(input.unanswered.notes) : undefined;
   if (!notesConflict) {
     if (ln === bn) {
       // Not changed here: take theirs (but never retype what the person has, e.g. a trailing space).
@@ -576,3 +647,77 @@ export function rebaseDraft(input: {
 
 /** "Mike" from "Mike Smith" — conflicts and presence use first names. */
 export const firstName = (name: string | null | undefined): string => (name ?? '').trim().split(/\s+/)[0] || 'Someone';
+
+// ── Voice fill on a shared list ─────────────────────────────────────────────
+
+/** A voice fill's changes to the list, so Undo can take back exactly those (and nothing else). */
+export interface DraftVoiceEdit {
+  /** Changed and removed rows as they were before, by id */
+  before: Record<string, DraftRow>;
+  /** The row order before the voice fill (ids) */
+  beforeOrder: string[];
+  /** Changed and added rows as the voice fill left them, by id */
+  after: Record<string, DraftRow>;
+  added: string[];
+  removed: string[];
+}
+
+type VoiceRowOp<V> = { op: 'add' | 'update' | 'remove'; index?: number; values?: V };
+
+/**
+ * Applies a voice fill's row changes. The AI numbered the rows as they were when the person spoke
+ * (`ids`, in that order); the list may have changed since (other people's lines come in while the
+ * AI works), so changes go to rows by id, never by position.
+ */
+export function applyVoiceOps<V>(
+  rows: DraftRow[],
+  ids: string[],
+  ops: VoiceRowOp<V>[],
+  update: (row: DraftRow, values: V) => DraftRow,
+  make: (values: V) => DraftRow,
+): { rows: DraftRow[]; edit: DraftVoiceEdit } {
+  const edit: DraftVoiceEdit = { before: {}, beforeOrder: rows.map((r) => r.id), after: {}, added: [], removed: [] };
+  let next = [...rows];
+  for (const op of ops) {
+    const id = op.index != null ? ids[op.index] : undefined;
+    const i = id ? next.findIndex((r) => r.id === id) : -1;
+    if (op.op === 'update' && i >= 0 && op.values) {
+      edit.before[id!] ??= next[i]!;
+      next[i] = update(next[i]!, op.values);
+      edit.after[id!] = next[i]!;
+    } else if (op.op === 'remove' && i >= 0) {
+      edit.before[id!] ??= next[i]!;
+      delete edit.after[id!];
+      edit.removed.push(id!);
+      next = next.filter((r) => r.id !== id);
+    }
+  }
+  for (const op of ops) {
+    if (op.op !== 'add' || !op.values) continue;
+    const row = make(op.values);
+    next.push(row);
+    edit.added.push(row.id);
+    edit.after[row.id] = row;
+  }
+  return { rows: next, edit };
+}
+
+/**
+ * Undo of a voice fill: takes back only what it did. Lines it added are removed and lines it
+ * changed go back to how they were, unless they have been changed again since (by this person or
+ * anyone else); lines it removed come back in their place. Everything else, such as lines other
+ * people added meanwhile, stays as it is.
+ */
+export function undoVoiceOps(rows: DraftRow[], edit: DraftVoiceEdit): DraftRow[] {
+  const added = new Set(edit.added);
+  const removed = new Set(edit.removed);
+  const untouchedSince = (r: DraftRow) => !!edit.after[r.id] && sameContent(r, edit.after[r.id]!);
+  const kept = rows
+    .filter((r) => !(added.has(r.id) && untouchedSince(r)))
+    .map((r) => (edit.before[r.id] && !removed.has(r.id) && untouchedSince(r) ? { ...r, ...contentOf(edit.before[r.id]!) } : r));
+  const have = new Map(kept.map((r) => [r.id, r]));
+  const back = edit.removed.filter((id) => !have.has(id));
+  if (!back.length) return kept;
+  const was = edit.beforeOrder.filter((id) => have.has(id) || back.includes(id)).map((id) => have.get(id) ?? edit.before[id]!);
+  return weave(kept, was, (r) => r.id);
+}

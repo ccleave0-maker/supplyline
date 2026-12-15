@@ -18,6 +18,7 @@ import {
   LEGACY_VIEW_TTL_MS,
   type DraftState,
   type DraftTombstone,
+  type DraftRowVersion,
   type LegacyView,
 } from '@supplyline/core/domain';
 import {
@@ -25,6 +26,8 @@ import {
   isLegacySave,
   looseDraftRowSchema,
   parseSaveDraft,
+  DRAFT_TOO_LONG_MESSAGE,
+  MAX_DRAFT_ROWS,
   type DraftRow,
   type OrderDetail,
   type OrderEmailStatus,
@@ -78,12 +81,13 @@ export function parseDraftRows(json: unknown): DraftRow[] {
   return parsed.success ? withRowIds(parsed.data) : [];
 }
 
-/** OrderForm.draftMeta: who last changed the notes, recently removed rows, what older apps last sent. */
+/** OrderForm.draftMeta: who last changed the notes, recently removed rows, earlier row content, what older apps last sent. */
 interface DraftMeta {
   notesBy?: string | null;
   notesById?: string | null;
   notesAt?: string | null;
   removed?: DraftTombstone[];
+  history?: DraftRowVersion[];
   legacy?: Record<string, LegacyView>;
 }
 
@@ -99,6 +103,7 @@ function draftStateOf(o: { draftRows: unknown; draftVersion: number; notes: stri
     notesById: meta.notesById ?? null,
     notesAt: meta.notesAt ?? null,
     removed: Array.isArray(meta.removed) ? meta.removed : [],
+    history: Array.isArray(meta.history) ? meta.history : [],
   };
 }
 
@@ -306,10 +311,11 @@ export async function saveDraft(auth: AuthContext, id: string, raw: SaveDraftInp
       result = applyDraftChanges(state, input, who, now);
     }
     const next = result.state;
-    if (next.rows.length > 500) throw badRequest('An order list can have up to 500 lines');
+    // The merged list (everyone's lines) is what counts. A clear code, so the editor can say so and keep the lines.
+    if (next.rows.length > MAX_DRAFT_ROWS) throw new ApiError(400, 'draft_too_long', DRAFT_TOO_LONG_MESSAGE, { max: MAX_DRAFT_ROWS });
     let savedAt = row.updatedAt;
     if (result.changed || legacy !== meta.legacy) {
-      const nextMeta: DraftMeta = { notesBy: next.notesBy, notesById: next.notesById, notesAt: next.notesAt, removed: next.removed, ...(legacy ? { legacy } : {}) };
+      const nextMeta: DraftMeta = { notesBy: next.notesBy, notesById: next.notesById, notesAt: next.notesAt, removed: next.removed, history: next.history ?? [], ...(legacy ? { legacy } : {}) };
       const updated = await tx.orderForm.update({
         where: { id },
         data: { draftRows: next.rows as unknown as Prisma.InputJsonValue, notes: next.notes, draftVersion: next.version, draftMeta: nextMeta as unknown as Prisma.InputJsonValue },

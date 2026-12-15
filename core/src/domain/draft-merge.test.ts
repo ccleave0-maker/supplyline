@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DraftRow } from '../models/order';
-import { applyDraftChanges, applyLegacySave, draftChangesSince, rebaseDraft, weave, withRowIds, type DraftState } from './draft-merge';
+import { applyDraftChanges, applyLegacySave, applyVoiceOps, draftChangesSince, dropRemovedConflicts, DRAFT_HISTORY_KEPT, rebaseDraft, undoVoiceOps, weave, withRowIds, type DraftState } from './draft-merge';
 
 const mike = { userId: 'u-mike', name: 'Mike Brown' };
 const sue = { userId: 'u-sue', name: 'Sue Lee' };
@@ -19,6 +19,9 @@ const row = (id: string, description: string, quantity = '1', extra: Partial<Dra
 });
 const empty = (): DraftState => ({ rows: [], version: 0, notes: null, notesBy: null, notesById: null, notesAt: null, removed: [] });
 const texts = (s: { rows: DraftRow[] }) => s.rows.map((r) => r.description);
+const lines = (s: { rows: DraftRow[] }) => s.rows.map((r) => `${r.description}:${r.quantity}`);
+const ann = { userId: 'u-ann', name: 'Ann Smith' };
+const bob = { userId: 'u-bob', name: 'Bob King' };
 
 describe('applyDraftChanges (server merge)', () => {
   it('keeps both people’s new rows when they save from the same version', () => {
@@ -144,6 +147,69 @@ describe('applyLegacySave (older apps send the whole list)', () => {
     expect(r.state.rows).toEqual([]);
   });
 
+  it('one person on an older phone and the web: the phone’s first save keeps their own web work', () => {
+    const start = applyDraftChanges(empty(), { baseVersion: 0, upsert: [row('a', 'Rebar', '5')], delete: [] }, ann, t0).state;
+    const phone = start.rows.map((r) => ({ ...r })); // the older phone app opens the list
+    // On the web Ann changes the quantity and adds a line.
+    const web = applyDraftChanges(start, { baseVersion: 1, upsert: [{ ...row('a', 'Rebar', '50'), baseRev: 1 }, row('w', 'Web line')], delete: [] }, ann, later(1)).state;
+    // Back on the phone she adds a line: its first save, with the old copy of Rebar.
+    const r = applyLegacySave(web, { rows: [...phone, strip(row('', 'Phone line'))] }, null, ann, later(2));
+    expect(lines(r.state)).toEqual(['Rebar:50', 'Web line:1', 'Phone line:1']);
+    // The phone's next save (it still shows Rebar 5) changes nothing of hers either.
+    const r2 = applyLegacySave(r.state, { rows: [...phone, strip(row('', 'Phone line', '2'))] }, r.view, ann, later(3));
+    expect(lines(r2.state)).toEqual(['Rebar:50', 'Web line:1', 'Phone line:2']);
+  });
+
+  it('an older app’s edit of a row someone else changed after it loaded is kept as a new line, even on its first save', () => {
+    const start = applyDraftChanges(empty(), { baseVersion: 0, upsert: [row('a', 'Rebar', '5')], delete: [] }, bob, t0).state;
+    const loaded = { ...start.rows[0]! };
+    const bob6 = applyDraftChanges(start, { baseVersion: 1, upsert: [{ ...row('a', 'Rebar', '6'), baseRev: 1 }], delete: [] }, bob, later(1)).state;
+    expect(bob6.history).toEqual([{ id: 'a', rev: 1, c: expect.objectContaining({ quantity: '5' }) }]);
+    const r = applyLegacySave(bob6, { rows: [{ ...loaded, quantity: '99' }] }, null, ann, later(2));
+    expect(r.changed).toBe(true);
+    expect(lines(r.state)).toEqual(['Rebar:6', 'Rebar:99']);
+    // When the copy it started from is no longer known, a text the row never had still counts as a change.
+    const forgotten = { ...bob6, history: [] };
+    expect(lines(applyLegacySave(forgotten, { rows: [{ ...loaded, quantity: '99' }] }, null, ann, later(2)).state)).toEqual(['Rebar:6', 'Rebar:99']);
+    // ...but an old copy it simply hasn't refreshed is not.
+    expect(lines(applyLegacySave(bob6, { rows: [loaded] }, null, ann, later(2)).state)).toEqual(['Rebar:6']);
+  });
+
+  it('earlier row content is remembered for a while', () => {
+    let st = applyDraftChanges(empty(), { baseVersion: 0, upsert: [row('a', 'Rebar', '0')], delete: [] }, bob, t0).state;
+    for (let i = 1; i <= DRAFT_HISTORY_KEPT + 5; i++) {
+      st = applyDraftChanges(st, { baseVersion: st.version, upsert: [{ ...row('a', 'Rebar', String(i)), baseRev: st.version }], delete: [] }, bob, later(i)).state;
+    }
+    expect(st.history).toHaveLength(DRAFT_HISTORY_KEPT);
+    expect(st.history!.at(-1)).toMatchObject({ id: 'a', rev: st.version - 1 });
+  });
+
+  it('a first save long after the older app opened the list keeps rows others added since', () => {
+    const start = applyDraftChanges(empty(), { baseVersion: 0, upsert: [row('a', 'Rebar')], delete: [] }, ann, t0).state;
+    const loaded = start.rows.map((r) => ({ ...r })); // opened at 7:00
+    const withBob = applyDraftChanges(start, { baseVersion: 1, upsert: [row('b', 'Bob line')], delete: [] }, bob, later(10)).state;
+    const r = applyLegacySave(withBob, { rows: [...loaded, strip(row('', 'Ann line'))] }, null, ann, later(13 * 60 + 10));
+    expect(texts(r.state)).toEqual(['Rebar', 'Bob line', 'Ann line']);
+    // A row it certainly had (its rev is no newer than the rows it sent) can still be removed.
+    const r2 = applyLegacySave(withBob, { rows: [{ ...withBob.rows[1]! }] }, null, ann, later(13 * 60 + 10));
+    expect(texts(r2.state)).toEqual(['Bob line']);
+  });
+
+  it('with a saved view, removing a row it had from a reload (not in its last save) works', () => {
+    const start = applyDraftChanges(empty(), { baseVersion: 0, upsert: [row('a', 'Rebar')], delete: [] }, ann, t0).state;
+    const monday = applyLegacySave(start, { rows: start.rows.map((r) => ({ ...r })) }, null, ann, later(1));
+    const withBob = applyDraftChanges(monday.state, { baseVersion: monday.state.version, upsert: [row('b', 'Bob line')], delete: [] }, bob, later(60)).state;
+    const carol = applyDraftChanges(withBob, { baseVersion: withBob.version, upsert: [{ ...row('a', 'Rebar 15M'), baseRev: 1 }], delete: [] }, sue, later(70)).state;
+    // Tuesday: Ann's app reopens the list (it gets both lines) and she removes Bob's line.
+    const reopened = carol.rows.map((r) => ({ ...r }));
+    const tue = applyLegacySave(carol, { rows: [reopened[0]!] }, monday.view, ann, later(24 * 60));
+    expect(texts(tue.state)).toEqual(['Rebar 15M']);
+    // If nothing it sends is as new as Bob's line, the server can't tell "removed" from "never had it":
+    // the line is kept rather than risk deleting someone's work.
+    const unsure = applyLegacySave(withBob, { rows: [withBob.rows[0]!] }, monday.view, ann, later(24 * 60));
+    expect(texts(unsure.state)).toEqual(['Rebar', 'Bob line']);
+  });
+
   it('notes changed by both are both kept, and typing more does not repeat them', () => {
     const start = applyDraftChanges(empty(), { baseVersion: 0, upsert: [], delete: [], notes: 'Gate 2' }, sue, t0).state;
     const first = applyLegacySave(start, { rows: [], notes: 'Gate 2' }, null, mike, later(1));
@@ -233,6 +299,47 @@ describe('the app side', () => {
     expect(rb.conflicts.b).toMatchObject({ kind: 'theyRemoved' });
   });
 
+  it('removing a line that has a conflict note settles it: the removal is saved', () => {
+    const base = [row('a', 'Rebar', '1', { rev: 1 }), row('b', 'Wire', '1', { rev: 1 })];
+    const rb = rebaseDraft({
+      local: [row('a', 'Rebar', '5', { rev: 1 }), base[1]!],
+      localNotes: null,
+      sync: { base, version: 1, notes: null },
+      server: { version: 2, notes: null, rows: [row('a', 'Rebar', '7', { rev: 2, lastEditedBy: 'Mike Brown' }), base[1]!] },
+    });
+    expect(Object.keys(rb.conflicts)).toEqual(['a']);
+    const local = rb.rows.filter((r) => r.id !== 'a'); // Ann presses ✕ on the line instead of picking
+    const left = dropRemovedConflicts(rb.conflicts, local);
+    expect(left).toEqual({});
+    expect(dropRemovedConflicts(rb.conflicts, rb.rows)).toBe(rb.conflicts);
+    expect(draftChangesSince(rb.sync, local, null, { rows: new Set(Object.keys(left)) })!.delete).toEqual([{ id: 'a', baseRev: 2 }]);
+  });
+
+  it('a save whose answer never came: its own rows aren’t taken for someone else’s change', () => {
+    const sync = { base: [], version: 0, notes: null };
+    const sent = draftChangesSince(sync, [row('a', 'Rebar 15')], null)!;
+    // The server applied it, but the answer was lost; Ann typed more meanwhile.
+    const saved = applyDraftChanges(empty(), sent, ann, t0).state;
+    const local = [row('a', 'Rebar 15M')];
+    const rb = rebaseDraft({ local, localNotes: null, sync, server: saved, unanswered: sent });
+    expect(rb.conflicts).toEqual({});
+    expect(rb.fromOthers).toBe(false);
+    const next = draftChangesSince(rb.sync, rb.rows, rb.notes)!;
+    const after = applyDraftChanges(saved, next, ann, later(1));
+    expect(after.conflicts).toEqual([]);
+    expect(texts(after.state)).toEqual(['Rebar 15M']);
+    // Without the catch-up, the same save is a conflict with herself (what used to happen).
+    expect(applyDraftChanges(saved, draftChangesSince(sync, local, null)!, ann, later(1)).conflicts).toHaveLength(1);
+  });
+
+  it('a change sent and then typed back before the answer is not undone', () => {
+    const base = [row('a', 'Rebar', '1', { rev: 1 })];
+    const sent = draftChangesSince({ base, version: 1, notes: null }, [row('a', 'Rebar', '5', { rev: 1 })], null)!;
+    const rb = rebaseDraft({ local: base, localNotes: null, sync: { base, version: 1, notes: null }, server: { version: 2, notes: null, rows: [row('a', 'Rebar', '5', { rev: 2 })] }, sent });
+    expect(rb.rows[0]!.quantity).toBe('1');
+    expect(draftChangesSince(rb.sync, rb.rows, null)!.upsert).toEqual([expect.objectContaining({ quantity: '1', baseRev: 2 })]);
+  });
+
   it('notes: theirs come in unless the person is changing them; both changed is a conflict', () => {
     const sync = { base: [], version: 1, notes: 'Gate 2' };
     expect(rebaseDraft({ local: [], localNotes: 'Gate 2', sync, server: { rows: [], version: 2, notes: 'Gate 3', notesBy: 'Sue' } }).notes).toBe('Gate 3');
@@ -241,5 +348,32 @@ describe('the app side', () => {
     const c = rebaseDraft({ local: [], localNotes: 'Gate 4', sync, server: { rows: [], version: 2, notes: 'Gate 3', notesBy: 'Sue' } });
     expect(c.notes).toBe('Gate 4');
     expect(c.notesConflict).toEqual({ mine: 'Gate 4', theirs: 'Gate 3', by: 'Sue' });
+  });
+});
+
+describe('voice fill on a shared list', () => {
+  const update = (r: DraftRow, v: Record<string, string>) => ({ ...r, ...v });
+  const make = (v: Record<string, string>) => row(`v-${v.description}`, v.description ?? '', v.quantity ?? '1');
+
+  it('changes go to the rows the AI was shown, even if other lines came in meanwhile', () => {
+    const shown = [row('a', 'Rebar'), row('b', 'Wire'), row('c', 'Nails')];
+    const ids = shown.map((r) => r.id);
+    // Mike's line arrives above Ann's line 3 while the AI works.
+    const now = [row('a', 'Rebar'), row('b', 'Wire'), row('m', 'Tie wire'), row('c', 'Nails')];
+    const r = applyVoiceOps(now, ids, [{ op: 'remove', index: 2 }, { op: 'update', index: 0, values: { quantity: '9' } }], update, make);
+    expect(lines(r)).toEqual(['Rebar:9', 'Wire:1', 'Tie wire:1']);
+  });
+
+  it('Undo takes back only what the voice fill did', () => {
+    const before = [row('a', 'Rebar'), row('b', 'Wire'), row('c', 'Nails')];
+    const v = applyVoiceOps(before, before.map((r) => r.id), [{ op: 'update', index: 0, values: { quantity: '9' } }, { op: 'remove', index: 1 }, { op: 'add', values: { description: 'Plywood' } }], update, make);
+    expect(lines(v)).toEqual(['Rebar:9', 'Nails:1', 'Plywood:1']);
+    // Mike adds two lines, and someone changes Nails, before Ann presses Undo.
+    const later = [...v.rows.slice(0, 1), row('m1', 'Mike one'), { ...v.rows[1]!, quantity: '4' }, v.rows[2]!, row('m2', 'Mike two')];
+    const undone = undoVoiceOps(later, v.edit);
+    expect(lines({ rows: undone })).toEqual(['Rebar:1', 'Wire:1', 'Mike one:1', 'Nails:4', 'Mike two:1']);
+    // A line the voice fill changed that was changed again since is left as it is.
+    const edited = [{ ...v.rows[0]!, quantity: '12' }, ...v.rows.slice(1)];
+    expect(lines({ rows: undoVoiceOps(edited, v.edit) })[0]).toBe('Rebar:12');
   });
 });
