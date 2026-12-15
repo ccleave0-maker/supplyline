@@ -326,6 +326,9 @@ const PO_FORM_LABELS: Record<string, string> = { poNumber: 'PO #', vendorName: '
 type LineForm = { id?: string; orderLineId: string | null; orderLabel: string | null; description: string; qty: string; uom: string; cost: string; why?: string };
 const blankLine = (): LineForm => ({ orderLineId: null, orderLabel: null, description: '', qty: '', uom: 'EA', cost: '', why: '' });
 
+/** The server refused a save because the PO changed after this screen opened it. */
+const isStaleEdit = (e: unknown) => (e as { details?: { stale?: unknown } } | null)?.details?.stale === true;
+
 export function PurchaseOrderEditScreen() {
   const params = useSearchParams();
   const id = params.get('id');
@@ -356,6 +359,9 @@ export function PurchaseOrderEditScreen() {
   const [picking, setPicking] = useState(false);
   const [loadedStatus, setLoadedStatus] = useState<PoStatus>('DRAFT');
   const [revision, setRevision] = useState(0);
+  // The PO as this screen opened it: the save is refused if someone changed it since (reload to see their changes).
+  const [baseVersion, setBaseVersion] = useState<string | undefined>(undefined);
+  const [reloads, setReloads] = useState(0);
   const [sendRevised, setSendRevised] = useState(true);
   const [documentIds, setDocumentIds] = useState<string[]>([]);
   const committed = loadedStatus === 'ISSUED';
@@ -427,6 +433,7 @@ export function PurchaseOrderEditScreen() {
       .then((po) => {
         if (!po.can.edit) throw new Error('This PO is complete or cancelled, so it can’t be edited.');
         setLoadedStatus(po.status);
+        setBaseVersion(po.version);
         setDocumentIds(po.documents.map((d) => d.id));
         setRevision(po.revision);
         setCompanyId(po.companyId);
@@ -457,7 +464,7 @@ export function PurchaseOrderEditScreen() {
         setLoaded(true);
       })
       .catch(setLoadError);
-  }, [api, id]);
+  }, [api, id, reloads]);
 
   // Picking the vendor from contacts fills the name; a known vendor fills its contact.
   useEffect(() => {
@@ -487,6 +494,7 @@ export function PurchaseOrderEditScreen() {
     notes: notes.trim() || null,
     emailVendor,
     documentIds: target === 'JOB' && siteId ? documentIds : [],
+    ...(id && baseVersion ? { baseVersion } : {}),
     lines: lines
       .map((l, i) => ({ l, i }))
       .filter(({ l }) => l.description.trim() || l.qty.trim())
@@ -654,6 +662,20 @@ export function PurchaseOrderEditScreen() {
       <ErrorBanner error={quote.error} />
       {quoteNote && <Notice>{quoteNote}</Notice>}
       {!isFormError(save.error) && <ErrorBanner error={save.error} />}
+      {isStaleEdit(save.error) && (
+        <Notice>
+          Your changes on this screen are not saved. Reload to start again from the PO as it is now.{' '}
+          <Button
+            variant="secondary"
+            onClick={() => {
+              save.setError(null);
+              setReloads((k) => k + 1);
+            }}
+          >
+            Reload the PO
+          </Button>
+        </Notice>
+      )}
       <Card title="PO">
         <div className="grid gap-3 sm:grid-cols-2">
           {!id && me.companies.length > 1 && (

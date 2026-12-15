@@ -3,6 +3,7 @@
 // company limit, issuing (priced + packing-list PDFs and emails), cancelling,
 // closing, and supplier follow-ups / yard "has it arrived?" prompts.
 
+import { createHash } from 'node:crypto';
 import QRCode from 'qrcode';
 import { counterKeys, displayPoNumber, isHeldPoNumber, poFileName, poRef, poTotals, printedPoNumber, qrPayload, sameVendorExact, taxProfile } from '@supplyline/core/domain';
 import { formatListLabel } from '@supplyline/core/domain';
@@ -24,11 +25,13 @@ import { can } from '@supplyline/core/permissions';
 import type { Prisma } from '../generated/prisma/client';
 import { audit } from '../lib/audit';
 import { isAdmin, requirePermission, type AuthContext } from '../lib/auth';
+import { claimed, claimOrConflict, withNamedLock } from '../lib/claims';
 import { nextCounter } from '../lib/counters';
 import { db, type Tx } from '../lib/db';
 import { env } from '../lib/env';
-import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
+import { ApiError, badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { publish } from '../lib/events';
+import { lockRow, staleEditMessage } from '../lib/locks';
 import { viaName } from '../integrations/email';
 import { renderPoPdf, type PoPdfData } from '../pdf/po-pdf';
 import { accessibleCompanyIds, assertCompanyAccessible } from './access';
@@ -37,7 +40,7 @@ import { fileUrl, logoForPdf, saveUpload } from './files';
 import { fileDocument, jobLabel } from './filing';
 import { recomputeLines } from './line-status';
 import { appendPoDocuments, poDocuments, setPoDocuments } from './project-docs';
-import { countReview, lastTemplatedEmail, sendTemplated } from './mail';
+import { countReview, discardWaitingEmails, lastTemplatedEmail, sendTemplated } from './mail';
 import { recipientsFor } from './orders';
 import { notifyJob } from './notify';
 import { poFrontFor, orgPoNumbering, poNumberForSave, suggestPoNumberFor, takeNextPoNumber, type PoNumberContext } from './po-numbers';
@@ -210,6 +213,21 @@ async function loadPo(auth: AuthContext, id: string, scope?: Prisma.PurchaseOrde
   return po;
 }
 
+/**
+ * What the PO editor saves over: the header it shows and every line (as `writeLines` writes them).
+ * The editor sends back the version it opened; a save is refused when it no longer matches, e.g.
+ * someone added lines from Buying, moved the ETA, changed a line, or the PO was approved meanwhile.
+ * Background markers (chase-ups, "sent to the vendor") are left out so they never block a save.
+ */
+export function poVersion(po: Pick<PoFull, 'status' | 'poNumber' | 'vendorId' | 'revision' | 'emailVendor' | keyof ReturnType<typeof poData>> & { lines: Pick<PoFull['lines'][number], 'id' | 'lineNo' | 'orderLineId' | 'description' | 'qty' | 'uom' | 'unitCost' | 'costCode' | 'offListReason'>[] }): string {
+  const header = [po.status, po.poNumber, po.vendorId, po.revision, po.emailVendor, po.siteId, po.equipmentId, day(po.orderedDate), day(po.expectedDate), po.deliverToYardId, po.shipToText, po.shipViaId, po.shipToLocationId, po.siteContact1Id, po.siteContact2Id, po.supplierContactId, po.shipDirect, po.notes];
+  const lines = [...po.lines].sort((a, b) => (a.lineNo ?? 0) - (b.lineNo ?? 0) || a.id.localeCompare(b.id)).map((l) => [l.id, l.lineNo, l.orderLineId, l.description, n(l.qty), l.uom, l.unitCost == null ? null : n(l.unitCost), l.costCode, l.offListReason]);
+  return createHash('sha256').update(JSON.stringify([header, lines])).digest('base64url').slice(0, 22);
+}
+
+/** The answer when the PO editor was opened on an older copy (the screen offers to reload). */
+const stalePo = () => new ApiError(409, 'conflict', staleEditMessage('PO'), { stale: true });
+
 /** "JOB#2249 Job A" or "Unit EX-101 · 320 excavator". */
 export const targetLabel = (po: { site: { jobNumber: string; name: string } | null; equipment: { unitNumber: string; description: string } | null }) =>
   po.site ? `JOB#${po.site.jobNumber} ${po.site.name}` : po.equipment ? `Unit ${po.equipment.unitNumber} · ${po.equipment.description}` : '—';
@@ -363,6 +381,7 @@ async function toDetail(auth: AuthContext, po: PoFull): Promise<PoDetail> {
     vendorEmail,
     vendorEmailFailed,
     revision: po.revision,
+    version: poVersion(po),
     documents: (await poDocuments(po.id)).map((d) => ({ id: d.id, linkName: d.linkName, url: d.url })),
     shipping: await (await import('./po-bol')).poShipping(auth, po.id),
     completedAt: po.completedAt?.toISOString() ?? null,
@@ -507,9 +526,13 @@ async function writeLines(tx: Tx, poId: string, input: PoInput, oldExpected: Dat
   await tx.purchaseOrderLine.updateMany({ where: { purchaseOrderId: poId }, data: { lineNo: { increment: 10000 } } });
   const eta = toDate(input.expectedDate);
   for (const [i, l] of input.lines.entries()) {
+    const e = l.id ? existing.find((x) => x.id === l.id) : undefined;
+    // A kept line never loses its order-list line: issuing links typed lines to the new list, and a
+    // screen opened before that doesn't know the link.
+    const orderLineId = l.orderLineId ?? e?.orderLineId ?? null;
     const data = {
       lineNo: i + 1,
-      orderLineId: l.orderLineId ?? null,
+      orderLineId,
       description: l.description,
       qty: l.qty,
       uom: l.uom,
@@ -517,7 +540,6 @@ async function writeLines(tx: Tx, poId: string, input: PoInput, oldExpected: Dat
       offListReason: l.orderLineId ? null : (l.offListReason ?? null),
       costCode: l.costCode || null,
     };
-    const e = l.id ? existing.find((x) => x.id === l.id) : undefined;
     if (e) {
       const received = e.yardReceiptLines.reduce((t, r) => t + Number(r.qtyReceived), 0);
       if (l.qty + 1e-6 < received) throw conflict(`Line ${i + 1}: ${received} already received — the quantity can’t go below that.`);
@@ -560,21 +582,30 @@ export async function createPo(auth: AuthContext, input: PoInput) {
 /** Full edit — before it's committed, and after (each edit after committing is a new revision). */
 export async function updatePo(auth: AuthContext, id: string, input: PoInput) {
   requirePermission(auth, 'procurement:work');
-  const po = await loadPo(auth, id);
-  if (!['DRAFT', 'PENDING_APPROVAL', 'ISSUED'].includes(po.status)) throw conflict(`A ${po.status === 'CLOSED' ? 'complete' : 'cancelled'} PO can’t be edited.${po.status === 'CLOSED' ? ' An admin can reopen it.' : ''}`);
-  if (input.companyId !== po.companyId) throw badRequest("A PO's company can't be changed.");
+  const seen = await loadPo(auth, id);
+  const editable = (status: PoStatus) => {
+    if (!['DRAFT', 'PENDING_APPROVAL', 'ISSUED'].includes(status)) throw conflict(`A ${status === 'CLOSED' ? 'complete' : 'cancelled'} PO can’t be edited.${status === 'CLOSED' ? ' An admin can reopen it.' : ''}`);
+  };
+  editable(seen.status);
+  if (input.companyId !== seen.companyId) throw badRequest("A PO's company can't be changed.");
   await checkTarget(auth, input);
-  const settings = purchasingOf(po.company.settings);
-  const committed = po.status === 'ISSUED';
-  if (committed && settings.approvalLimit != null) {
-    const newSub = poTotals(input.lines.map((l) => ({ qty: l.qty, unitCost: l.unitCost ?? null })), rates(po)).subtotal;
-    const oldSub = totalsOf(po).subtotal;
-    if (newSub > settings.approvalLimit && newSub > oldSub + 0.005 && !canApprove(auth, po))
-      throw conflict(`This change takes the PO over the approval limit ($${settings.approvalLimit.toLocaleString('en-CA')}). Ask an admin or the job’s PM to make it.`);
-  }
-  const oldEta = day(po.expectedDate);
   const newEta = input.expectedDate ?? null;
-  await db.$transaction(async (tx) => {
+  // The PO as it is now, locked: issuing (finalizeIssue), approving and other saves queue here, and the
+  // editor's list is only written over the PO it was opened on.
+  const po = await db.$transaction(async (tx) => {
+    await lockRow(tx, 'PurchaseOrder', id);
+    const po = await tx.purchaseOrder.findUniqueOrThrow({ where: { id }, include: poInclude });
+    editable(po.status);
+    if (input.baseVersion && input.baseVersion !== poVersion(po)) throw stalePo();
+    const settings = purchasingOf(po.company.settings);
+    const committed = po.status === 'ISSUED';
+    if (committed && settings.approvalLimit != null) {
+      const newSub = poTotals(input.lines.map((l) => ({ qty: l.qty, unitCost: l.unitCost ?? null })), rates(po)).subtotal;
+      const oldSub = totalsOf(po).subtotal;
+      if (newSub > settings.approvalLimit && newSub > oldSub + 0.005 && !canApprove(auth, po))
+        throw conflict(`This change takes the PO over the approval limit ($${settings.approvalLimit.toLocaleString('en-CA')}). Ask an admin or the job’s PM to make it.`);
+    }
+    const oldEta = day(po.expectedDate);
     const ctx = await poNumberContext(tx, { organizationId: po.organizationId, companyId: po.companyId, companySettings: po.company.settings, siteId: input.siteId, equipmentId: input.equipmentId });
     const poNumber = await poNumberForSave(tx, ctx, input.poNumber, { id, poNumber: po.poNumber });
     const vendor = await resolveVendor(tx, auth, po.companyId, input.vendorName, input.vendorContactId);
@@ -596,6 +627,7 @@ export async function updatePo(auth: AuthContext, id: string, input: PoInput) {
     await audit(tx, auth, committed ? 'po.revise' : 'po.update', 'PurchaseOrder', id, committed ? { revision: po.revision, expectedDate: oldEta, lines: po.lines.map((l) => ({ id: l.id, description: l.description, qty: Number(l.qty), unitCost: l.unitCost == null ? null : Number(l.unitCost) })) } : null, input);
     if (oldEta !== newEta) await audit(tx, auth, 'po.eta_change', 'PurchaseOrder', id, { expectedDate: oldEta }, { expectedDate: newEta });
     if (committed) await recomputeLines(tx, [...po.lines.map((l) => l.orderLineId), ...input.lines.map((l) => l.orderLineId)].filter((x): x is string => !!x));
+    return po;
   });
   if (input.documentIds !== undefined) await setPoDocuments(id, input.siteId ?? null, input.documentIds);
   if (po.site) publish(auth.orgId, { type: 'order.changed', orderId: po.orderForm?.id ?? '', siteId: po.site.id, companyId: po.companyId });
@@ -623,8 +655,12 @@ export async function setPoEta(auth: AuthContext, id: string, expectedDate: stri
 export async function deleteDraftPo(auth: AuthContext, id: string) {
   requirePermission(auth, 'procurement:work');
   const po = await loadPo(auth, id);
-  if (po.status !== 'DRAFT') throw conflict('Only drafts can be deleted. Cancel an issued PO instead.');
+  const notDraft = () => conflict('Only drafts can be deleted. Cancel an issued PO instead.');
+  if (po.status !== 'DRAFT') throw notDraft();
   await db.$transaction(async (tx) => {
+    // Still a draft now (it may have just been sent for approval or issued).
+    await lockRow(tx, 'PurchaseOrder', id);
+    if ((await tx.purchaseOrder.findUniqueOrThrow({ where: { id }, select: { status: true } })).status !== 'DRAFT') throw notDraft();
     await tx.purchaseOrderLine.deleteMany({ where: { purchaseOrderId: id } });
     await tx.purchaseOrder.delete({ where: { id } });
     await audit(tx, auth, 'po.delete_draft', 'PurchaseOrder', id, { poNumber: po.poNumber }, null);
@@ -666,7 +702,8 @@ export async function issuePo(auth: AuthContext, id: string, opts: { emailVendor
   const limit = purchasingOf(po.company.settings).approvalLimit;
   const subtotal = totalsOf(po).subtotal;
   if (limit != null && subtotal > limit && !canApprove(auth, po)) {
-    await db.purchaseOrder.update({ where: { id }, data: { status: 'PENDING_APPROVAL', issuedById: auth.userId } });
+    // Only from Draft, in one step: if someone else just issued it (or sent it for approval), nothing is sent twice.
+    await claimOrConflict(db.purchaseOrder.updateMany({ where: { id, status: 'DRAFT' }, data: { status: 'PENDING_APPROVAL', issuedById: auth.userId } }), 'This PO has already been issued.');
     await audit(db, auth, 'po.approval_requested', 'PurchaseOrder', id, null, { subtotal, limit });
     await requestApproval(auth, await loadPo(auth, id), subtotal, limit);
     return getPo(auth, id);
@@ -765,9 +802,13 @@ export async function decideApproval(auth: AuthContext, id: string, input: PoApp
     }
     await audit(db, auth, 'po.approve', 'PurchaseOrder', id, null, input);
     const issuer = po.issuedById ? await db.user.findUnique({ where: { id: po.issuedById } }) : null;
-    await finalizeIssue(issuer ? { ...auth, userId: issuer.id, name: issuer.name, email: issuer.email } : auth, id, { approvedById: auth.userId, approvedAt: new Date(), approvalNote: input.note ?? null });
+    await finalizeIssue(issuer ? { ...auth, userId: issuer.id, name: issuer.name, email: issuer.email } : auth, id, { approvedById: auth.userId, approvedAt: new Date(), approvalNote: input.note ?? null }, ['PENDING_APPROVAL']);
   } else {
-    await db.purchaseOrder.update({ where: { id }, data: { status: 'DRAFT', approvalNote: input.note ?? 'Sent back without a note.' } });
+    // Only while it's still waiting: a send-back can't undo an approval (and issue) that just went through.
+    await claimOrConflict(
+      db.purchaseOrder.updateMany({ where: { id, status: 'PENDING_APPROVAL' }, data: { status: 'DRAFT', approvalNote: input.note ?? 'Sent back without a note.' } }),
+      'This PO is no longer waiting for approval. Reload to see what happened.',
+    );
     await audit(db, auth, 'po.reject', 'PurchaseOrder', id, null, input);
     const who = po.issuedById ?? po.createdById;
     if (who)
@@ -788,14 +829,17 @@ type IssueStamp = {
 };
 
 /** Make the PO real: its number (if it was waiting for one), tax snapshot, order lines for typed job lines, status ISSUED, PDFs filed, emails out. */
-async function finalizeIssue(auth: AuthContext, id: string, approval: IssueStamp) {
-  const po = await db.purchaseOrder.findUniqueOrThrow({ where: { id }, include: poInclude });
-  const t = liveTax(po);
+async function finalizeIssue(auth: AuthContext, id: string, approval: IssueStamp, from: PoStatus[] = ['DRAFT', 'PENDING_APPROVAL']) {
   const orderLineIds: string[] = [];
   let madeOrderId: string | null = null;
-  await db.$transaction(async (tx) => {
+  const po = await db.$transaction(async (tx) => {
     const locked = await tx.$queryRaw<{ status: string }[]>`SELECT "status"::text FROM "PurchaseOrder" WHERE "id" = ${id} FOR UPDATE`;
-    if (!['DRAFT', 'PENDING_APPROVAL'].includes(locked[0]?.status ?? '')) throw conflict('This PO has already been issued.');
+    const status = (locked[0]?.status ?? '') as PoStatus;
+    if (!['DRAFT', 'PENDING_APPROVAL'].includes(status)) throw conflict('This PO has already been issued.');
+    if (!from.includes(status)) throw conflict(status === 'DRAFT' ? 'This PO is no longer waiting for approval. Reload to see what happened.' : 'This PO is waiting for approval.');
+    // Read after the lock, so the lines issued are the ones saved last (an edit may have just gone through).
+    const po = await tx.purchaseOrder.findUniqueOrThrow({ where: { id }, include: poInclude });
+    const t = liveTax(po);
     // An admin is numbering it without emailing the supplier: recorded here, with the issue, or not at all.
     if (approval.numberBypassReason) await audit(tx, auth, 'po.number_without_email', 'PurchaseOrder', id, { status: locked[0]!.status }, { reason: approval.numberBypassReason });
     // Waiting for its number (held until emailed): take the next one now, atomically.
@@ -828,6 +872,8 @@ async function finalizeIssue(auth: AuthContext, id: string, approval: IssueStamp
         },
       }));
       if (!latest) madeOrderId = form.id;
+      // The list's next line numbers: lock it first, so two POs (or a list edit) can't take the same number.
+      if (latest) await lockRow(tx, 'OrderForm', form.id);
       const startAt = latest ? ((await tx.orderLine.aggregate({ where: { orderFormId: form.id }, _max: { lineNo: true } }))._max.lineNo ?? 0) : 0;
       const initials = auth.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 3).toUpperCase() || 'PO';
       for (const [i, l] of typed.entries()) {
@@ -878,6 +924,7 @@ async function finalizeIssue(auth: AuthContext, id: string, approval: IssueStamp
     });
     await recomputeLines(tx, orderLineIds);
     await audit(tx, auth, 'po.issue', 'PurchaseOrder', id, null, { madeOrderId, approval, ...(poNumber !== po.poNumber ? { poNumber } : {}) });
+    return po;
   });
   // Ship direct: the vendor delivers to the job — make the BOL (with the ETA) and tell the site.
   if (po.shipDirect && po.siteId) {
@@ -1037,6 +1084,9 @@ async function queueVendorEmail(auth: AuthContext, po: PoFull, pricedFileId: str
   const files = [pricedFileId, po.pstExempt || rates(po).pstExempt ? exemption?.pstExemptionFileId : null].filter((x): x is string => !!x);
   const hold = straightOut && !!pricedFileId;
   const email = hold ? await supplierEmailFor(po) : po.vendor.contact?.email;
+  // An earlier copy still waiting in Emails to review (e.g. held with no address) is replaced by this one,
+  // so a reviewer can't send the PO a second time later.
+  await discardWaitingEmails('purchase_order', po.id, 'PO_TO_VENDOR');
   const r = await sendTemplated({
     organizationId: po.organizationId,
     companyId: po.companyId,
@@ -1056,15 +1106,27 @@ async function queueVendorEmail(auth: AuthContext, po: PoFull, pricedFileId: str
   return r;
 }
 
+/** How long a PO revision that went to the vendor can't be sent again (a double press, or two people at once). */
+const RESEND_GAP_MS = 2 * 60_000;
+
 /** Send (or queue for review) the PO to the vendor again / for the first time. */
 export async function sendPoToVendor(auth: AuthContext, id: string) {
   requirePermission(auth, 'procurement:work');
-  const po = await loadPo(auth, id);
-  if (po.status !== 'ISSUED') throw conflict('Issue the PO first.');
-  const priced = await filePdf(po, auth.userId, false);
-  await db.purchaseOrder.update({ where: { id }, data: { emailVendor: true } });
-  const r = await queueVendorEmail(auth, po, priced, (await orgPoNumbering(po.organizationId)).holdUntilEmailed);
-  await audit(db, auth, 'po.send_vendor', 'PurchaseOrder', id, null, { state: r.state });
+  await loadPo(auth, id);
+  // One send of a PO at a time: a second press (or a colleague's) waits for the first, then sees it.
+  const r = await withNamedLock(`po-send-vendor:${id}`, async () => {
+    const po = await loadPo(auth, id);
+    if (po.status !== 'ISSUED') throw conflict('Issue the PO first.');
+    // This revision went to the vendor moments ago: don't send it twice. (A revised PO, or one held for review or failed, can go again.)
+    const recent = await db.auditLog.findFirst({ where: { organizationId: po.organizationId, entityType: 'PurchaseOrder', entityId: id, action: 'po.send_vendor', at: { gte: new Date(Date.now() - RESEND_GAP_MS) } }, orderBy: { id: 'desc' }, select: { after: true } });
+    const last = recent?.after as { state?: string; revision?: number } | null | undefined;
+    if (last?.state === 'SENT' && last.revision === po.revision) throw conflict('This PO was just sent to the vendor. Wait a couple of minutes before sending it again.');
+    const priced = await filePdf(po, auth.userId, false);
+    await db.purchaseOrder.update({ where: { id }, data: { emailVendor: true } });
+    const r = await queueVendorEmail(auth, po, priced, (await orgPoNumbering(po.organizationId)).holdUntilEmailed);
+    await audit(db, auth, 'po.send_vendor', 'PurchaseOrder', id, null, { state: r.state, revision: po.revision });
+    return r;
+  });
   // Say exactly what happened: sent to whom, held in Emails to review (with or without an address), or failed.
   const detail = await getPo(auth, id);
   return { state: r.state, to: detail.vendorEmail?.to ?? null, po: detail };
@@ -1075,15 +1137,26 @@ export async function sendPoToVendor(auth: AuthContext, id: string) {
 // ---------------------------------------------------------------------------
 export async function cancelPo(auth: AuthContext, id: string) {
   requirePermission(auth, 'procurement:work');
-  const po = await loadPo(auth, id);
-  if (po.status === 'CANCELLED' || po.status === 'CLOSED') throw conflict(`This PO is already ${po.status.toLowerCase()}.`);
-  if (po.lines.some((l) => l.yardReceiptLines.length)) throw conflict('Something has been received on this PO, so it can’t be cancelled. Close it instead.');
-  await db.$transaction(async (tx) => {
+  const seen = await loadPo(auth, id);
+  const cancellable = (p: { status: PoStatus; lines: { _count: { yardReceiptLines: number } }[] }) => {
+    if (p.status === 'CANCELLED' || p.status === 'CLOSED') throw conflict(`This PO is already ${p.status.toLowerCase()}.`);
+    if (p.lines.some((l) => l._count.yardReceiptLines > 0)) throw conflict('Something has been received on this PO, so it can’t be cancelled. Close it instead.');
+  };
+  cancellable({ status: seen.status, lines: seen.lines.map((l) => ({ _count: { yardReceiptLines: l.yardReceiptLines.length } })) });
+  const po = await db.$transaction(async (tx) => {
+    // Checked again under the PO's lock, so a receipt (or the last invoice closing it) can't slip in between.
+    await lockRow(tx, 'PurchaseOrder', id);
+    const po = await tx.purchaseOrder.findUniqueOrThrow({
+      where: { id },
+      select: { status: true, site: { select: { id: true } }, companyId: true, orderForm: { select: { id: true } }, lines: { select: { orderLineId: true, _count: { select: { yardReceiptLines: true } } } } },
+    });
+    cancellable(po);
     await tx.purchaseOrder.update({ where: { id }, data: { status: 'CANCELLED', cancelledAt: new Date() } });
     // Lines that only existed because of this PO are cancelled with it.
     if (po.orderForm) await tx.orderLine.updateMany({ where: { orderFormId: po.orderForm.id }, data: { cancelledAt: new Date() } });
     await recomputeLines(tx, po.lines.map((l) => l.orderLineId).filter((x): x is string => !!x));
     await audit(tx, auth, 'po.cancel', 'PurchaseOrder', id, { status: po.status }, null);
+    return po;
   });
   if (po.site) publish(auth.orgId, { type: 'order.changed', orderId: po.orderForm?.id ?? '', siteId: po.site.id, companyId: po.companyId });
   return getPo(auth, id);
@@ -1094,7 +1167,7 @@ export async function closePo(auth: AuthContext, id: string) {
   if (!isAdmin(auth)) throw forbidden('POs complete themselves once they’re invoiced in full. Only an admin can mark one complete by hand.');
   const po = await loadPo(auth, id);
   if (po.status !== 'ISSUED') throw conflict('Only committed POs can be marked complete.');
-  await db.purchaseOrder.update({ where: { id }, data: { status: 'CLOSED', completedAt: new Date() } });
+  await claimOrConflict(db.purchaseOrder.updateMany({ where: { id, status: 'ISSUED' }, data: { status: 'CLOSED', completedAt: new Date() } }), 'This PO is no longer committed. Reload to see what happened.');
   await audit(db, auth, 'po.close', 'PurchaseOrder', id, null, null);
   return getPo(auth, id);
 }
@@ -1104,7 +1177,7 @@ export async function reopenPo(auth: AuthContext, id: string) {
   if (!isAdmin(auth)) throw forbidden('Only an admin can reopen a complete PO.');
   const po = await loadPo(auth, id);
   if (po.status !== 'CLOSED') throw conflict('Only complete POs can be reopened.');
-  await db.purchaseOrder.update({ where: { id }, data: { status: 'ISSUED', completedAt: null } });
+  await claimOrConflict(db.purchaseOrder.updateMany({ where: { id, status: 'CLOSED' }, data: { status: 'ISSUED', completedAt: null } }), 'This PO is no longer complete. Reload to see what happened.');
   await audit(db, auth, 'po.reopen', 'PurchaseOrder', id, { status: 'CLOSED' }, { status: 'ISSUED' });
   return getPo(auth, id);
 }
@@ -1128,7 +1201,8 @@ export async function completeIfConsumed(poId: string): Promise<boolean> {
     return qty >= want - 1e-6 || (cost != null && cost > 0 && amount >= cost - 0.01);
   });
   if (!consumed) return false;
-  await db.purchaseOrder.update({ where: { id: poId }, data: { status: 'CLOSED', completedAt: new Date() } });
+  // Only if it's still committed (it may have just been cancelled or closed by hand).
+  if (!(await claimed(db.purchaseOrder.updateMany({ where: { id: poId, status: 'ISSUED' }, data: { status: 'CLOSED', completedAt: new Date() } })))) return false;
   await audit(db, null, 'po.complete', 'PurchaseOrder', poId, { status: 'ISSUED' }, { status: 'CLOSED' }, po.organizationId);
   const owner = po.issuedById ?? po.createdById;
   if (owner) await db.notification.create({ data: { userId: owner, type: 'po_complete', title: `PO ${po.poNumber} is complete`, body: 'Invoiced in full — it’s now locked.', link: poLink(po.id) } });
@@ -1160,6 +1234,15 @@ export async function runPoFollowUps(now = new Date()): Promise<{ followUps: num
       const eta = day(po.expectedDate)!;
       if (day(po.chasedForDate) === eta) continue;
       if (receivedState(po) === 'FULL') continue;
+      // Claim it before sending, in one step: two runs at once (the hourly timer and the cron route, or
+      // two servers during a deploy) can't both chase it. A crash after this skips one chase instead of sending two.
+      const mine = await claimed(
+        db.purchaseOrder.updateMany({
+          where: { id: po.id, status: 'ISSUED', expectedDate: po.expectedDate, OR: [{ chasedForDate: null }, { chasedForDate: { not: po.expectedDate! } }] },
+          data: { chasedForDate: po.expectedDate, followUpQueuedAt: now, arrivalPromptAt: now },
+        }),
+      );
+      if (!mine) continue;
       const sender = po.issuedById ? await db.user.findUnique({ where: { id: po.issuedById }, select: { name: true, email: true } }) : null;
       const fromName = viaName(sender?.name ?? po.company.name);
       // a) the yard (or the site, for straight-to-job POs): has it arrived?
@@ -1197,13 +1280,14 @@ export async function runPoFollowUps(now = new Date()): Promise<{ followUps: num
       // c) the person responsible for the PO
       const owner = po.issuedById ?? po.createdById;
       if (owner) await db.notification.create({ data: { userId: owner, type: 'po_chase', title: `PO ${po.poNumber} was due today and isn’t received`, body: `${po.vendor.name} · ETA ${eta}. The yard and the supplier have been asked.`, link: poLink(po.id) } });
-      await db.purchaseOrder.update({ where: { id: po.id }, data: { chasedForDate: po.expectedDate, followUpQueuedAt: now, arrivalPromptAt: now } });
     }
   }
   // The day after the ETA: tell the job it's overdue (once per ETA).
   const late = await db.purchaseOrder.findMany({ where: { status: 'ISSUED', overdueNotifiedAt: null, expectedDate: { lt: toDate(today)! } }, include: poInclude });
   for (const po of late) {
     if (receivedState(po) === 'FULL') continue;
+    // Claimed before telling the job (see the chase-up above): once per ETA, even with two runs at once.
+    if (!(await claimed(db.purchaseOrder.updateMany({ where: { id: po.id, status: 'ISSUED', overdueNotifiedAt: null, expectedDate: po.expectedDate }, data: { overdueNotifiedAt: now } })))) continue;
     const expected = day(po.expectedDate)!;
     const sender = po.issuedById ? await db.user.findUnique({ where: { id: po.issuedById }, select: { name: true, email: true } }) : null;
     if (po.site)
@@ -1220,7 +1304,6 @@ export async function runPoFollowUps(now = new Date()): Promise<{ followUps: num
         relatedType: 'purchase_order',
         relatedId: po.id,
       });
-    await db.purchaseOrder.update({ where: { id: po.id }, data: { overdueNotifiedAt: now } });
   }
   return { followUps, prompts };
 }

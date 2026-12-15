@@ -70,6 +70,8 @@ export const poInput = z
     /** The job's project documents to attach (added at the end of the PO); leave out to keep what's there */
     documentIds: z.array(idSchema).max(30).optional(),
     lines: z.array(poLineInput).min(1, 'Add at least one line').max(300),
+    /** Editing: the PO's `version` when the editor opened it. The save is refused if someone changed the PO since (older screens send nothing). */
+    baseVersion: z.string().max(64).optional(),
   })
   .superRefine((v, ctx) => {
     if (!v.siteId && !v.equipmentId) ctx.addIssue({ code: 'custom', path: ['siteId'], message: 'Choose the job / project or the piece of equipment this PO is for' });
@@ -179,6 +181,8 @@ export interface PoDetail extends PoSummary {
   documents: { id: string; linkName: string; url: string }[];
   /** Edits after it was committed (0 = none) */
   revision: number;
+  /** What the editor opened (send it back as `baseVersion` when saving): changes when the PO's header or lines change */
+  version?: string;
   completedAt: string | null;
 }
 
