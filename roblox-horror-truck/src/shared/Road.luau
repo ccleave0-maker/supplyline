@@ -107,7 +107,9 @@ function Road.walls(s: number): (number, number)
 end
 
 -- one step of truck motion in road coordinates. throttle -1..1, steer -1..1 (right +)
-function Road.drive(p: Pose, throttle: number, steer: number, dt: number, fuel: boolean, handbrake: boolean, maxS: number)
+function Road.drive(p: Pose, throttle: number, steer: number, dt: number, fuel: boolean, handbrake: boolean, maxS: number, engine: boolean?, chains: boolean?)
+	local top = Config.Truck.maxSpeed * (if engine then Config.TunedSpeed else 1)
+	local grip = if chains then 1.3 else 1
 	local T = Config.Truck
 	dt = math.min(dt, 0.1)
 	-- wheels turn at a finite rate and self-centre; less lock at speed
@@ -119,16 +121,16 @@ function Road.drive(p: Pose, throttle: number, steer: number, dt: number, fuel: 
 	local _, _, _, _, grade = Road.at(p.s)
 	local a = 0
 	if handbrake then
-		a -= math.sign(v) * T.brake
+		a -= math.sign(v) * T.brake * grip
 	elseif throttle > 0.05 then
 		if v < -0.5 then a += T.brake
 		elseif fuel then
 			-- gears: strong pull low down, breathing out near the top
-			local x = math.clamp(v / T.maxSpeed, 0, 1)
-			a += T.accel * throttle * (1.35 - 1.3 * x * x) * (if x >= 1 then 0 else 1)
+			local x = math.clamp(v / top, 0, 1)
+			a += T.accel * (if engine then Config.TunedPull else 1) * throttle * (1.35 - 1.3 * x * x) * (if x >= 1 then 0 else 1)
 		end
 	elseif throttle < -0.05 then
-		if v > 0.5 then a -= T.brake * -throttle
+		if v > 0.5 then a -= T.brake * grip * -throttle
 		elseif v > (if fuel then T.reverse else -T.fumes) then a -= T.accel * 0.6 end
 	else
 		a -= math.sign(v) * T.engineBrake * 0.35
@@ -137,10 +139,10 @@ function Road.drive(p: Pose, throttle: number, steer: number, dt: number, fuel: 
 	a -= v * math.abs(v) * T.drag / 9000
 	if math.abs(v) > 1 then a -= math.sin(grade) * 24 end
 	local off = math.abs(p.lat) - T.laneHalf
-	if off > 0 and math.abs(v) > 14 then a -= math.sign(v) * T.offroadDrag * math.clamp(off / 4, 0.3, 1) end
+	if off > 0 and math.abs(v) > 14 then a -= math.sign(v) * T.offroadDrag * (if chains then 0.35 else 1) * math.clamp(off / 4, 0.3, 1) end
 	local nv = v + a * dt
 	if (handbrake or math.abs(throttle) < 0.05) and v ~= 0 and (nv * v < 0 or math.abs(nv) < 0.25) then nv = 0 end
-	p.v = math.clamp(nv, T.reverse, T.maxSpeed)
+	p.v = math.clamp(nv, T.reverse, top)
 	local k = curvature(p.s)
 	local ds = p.v * math.cos(p.h) / (1 + k * p.lat) * dt
 	p.h += -p.v / T.wheelbase * math.tan(p.steer) * dt - k * ds

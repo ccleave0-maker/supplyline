@@ -1,8 +1,8 @@
 """Clean raw takes: mono effects, trim leading silence, crossfade loops, level, encode ogg. usage: audio.py raw_dir out_dir"""
 import subprocess, sys, numpy as np, os
 raw, out = sys.argv[1:3]; SR = 44100
-LOOP = {"engine_idle", "engine_drive", "road_rumble", "sw_steps", "sw_breath", "heartbeat", "night_amb", "wind", "snow_steps", "flare", "house_amb", "radio", "music_chase", "music_boss", "music_lobby"}
-KEEP = {"engine_idle": (2.0, 5.2), "road_rumble": (1.7, 8), "engine_drive": (.6, 7.8), "flare": (.3, 5.9), "snow_steps": (0, 5)}  # steady part of the raw take, seconds
+LOOP = {"minigun", "engine_idle", "engine_drive", "road_rumble", "sw_steps", "sw_breath", "heartbeat", "night_amb", "wind", "snow_steps", "flare", "house_amb", "radio", "music_chase", "music_boss", "music_lobby"}
+KEEP = {"minigun": (.05, 3.1), "engine_idle": (2.0, 5.2), "road_rumble": (1.7, 8), "engine_drive": (.6, 7.8), "flare": (.3, 5.9), "snow_steps": (0, 5)}  # steady part of the raw take, seconds
 CUT = {"shotgun": (1.12, .45), "rifle": (1.6, .3), "heavy_gun": (.45, .25), "refuel": (3.6, .5)}  # length, fade: one shot per clip
 def even(x):  # ride the gain so a loop does not pulse
     w = int(.5 * SR); p = np.pad((x ** 2).mean(1), w, mode="reflect"); c = np.concatenate([[0], np.cumsum(p, dtype=np.float64)]); k = np.arange(len(x)) + w; e = np.sqrt((c[k + w // 2] - c[k - w // 2]) / (w // 2 * 2)) + 1e-4

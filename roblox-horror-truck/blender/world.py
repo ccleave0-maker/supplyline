@@ -15,7 +15,7 @@ def done(b, name, sub=0, fn=rot, ao=.75, dist=2.5, rays=12, amt=1.0, col=True, s
 class House:
     """Walls are planked both sides with openings; colliders follow the same boxes. Interior and exterior are separate meshes."""
     def __init__(self, name, seed):
-        self.name = name; self.e = Builder(seed); self.i = Builder(seed + 50); self.loot = []; self.spots = []; self.r = self.e.rng; self.door = None
+        self.name = name; self.e = Builder(seed); self.i = Builder(seed + 50); self.loot = []; self.spots = []; self.r = self.e.rng; self.door = None; self.foot = []
     def wall(self, a, b, z0, h, openings=(), t=.3, outside=1, inner=False, ec=PAINT, ic=PLAS):
         """a->b in plan. openings: (start, width, sill, top). outside=+1 when the exterior is to the left of a->b."""
         a, b = Vector((*a, 0)), Vector((*b, 0)); L = (b - a).length; d = (b - a) / L; n = Vector((-d.y, d.x, 0)) * outside; ang = math.atan2(d.y, d.x)
@@ -32,14 +32,7 @@ class House:
                         if not (self.r.random() < .035 and z > z0 + 2 and side > 0 and not inner):   # missing boards
                             q = c + n * side * t * .42; B.box((q.x, q.y, z + w / 2), (x1 - x0 - .01, t * .2, w - .025), col, rot=(self.r.uniform(-.02, .02), self.r.gauss(0, .003), ang), jitter=.008)
                         z += w
-        if not inner and z0 < 1.2:
-            k = 0; W = 2.0
-            while k * W < L - .1:
-                xa, xb = k * W, min(L, (k + 1) * W); k += 1
-                if any(o[2] < .5 and xb > o[0] - .8 and xa < o[0] + o[1] + .8 for o in openings): continue
-                hh = lambda x: .75 + z0 + .7 * noise.noise(Vector((a + d * x) * .21)); ww = lambda x: 2.4 + 1.1 * noise.noise(Vector((a + d * x) * .17 + Vector((9, 0, 0))))
-                P = lambda x, o, z: a + d * x + n * (t * .5 + o) + Vector((0, 0, z)); vs = [q for x in (xa, xb) for q in (P(x, 0, hh(x)), P(x, ww(x) * .4, hh(x) * .5), P(x, ww(x), -.15))]
-                fs = [(0, 1, 4, 3), (1, 2, 5, 4)]; nn = (vs[1] - vs[0]).cross(vs[4] - vs[0]); self.e.add(vs, fs if nn.z > 0 else [f[::-1] for f in fs], SNOW, True)
+        if not inner and z0 < 1.2: self.foot.append((a, b, n, z0, openings))
         for o in openings:   # frames
             for x in (o[0], o[0] + o[1]):
                 c = a + d * x; self.e.box((c.x, c.y, z0 + (o[2] + o[3]) / 2), (.22, t * 1.5, o[3] - o[2] + .2), WD3, rot=(0, 0, ang))
@@ -124,8 +117,31 @@ class House:
         self.e.collider(f((0, .2, 1.2)), (6.4, 2.8, 2.4), (0, 0, a)); self.loot.append(f((0, -2.0, .1)))
     def debris(self, x0, x1, y0, y1, z, n):
         for _ in range(n): self.i.box((self.r.uniform(x0, x1), self.r.uniform(y0, y1), z + .06), (self.r.uniform(.3, 2.6), self.r.uniform(.15, .5), .1), self.r.choice((WD, WD3, PLAS)), rot=(self.r.uniform(-.05, .05), 0, self.r.uniform(0, 3)), jitter=.02)
+    def drifts(self):
+        """one continuous drift of snow round the whole building: it wraps the corners and thins out in front of doors"""
+        runs = []
+        for a, b, n, z0, ops in self.foot:
+            L = (b - a).length; m = max(2, int(L / .9)); row = []
+            for i in range(m + 1):
+                x = L * i / m; p = a.lerp(b, i / m); k = min([1] + [max(0, min(1, (max(o[0] - x, x - o[0] - o[1]) - .5) / 2.6)) for o in ops if o[2] < .5]); row.append((p, n, z0, k * k * (3 - 2 * k)))
+            runs.append(row)
+        walls = list(runs)
+        for i, r in enumerate(walls):      # and round every corner two walls share
+            for q in walls[:i]:
+                for e0 in (r[0], r[-1]):
+                    for e1 in (q[0], q[-1]):
+                        if (e0[0] - e1[0]).length < .8 and abs(e0[1].dot(e1[1])) < .5: runs.append([(e0[0].lerp(e1[0], t / 6), e0[1].lerp(e1[1], t / 6).normalized(), e0[2], min(e0[3], e1[3])) for t in range(7)])
+        prof = ((-.12, 1.0), (.10, .97), (.26, .80), (.45, .52), (.66, .26), (.86, .09), (1.08, -.03))
+        for row in runs:
+            vs = []
+            for p, n, z0, k in row:
+                q = p * .16; h = (1.15 + z0 + 1.5 * noise.noise(q) + .35 * noise.noise(q * 3.3)) * k; w = (3.1 + 1.8 * noise.noise(q + Vector((9, 0, 0)))) * (.35 + .65 * k)
+                for o, z in prof: r = p + n * (.15 + o * w); vs.append(r + Vector((0, 0, max(0, h) * z - .22 + .12 * noise.noise(r * .9) * (z > 0) * k)))
+            c = len(prof); fs = [(i * c + j, i * c + j + 1, (i + 1) * c + j + 1, (i + 1) * c + j) for i in range(len(row) - 1) for j in range(c - 1)]
+            t = sum(((vs[f[1]] - vs[f[0]]).cross(vs[f[3]] - vs[f[0]]).z for f in fs)); self.e.add(vs, fs if t > 0 else [f[::-1] for f in fs], SNOW, True)
     def save(self, sub=2.6):
-        done(self.e, self.name + "_ext", sub, amt=1.0, snow=1.1); ob_col = self.e.col; self.i.col = []; done(self.i, self.name + "_int", sub, amt=.8, col=False)
+        self.drifts()
+        done(self.e, self.name + "_ext", 2.4 if self.name == "house_b" else 1.9, amt=1.0, snow=1.1, rays=20); ob_col = self.e.col; self.i.col = []; done(self.i, self.name + "_int", 3.2 if self.name == "house_b" else 2.4, amt=.8, col=False)
         y2 = lambda p: [round(p[0], 2), round(p[2], 2), round(-p[1], 2)]
         json.dump(dict(col=ob_col, loot=[y2(p) for p in self.loot], spots=[y2(p) for p in self.spots], door=y2(self.door)), open(f"{OUT}/{self.name}.house.json", "w"))
 
@@ -214,77 +230,28 @@ def sheet(name, W, cols, height, colour, ny=40, L=64.0, over=2.0):    # a strip 
     b = Builder(1); b.add(vs, [(j * (nx + 1) + i, j * (nx + 1) + i + 1, (j + 1) * (nx + 1) + i + 1, (j + 1) * (nx + 1) + i) for j in range(ny) for i in range(nx)], (.2, .2, .2), True); ob = b.build(name)
     paint(ob, lambda p, n, ao, c0: colour(p, *T(p.y)), ao=0, rays=1); export(ob, name)
 WET, ICE, PACK, DIRTY = srgb("1b1c20"), srgb("3b424b"), (.60, .64, .70), srgb("6d6a66")
-def road():     # a six lane highway, 78 across, under packed snow
-    hx = sorted({0, 1.4, 2.8, 3.7, 4.0, 4.35, 4.7, *[c + o for c in LANES for o in (-3.9, -3.4, -2.7, -2.0, -1.5, 0, 1.5, 2.0, 2.7, 3.4, 3.9)], 13.35, 13.65, 22.85, 23.15, 32.35, 32.7, 33.6, 35, 36.6, 38, EDGE}); cols = [-x for x in hx[:0:-1]] + hx
-    def snow(x, u, v):
-        a = abs(x); w = noise.fractal(Vector((x * .3, u * .75, v * .75)), 1, 2, 3); s = ruts(a, w * 1.2) + max(0, noise.noise(Vector((x * .05 + 4, u * .8, v * .8))) - .2) * 1.6
-        return max(0, min(1, max(s, (a - 32.6) / 1.5, (4.4 - a) / .8))), w
-    def z(x, u, v, y):
-        s, w = snow(x, u, v); a = abs(x); return .13 * s + max(0, 1 - (a / 4.4) ** 2) * (.75 + .45 * w) + max(0, a - 35) * .05
-    def f(p, u, v):
-        s, w = snow(p.x, u, v); a = abs(p.x); g = noise.noise(Vector((p.x * .8, u * 9, v * 9))); road = mix(WET, ICE, .45 + w * 1.2); worn = .55 + g * .9
-        dash = (p.y + 34) % 32 < 13
-        if 3.95 < a < 4.4: road = mix(road, srgb("9a7a1c"), worn); s *= .6
-        if (13.3 < a < 13.7 or 22.8 < a < 23.2) and dash or 32.3 < a < 32.75: road = mix(road, srgb("b9b8ae"), worn); s *= .55
-        c = mix(PACK, SNOW, .4 + w + (.5 if a > 34 or a < 4 else 0)); c = mix(c, DIRTY, max(0, .28 - abs(s - .55)) * .9 + (.12 if 5 < a < 32 else 0)); return tuple(q * (.95 + .1 * g) for q in mix(road, c, s))
-    sheet("road", 78, cols, z, f)
+def road():     # a six lane highway, 78 across, under packed snow. Two tiles with matching ends, so it never visibly repeats
+    hx = sorted({0, 1.4, 2.8, 3.7, 4.0, 4.35, 4.7, *[c + o for c in LANES for o in (-3.9, -3.3, -2.75, -2.2, -1.5, -.6, .6, 1.5, 2.2, 2.75, 3.3, 3.9)], 13.35, 13.65, 22.85, 23.15, 32.35, 32.7, 33.6, 35, 36.6, 38, EDGE}); cols = [-x for x in hx[:0:-1]] + hx
+    for k in range(2):
+        def at(x, y):
+            e = max(0, min(1, (33 - abs(y)) / 14)); e = e * e * (3 - 2 * e); return Vector((x, y if abs(y) < 32 else y - math.copysign(64, y), k * 31.0)), e
+        def tile(q, e, f):      # noise that is the same on both ends of every tile
+            y = q.y * f[1]; edge = noise.noise(Vector((q.x * f[0], 3.3, 1))); return edge + (noise.noise(Vector((q.x * f[0], y, q.z + f[0]))) - edge) * e
+        def snow(x, y):
+            q, e = at(x, y); a = abs(x); w = tile(q, e, (.30, .055)); s = ruts(a + .55 * tile(q, e, (.02, .07)), w * 1.3 + .5 * tile(q, e, (.9, .33))) + max(0, tile(q, e, (.055, .045)) + .02) * 2.3 + .30 * tile(q, e, (1.3, .8))
+            return max(0, min(1, max(s, (a - 32.6) / 1.5, (4.4 - a) / .8))), w, q, e
+        def z(x, u, v, y):
+            s, w, q, e = snow(x, y); a = abs(x); return .15 * s + .05 * tile(q, e, (.7, .5)) * s + max(0, 1 - (a / 4.4) ** 2) * (.75 + .5 * w + .25 * tile(q, e, (.5, .4))) + max(0, a - 35) * .05
+        def f(p, u, v):
+            s, w, q, e = snow(p.x, p.y); a = abs(p.x); g = tile(q, e, (1.1, 1.3)); road = mix(WET, ICE, .55 + w * 1.2 + g * .5); worn = .5 + g * .9; dash = (p.y + 34) % 32 < 13
+            if 3.95 < a < 4.4: road = mix(road, srgb("9a7a1c"), worn); s *= .75
+            if (13.3 < a < 13.7 or 22.8 < a < 23.2) and dash or 32.3 < a < 32.75: road = mix(road, srgb("b9b8ae"), worn); s *= .65
+            c = mix(PACK, SNOW, .45 + w + g * .25 + (.5 if a > 34 or a < 4 else 0)); c = mix(c, DIRTY, max(0, .28 - abs(s - .55)) * .9 + (.10 + .1 * g if 5 < a < 32 else 0)); return tuple(t * (.95 + .08 * g) for t in mix(road, c, s))
+        sheet("road" if k == 0 else "road_b", 78, cols, z, f, 52)
 def lot():      # the lobby's forecourt: trodden snow over old asphalt
     cols = [-41 + i * 82 / 46 for i in range(47)]; k = lambda x, u, v: max(0, min(1, .62 + 1.5 * noise.fractal(Vector((x * .07, u * 1.5, v * 1.5)), 1, 2, 4)))
     def f(p, u, v): s = k(p.x, u, v); g = noise.noise(Vector((p.x * .9, u * 9, v * 9))); return tuple(q * (.94 + .12 * g) for q in mix(mix(WET, ICE, .5 + g), mix(PACK, SNOW, s), s))
     sheet("lot", 82, cols, lambda x, u, v, y: .12 * k(x, u, v) - .02, f, 38)
-def ground():   # 80-long x 520-wide snowfield tiles with matching edges, plowed bank along the road
-    for k in range(2):
-        L = 80.0; W = 260.0; xs = [38.4, 39.6, 40.8, 42, 43.2, 44.4, 45.8, 47.4] + [49.5 + (W - 49.5) * (i / 24) ** 1.5 for i in range(25)]; ny = 20
-        b = Builder(3); vs = []; X = [-x for x in xs[::-1]] + xs; nx = len(X); cut = len(xs) - 1
-        for j in range(ny + 1):
-            for x in X:
-                y = -L / 2 + L * j / ny; a = abs(x); edge = max(0, min(1, (31 - abs(y)) / 8)); far = min(1, max(0, a - 49) / 14); q = Vector((x * .06, y * .06, k * 7))
-                bank = math.exp(-((a - 42.8) / 2.1) ** 2) * (1.25 + .9 * noise.noise(Vector((x * .3, y * .22, k * 5))) * edge)
-                vs.append((x, y, -.1 + bank + ((noise.noise(q) * .55 + noise.noise(q * 3.3) * .16) * edge - .05) * far))
-        b.add(vs, [(j * nx + i, j * nx + i + 1, (j + 1) * nx + i + 1, (j + 1) * nx + i) for j in range(ny) for i in range(nx - 1) if i != cut], SNOW, True); ob = b.build("g")
-        def f(p, n, ao, c0):
-            a = abs(p.x); g = noise.fractal(Vector((p.x * .07, p.y * .07, k * 9)), 1, 2, 4); h = noise.noise(Vector((p.x * .9, p.y * .9, 3))); e = max(0, min(1, (30 - abs(p.y)) / 9)); g *= e; h *= .35 + .65 * e; c = mix(SNOW, (.58, .64, .74), .3 + g)
-            c = mix(c, DIRTY, max(0, 1 - abs(a - 41.6) / 3) * (.35 + h * .5)); c = mix(c, GRASS2, max(0, h - .42) * 1.6 * (1 if a > 50 else 0)); return tuple(q * (.94 + .1 * h) for q in c)
-        paint(ob, f, ao=0, rays=1); export(ob, f"ground_{k}")
-def trees():
-    BK, BK2 = srgb("33281f"), srgb("55483b"); ND, ND2 = srgb("1b2618"), srgb("35432a")
-    for k, (H, seed, dead) in enumerate(((34, 1, .1), (27, 2, .35), (42, 3, .05))):
-        b = Builder(seed); r = b.rng; pts = smooth_curve([((0, 0, -.5), 1.0), ((.2, .1, H * .3), .75), ((-.15, .2, H * .65), .45), ((.1, 0, H), .06)], 3); bk = lambda: mix(BK, BK2, r.random())
-        for (p, q), (p2, q2) in zip(pts, pts[1:]): b.cyl(p, p2, q[0], BK, q2[0], 9, cap=False)
-        for i in range(5): a = i * 1.26 + r.random(); b.cyl((0, 0, .9), (math.cos(a) * 2, math.sin(a) * 2, -.4), .4, BK, .1, 6)
-        n = int(H * 1.7)
-        for i in range(n):
-            t = .16 + .82 * i / n; z = H * t; a = i * 2.4 + r.uniform(-.4, .4); L = (1 - t) * H * .27 + 1.0; L *= r.uniform(.65, 1.1); o = Vector((math.cos(a), math.sin(a), 0)); base = Vector((0, 0, z)); tip = base + o * L + Vector((0, 0, -L * .34)); b.cyl(base, tip, .12, bk(), .02, 4, cap=False)
-            if t < .3 and r.random() < .7 or r.random() < dead: continue
-            sd = Vector((-o.y, o.x, 0)); m = 5     # drooping needle fans, crossed
-            for j in range(m):
-                u0 = .15 + .8 * j / m; p = base.lerp(tip, u0); w = (1 - u0 * .55) * L * .34; col = mix(ND, ND2, r.random() * .8 + .2 * t)
-                for s in (-1, 1): e = p + sd * s * w + o * L * .24 + Vector((0, 0, -w * .55 + r.uniform(-.1, .1))); b.poly([p, p + o * L * .24 + Vector((0, 0, -.08 * L)), e], col, True)
-        ob = b.build("t"); paint(ob, lambda p, n, a, c: tuple(q * (.55 + .5 * min(1, math.hypot(p.x, p.y) / 4)) for q in c), ao=.2, rays=4, dist=3, snow=1.25, sky=False); export(ob, f"pine_{k}")
-    for k in range(2):   # bare dead trees that look like hands
-        b = Builder(20 + k); r = b.rng
-        def limb(p, d, L, w, dep):
-            q = p; 
-            for i in range(3): e = (d + Vector((r.gauss(0, .16), r.gauss(0, .16), r.gauss(.05, .12)))).normalized(); q2 = q + e * L / 3; b.cyl(q, q2, w * (1 - i * .22), mix(BK2, srgb("6b6055"), r.random()), w * (1 - (i + 1) * .22), 7 if dep < 2 else 4, cap=False); q = q2; d = e
-            if dep < 4:
-                for _ in range(3 if dep else 4): a = r.uniform(0, 6.28); limb(q, (d + Vector((math.cos(a), math.sin(a), r.uniform(-.1, .5))) * .85).normalized(), L * r.uniform(.55, .78), w * .42, dep + 1)
-        limb(Vector((0, 0, -.5)), Vector((.05, 0, 1)), 11 + 3 * k, .85, 0); ob = b.build("d"); paint(ob, lambda p, n, a, c: mix(c, BK, max(0, ridged(p, (3, 3, .5)) - .4)), ao=.2, rays=4, snow=1.3, sky=False); export(ob, f"dead_{k}")
-    b = Builder(31); r = b.rng      # grass clump + fern-like weeds
-    for i in range(46):
-        a = r.uniform(0, 6.28); d = r.uniform(0, 1.7) ** 1.0; p = Vector((math.cos(a) * d, math.sin(a) * d, -.1)); h = r.uniform(.7, 2.3) * (1.1 - d * .3); L = Vector((r.gauss(0, .35), r.gauss(0, .35), 0)); w = Vector((-math.sin(a * 3), math.cos(a * 3), 0)) * .06; c = mix(srgb("5a5236"), srgb("8a8462"), r.random())
-        m = p + L * .35 * h + Vector((0, 0, h * .62)); t = p + L * h + Vector((0, 0, h)); b.poly([p - w, p + w, m + w * .7, m - w * .7], tuple(q * .6 for q in c), True); b.poly([m - w * .7, m + w * .7, t], c, True)
-    ob = b.build("g"); paint(ob, None, ao=0, rays=1); export(ob, "grass")
-    b = Builder(32); r = b.rng
-    for i in range(170):
-        a = r.uniform(0, 6.28); e = r.uniform(.1, 1.5); o = Vector((math.cos(a) * math.cos(e), math.sin(a) * math.cos(e), math.sin(e) * 1.1)) * r.uniform(1.0, 2.2); s = r.uniform(.25, .5); u = o.orthogonal().normalized() * s; v = o.cross(u).normalized() * s * .6; c = mix(srgb("20281a"), srgb("4a4a2c"), r.random()); b.poly([o - u, o - v, o + u, o + v], c, True)
-        if i % 9 == 0: b.cyl((0, 0, 0), o, .06, BK, .02, 4, cap=False)
-    ob = b.build("b"); paint(ob, None, ao=.4, rays=8, dist=1, snow=1.2, sky=False); export(ob, "bush")
-    for k in range(2):
-        r = random.Random(50 + k)
-        def rk(bm):
-            for _ in range(6): ball(bm, (r.gauss(0, .5), r.gauss(0, .5), r.uniform(-.1, .5)), (r.uniform(.6, 1.1), r.uniform(.6, 1.1), r.uniform(.5, .8)), u=8, v=6)
-        ob = sculpt(rk, .12, 2, 320, lambda p, n: (ridged(p, (1, 1, 1)) - .5) * .25); paint(ob, lambda p, n, a, c: mix(mix(srgb("4a4844"), srgb("2c2a28"), .5 + fbm(p, 1.4)), srgb("333c24"), max(0, n.z - .4)), rays=8, snow=1.5); export(ob, f"rock_{k}")
-
 def props():
     b = Builder(1)      # leaning telephone pole
     b.cyl((0, 0, -.5), (.5, 0, 30), .5, WD3, .36, 10); b.box((.45, 0, 27.5), (8.5, .35, .45), WD3, jitter=.02); b.box((.42, 0, 25.4), (6.5, .3, .4), WD3, jitter=.02)
@@ -299,34 +266,11 @@ def props():
         for i in range(2): 
             if b.rng.random() < .85: b.box((.2, -2.5 + i * 5, z), (.12, 5.2, .45), WD, rot=(b.rng.gauss(0, .06), 0, 0), jitter=.03)
     done(b, "fence", 1.5, snow=1.2)
-    for nm, col, w, h in (("sign_warn", srgb("9a7a18"), 3.4, 3.4), ("sign_dist", srgb("1d4a30"), 7.5, 3.6)):
+    for nm, col, w, h in (("sign_warn", srgb("9a7a18"), 3.4, 3.4),):
         b = Builder(4)
         if nm == "sign_warn": b.box((0, .1, 7), (w, .1, w), col, rot=(0, math.pi / 4, 0)); b.box((0, .16, 7.2), (.32, .03, 1.7), BLK); b.box((0, .16, 5.95), (.34, .03, .34), BLK); b.box((0, 0, 3.2), (.22, .16, 7.4), STEEL)
         else: b.box((0, .1, 7.4), (w, .12, h), col); [b.box((s * 2.6, 0, 3.8), (.25, .2, 8), STEEL) for s in (-1, 1)]
         done(b, nm, 1.0, amt=1.0, ao=.3, snow=1.2)
-    b = Builder(5)      # burnt-out sedan
-    B = srgb("4a4f55"); 
-    for s in (-1, 1):
-        b.prism([(-7.4, 1.0), (7.3, 1.0), (7.4, 2.4), (6.9, 3.1), (3.2, 3.5), (-4.6, 3.5), (-7.2, 3.3)], s * 2.9 - .08, s * 2.9 + .08, B)
-        for y in (-4.6, 4.6): b.cyl((s * 2.55, y, .95), (s * 3.05, y, .95), 1.05, BLK, seg=14)
-        b.box((s * 2.75, 1.6, 4.4), (.2, .3, 2.4), B, rot=(.6, 0, 0)); b.box((s * 2.7, -3.6, 4.4), (.2, .3, 2.4), B, rot=(-.6, 0, 0)); b.box((s * 2.7, -1, 4.4), (.2, .3, 1.9), B)
-    b.box((0, -1, 5.4), (5.3, 4.2, .16), B, rot=(.03, .04, 0)); b.box((0, 5.2, 3.25), (5.7, 4.0, .14), B, rot=(-.14, 0, 0)); b.box((0, -6, 3.4), (5.7, 2.6, .14), B); b.box((0, 7.35, 1.8), (5.9, .25, 1.5), STEEL, bevel=.05); b.box((0, -7.35, 1.8), (5.9, .25, 1.4), STEEL, bevel=.05); b.box((0, 0, 1.0), (5.6, 14, .3), BLK)
-    for x, y in ((-1.3, .6), (1.3, .6), (0, -2.6)): b.box((x, y, 2.3), (2.0 if y > 0 else 4.6, 1.6, .9), srgb("2a211b"), bevel=.15); b.box((x, y - .9, 3.4), (2.0 if y > 0 else 4.6, .5, 2.0), srgb("2a211b"), bevel=.15)
-    b.collider((0, 0, 2), (6, 14.8, 4)); b.collider((0, -1, 4.6), (5.4, 5, 1.8))
-    def cap(x, y, z, w, l, h, tilt=0):     # a lump of settled snow
-        nu, nv = 7, 9; vs = []
-        for j in range(nv + 1):
-            for i in range(nu + 1): u, v = i / nu * 2 - 1, j / nv * 2 - 1; e = max(0, 1 - max(abs(u), abs(v)) ** 5); vs.append((x + u * w / 2, y + v * l / 2, z + v * l / 2 * tilt + e * h * (.85 + .5 * noise.noise(Vector((x + u * 2, y + v * 3, z)))) - .04))
-        b.add(vs, [(j * (nu + 1) + i, j * (nu + 1) + i + 1, (j + 1) * (nu + 1) + i + 1, (j + 1) * (nu + 1) + i) for j in range(nv) for i in range(nu)], SNOW, True)
-    cap(0, -1, 5.5, 5.3, 4.2, .75); cap(0, 5.2, 3.35, 5.6, 4.0, .6, -.14); cap(0, -6, 3.5, 5.6, 2.6, .6); done(b, "wreck", 1.4, amt=1.4, snow=1.1)
-    b = Builder(15); B = srgb("6a6f6c")      # delivery van, left with its doors open
-    for s in (-1, 1):
-        b.prism([(-8.6, 1.1), (8.4, 1.1), (8.5, 3.4), (6.2, 4.3), (4.4, 7.9), (-8.6, 8.1)], s * 3.2 - .08, s * 3.2 + .08, B)
-        for y in (-5.4, 5.6): b.cyl((s * 2.8, y, 1.05), (s * 3.36, y, 1.05), 1.15, BLK, seg=14)
-        b.box((s * 3.3, 4.2, 5.6), (.06, 2.2, 1.7), BLK, rot=(.0, 0, 0)); b.box((s * 3.9, -10.0, 4.6), (.14, 2.9, 6.6), B, rot=(0, 0, -s * .35), jitter=.02)
-    b.box((0, -2.1, 8.0), (6.4, 13, .16), B); b.box((0, 5.35, 6.05), (6.0, .12, 3.9), srgb("23282c"), rot=(.46, 0, 0)); b.box((0, 7.4, 3.85), (6.3, 2.5, .14), B, rot=(-.37, 0, 0)); b.box((0, 8.5, 2.3), (6.4, .2, 2.3), B); b.box((0, 8.7, 1.3), (6.5, .3, .8), STEEL, bevel=.05); b.box((0, 0, 1.2), (6.2, 17, .3), BLK); b.box((0, 3.4, 4.4), (6.1, .12, 6.2), srgb("34383a"))
-    for q in ((-1.6, -4, 2.2, 2.2), (1.4, -6.4, 1.9, 1.7), (1.2, -2, 2.6, 2.6)): b.box((q[0], q[1], 1.35 + q[3] / 2), (q[2], q[2], q[3]), srgb("5a4630"), rot=(0, 0, q[0] * .2), jitter=.05)
-    b.collider((0, 0, 4.2), (6.6, 17.2, 8.2)); cap(0, -2.1, 8.05, 6.4, 13, .8); cap(0, 7.4, 3.95, 6.1, 2.4, .5, -.37); done(b, "wreck_van", 1.8, amt=1.4, snow=1.1)
     b = Builder(6); b.box((0, 0, 1.0), (1.5, .75, 1.75), srgb("7a1a12"), bevel=.14); b.cyl((-.55, 0, 1.8), (-.95, 0, 2.35), .13, srgb("c9a227"), seg=8); b.box((.15, 0, 2.05), (.75, .16, .12), srgb("7a1a12"), bevel=.04); [b.box((x, 0, 1.9), (.12, .16, .3), srgb("7a1a12")) for x in (-.18, .48)]; [b.box((0, s * .38, 1), (1.5, .06, .14), srgb("5a120c"), rot=(0, a, 0)) for s in (-1, 1) for a in (.75, -.75)]; done(b, "jerrycan", .5, ao=.4, amt=.6)
     for k in range(3):
         b = Builder(60 + k); r = b.rng

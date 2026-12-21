@@ -17,7 +17,7 @@ local S = {
 	mode = "away", t = 0, timer = K.firstDelay, ground = true,
 	s = 0, lat = 0, yaw = 0, cf = CFrame.identity, -- cf: truck space
 	scare = 0, boss = false, bossDead = false, hp = 0, maxHp = 0, nextStagger = 0,
-	victim = nil :: Player?, saves = 0, grabs = 0, struggle = 0, spot = "rear", glimpsed = false, clock = 0, keepHp = 1, bleeding = false,
+	victim = nil :: Player?, saves = 0, grabs = 0, struggle = 0, spot = "rear", glimpsed = false, clock = 0, keepHp = 1, bleeding = false, hold = false, zap = 0,
 }
 local host: Host
 local rng = Random.new()
@@ -132,7 +132,7 @@ local function bossDies()
 end
 
 -- called for every accepted bullet. returns true when it counted
-function S.hit(player: Player, damage: number): boolean
+function S.hit(player: Player?, damage: number): boolean
 	if S.mode == "away" or S.mode == "dead" or S.mode == "eat" or S.mode == "scream" or S.mode == "flee" then return false end
 	if S.boss then
 		S.hp = math.max(0, S.hp - damage)
@@ -141,7 +141,7 @@ function S.hit(player: Player, damage: number): boolean
 	if S.mode == "grab" then
 		if player ~= S.victim then S.saves += damage / 18 end
 		if S.saves >= K.rescueHits then
-			fx("saved", player, S.victim)
+			fx("saved", player or S.victim, S.victim)
 			if S.boss then letGo(); toGround(); go("stagger") else flee() end
 		end
 		return true
@@ -227,6 +227,7 @@ function S.update(dt: number)
 	if S.mode == "away" then
 		if S.bossDead or #host.prey() == 0 then return end
 		S.timer -= dt
+		if S.hold and S.timer < 25 then S.timer = 25 end -- one horror at a time: it lets the eyeballs finish
 		if not S.boss and not S.glimpsed and S.timer < 40 and pose.v > 30 and S.timer > 18 then
 			S.glimpsed = true
 			if rng:NextNumber() < 0.65 then
@@ -291,7 +292,13 @@ function S.update(dt: number)
 
 	elseif S.mode == "rear" or S.mode == "hood" then
 		local rear = S.mode == "rear"
-		local key, armor = if rear then "Door" else "Glass", rear and State.has("armor")
+		local key, armor = if rear then "Door" else "Glass", State.has(if rear then "armor" else "cage")
+		if rear and State.has("shock") and State.num("Door") > 0 and S.t > 2.5 and S.clock > S.zap then
+			S.zap = S.clock + 9
+			fx("zap")
+			S.hit(nil, 60)
+			if S.mode ~= "rear" then return end
+		end
 		S.cf = spots[S.mode](S.t)
 		local hp = State.num(key)
 		if hp > 0 then

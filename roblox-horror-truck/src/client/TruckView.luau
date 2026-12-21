@@ -10,7 +10,9 @@ local folder: Folder
 local wheels: { { p: BasePart, at: CFrame, front: boolean } } = {}
 local hub: BasePart, rearDoor: BasePart, broken: BasePart, sideDoor: BasePart, steps: BasePart
 local glass: BasePart, lens: BasePart
-local heads: { Light } = {}
+local heads: { SpotLight } = {}
+local barrels: BasePart?, shield: BasePart?, arc: PointLight?, spinB, rate = nil, nil, nil, 0, 0
+TruckView.fired = -9 -- os.clock() of the last minigun round, anyone's
 local high: Light
 local beams: { Beam } = {}
 local extras: { [string]: { Instance } } = {}
@@ -100,7 +102,33 @@ local build: { [string]: (add: (Instance) -> ()) -> () } = {
 		end
 	end,
 	armor = function(add) add(MeshLib.new("armor", Spec.armor, folder)) end,
-	rambar = function(add) add(MeshLib.new("rambar", Spec.rambar, folder)) end,
+	plow = function(add) add(MeshLib.new("plow", Spec.plow, folder)) end,
+	cage = function(add) add(MeshLib.new("cage", Spec.cage, folder)) end,
+	shock = function(add)
+		add(MeshLib.new("shockdoor", Spec.shockdoor, folder))
+		local a = anchor(CFrame.new(0, 8.5, 42.5))
+		local l = Instance.new("PointLight")
+		l.Color, l.Range, l.Brightness = Color3.fromRGB(150, 200, 255), 10, 0.25
+		l.Parent = a
+		arc = l
+		add(a)
+	end,
+	halogen = function(add) for _, at in Spec.headlights do add(cone(CFrame.new(at) * CFrame.Angles(-0.045, 0, 0), 95, 0.9, 30, 0.045).Parent :: Instance) end end,
+	magnet = function(add) add(MeshLib.new("magnet", Spec.magnet, folder)) end,
+	decklight = function(add)
+		for i, cf in Spec.deckFloods do
+			add(MeshLib.new("flood", cf, folder))
+			local ln = MeshLib.new("flood_lens", cf, folder)
+			ln.Material = Enum.Material.Neon
+			add(ln)
+			add(spot(cf, 120, 85, 4, WHITE, i == 1).Parent :: Instance)
+		end
+	end,
+	shield = function(add)
+		local g = MeshLib.new("gun_shield", Spec.turretPivot, folder)
+		shield = g
+		add(g)
+	end,
 	trailer = function(add)
 		add(MeshLib.new("trailer_open", Spec.open, folder))
 		wheelsAt(Spec.openAxles)
@@ -110,6 +138,9 @@ local build: { [string]: (add: (Instance) -> ()) -> () } = {
 		local g = MeshLib.new("turret_gun", Spec.turretPivot * CFrame.Angles(0, math.pi, 0), folder)
 		TruckView.turret = g
 		add(g)
+		local b = MeshLib.new("turret_barrels", Spec.turretPivot, folder)
+		barrels = b
+		add(b)
 	end,
 }
 
@@ -167,14 +198,17 @@ function TruckView.stop()
 	table.clear(wheels)
 	table.clear(beams)
 	table.clear(extras)
-	TruckView.turret = nil
+	TruckView.turret, barrels, shield, arc = nil, nil, nil, nil
+end
+function TruckView.zap()
+	if arc then arc.Brightness, arc.Range = 9, 40 end
 end
 
 function TruckView.step(dt: number)
 	if not folder or not folder.Parent then return end
 	clock += dt
 	local pose = View.pose
-	for _, id in { "lamps", "lightbar", "sidelight", "rearlight", "armor", "rambar", "trailer", "turret" } do
+	for id in build do
 		if State.has(id) and not extras[id] then TruckView.upgrade(id) end
 	end
 	spin = (spin - pose.v * dt / Spec.wheelR) % (2 * math.pi)
@@ -199,13 +233,30 @@ function TruckView.step(dt: number)
 	-- lights sag and flicker when it is on the truck
 	local flick = if TruckView.attack and math.noise(clock * 9, 3.3) > 0.12 then 0.25 else 1
 	local on = View.started
-	for i, h in heads do h.Brightness = (if not on then 0 elseif i < 3 then HEAD else POOL) * flick end
+	local hot = State.has("halogen")
+	for i, h in heads do
+		h.Brightness = (if not on then 0 elseif i < 3 then HEAD else POOL) * flick * (if hot then 1.55 else 1)
+		h.Color = if hot then WHITE else WARM
+	end
+	if arc then
+		arc.Brightness += (0.25 + math.noise(clock * 14) * 0.2 - arc.Brightness) * math.min(1, dt * 7)
+		arc.Range += (10 - arc.Range) * math.min(1, dt * 7)
+	end
 	high.Brightness = if on and State.get("High") then 1.6 * flick else 0
 	lens.Material = if on then Enum.Material.Neon else Enum.Material.SmoothPlastic
 	for _, b in beams do b.Enabled = on and flick == 1 end
 	-- turret follows its gunner
 	local g = TruckView.turret
-	if g then g.CFrame = Spec.turretPivot * CFrame.Angles(0, math.pi, 0) * TruckView.turretAim * CFrame.new(MeshLib.center("turret_gun")) end
+	if g then
+		local at = Spec.turretPivot * CFrame.Angles(0, math.pi, 0) * TruckView.turretAim
+		local hot = os.clock() - TruckView.fired < 0.16
+		rate += ((if hot then 34 else 0) - rate) * math.min(1, dt * (if hot then 9 else 2.2))
+		spinB = (spinB + rate * dt) % (2 * math.pi)
+		g.CFrame = at * CFrame.new(MeshLib.center("turret_gun"))
+		if barrels then barrels.CFrame = at * CFrame.new(0, 0, -1.05) * CFrame.Angles(0, 0, spinB) * CFrame.new(MeshLib.center("turret_barrels")) end
+		if shield then shield.CFrame = at * CFrame.new(MeshLib.center("gun_shield")) end
+		Audio.loop("minigun", if hot then 1 else 0, 1, g, 14)
+	end
 	-- engine and road
 	local v = math.abs(pose.v)
 	if on then

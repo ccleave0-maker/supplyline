@@ -129,10 +129,11 @@ function Mobs.update(dt: number, prey: { Prey }, bite: (Player, number, string) 
 end
 
 -- 11 bytes per monster
-function Mobs.wire(): buffer
+function Mobs.wire(extra: number): buffer
 	local st = Mobs.stop
 	local n = if st then #Mobs.list else 0
-	local b = buffer.create(2 + n * 11)
+	local b = buffer.create(2 + n * 11 + 1 + extra * 11)
+	buffer.writeu8(b, 2 + n * 11, extra) -- Swarm.write fills the rest
 	buffer.writeu8(b, 0, if st then st.id else 0)
 	buffer.writeu8(b, 1, n)
 	for i = 1, n do

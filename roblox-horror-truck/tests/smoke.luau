@@ -9,6 +9,7 @@ local function run(sec, f) local t = E.now + sec; while E.now < t do E.step(1 / 
 local RS = E.server.svc("ReplicatedStorage")
 local State, Skin, World, Mobs, Match, Config = E.server.require(RS.Shared.State), nil, nil, nil, nil, E.server.require(RS.Shared.Config)
 local srv = E.server.svc("ServerScriptService").Server
+local Swarm = E.server.require(srv.Swarm)
 Skin, World, Mobs, Match = E.server.require(srv.Skin), E.server.require(srv.World), E.server.require(srv.Mobs), E.server.require(srv.Match)
 local Net = E.server.require(RS.Shared.Net)
 local function act(p, ...) E.realm = p; Net.Action:FireServer(...); E.realm = nil end
@@ -41,10 +42,20 @@ check("intro done", not View.cinematic and View.started)
 hrp(a).CFrame = CF(2, 7.6, 11)
 act(a, "craft", "flashlight"); run(0.3)
 check("flashlight", a:GetAttribute("Light") == true and State.get("Scrap") == 2, State.get("Scrap"))
-State.set("Scrap", 400)
+State.set("Scrap", 900)
 for _, r in Config.Recipes do act(a, "craft", r.id); run(0.25); if r.id == "shotgun" then check("crafted gun is in your hands", E.clients[a].require(a.PlayerScripts.Client.Guns).gun == "shotgun") end end
 for _, r in Config.Recipes do if r.once then check("built " .. r.id, State.has(r.id)) end end
-check("guns", a:GetAttribute("Guns") == "pistol,shotgun,rifle,smg", a:GetAttribute("Guns"))
+check("guns", a:GetAttribute("Guns") == "pistol,shotgun,flaregun,rifle,smg", a:GetAttribute("Guns"))
+for _, r in Config.Recipes do if r.personal and r.id ~= "flashlight" then check("wearing " .. r.id, a:GetAttribute(r.id) == true and b:GetAttribute(r.id) == nil) end end
+do -- every recipe sits on exactly one bench tab, and the tabs switch
+	local Hud = A.require(a.PlayerScripts.Client.Hud)
+	Hud.bench(true); run(0.2)
+	local n = 0
+	for _, r in Config.Recipes do if table.find(Config.Tabs, r.cat) then n += 1 end; check("affordable " .. r.id, r.cost <= 25) end
+	check("bench tabs", n == #Config.Recipes and Hud.benchOpen, n)
+	check("plow costs 25", Config.RecipeById.plow.cost == 25)
+	Hud.bench(false)
+end
 -- take the wheel through the real prompt
 hrp(a).CFrame = CF(-1, 7.6, -5); A.cam.CFrame = rbx.CFrame.lookAt(V(-1, 9, -4), V(-2.2, 7.5, -8.4))
 run(0.3); E.key(a, "E", true); run(0.2); E.key(a, "E", false); run(0.3)
@@ -53,6 +64,49 @@ A.move = V(0, 0, -1); run(12)
 check("moving", World.pose.v > 40 and World.pose.s > 300, World.pose.v)
 local VB = B.require(b.PlayerScripts.Client.View)
 check("passenger sees the same truck", math.abs(VB.pose.s - View.pose.s) < 12, VB.pose.s - View.pose.s)
+-- a pack hunts the truck: it comes from behind, follows at speed, the minigun kills it, scrap drops in
+do
+	local lo, hi = 1e9, 0
+	for _ = 1, 300 do Swarm.reset(); lo, hi = math.min(lo, Swarm.timer), math.max(hi, Swarm.timer) end
+	check("every 2 to 5 minutes", lo >= 120 and hi <= 300 and hi - lo > 100, lo .. " " .. hi)
+	Skin.away(); Skin.timer = 900; Swarm.timer = 0; run(0.3)
+	check("pack appears behind", #Swarm.list >= 2 and Swarm.list[1].p.Z > 150, #Swarm.list)
+	hrp(b).CFrame = CF(0, 7.6, 55); run(0.2); act(b, "turret", true); run(0.4)
+	check("on the minigun", b:GetAttribute("Turret") == true)
+	run(4)
+	local near = 1e9; for _, e in Swarm.list do near = math.min(near, (e.p - hrp(b).Position).Magnitude) end
+	check("they keep up with a moving truck", near < 60 and World.pose.v > 25, near)
+	local C = B.require(b.PlayerScripts.Client.Creatures)
+	local seen = 0; for _, t in C.targets() do if t.id >= 100 then seen += 1 end end
+	check("client draws them", seen == #Swarm.list, seen)
+	local scrap, n = State.get("Scrap"), #Swarm.list
+	local pay = 0; for _, e in Swarm.list do pay += Swarm.drop(e.kind) end
+	State.set("Ammo", 300)
+	local cars = 0; for _ in World.gone do cars += 1 end
+	run(24, function()
+		local t; for _, q in C.targets() do if q.id >= 100 then t = q; break end end
+		if t then B.cam.CFrame = rbx.CFrame.lookAt(hrp(b).Position + V(0, 1.5, 0), t.at) end
+		E.mouse(b, t ~= nil)
+	end)
+	E.mouse(b, false)
+	local more = 0; for _ in World.gone do more += 1 end
+	check("minigun clears the pack", #Swarm.list == 0, #Swarm.list)
+	check("they drop scrap", State.get("Scrap") == scrap + pay + (more - cars), State.get("Scrap") - scrap .. " for " .. n .. ", owed " .. pay)
+	check("the next one is minutes away", Swarm.timer > 90, Swarm.timer)
+	Swarm.spawn(2); State.set("Up_turret", true); act(a, "horn"); run(0.2)
+	local out = 0; for _, e in Swarm.list do out = math.max(out, e.v.Z) end
+	check("blast horn throws them back", out > 5, out)
+	Swarm.list = {}
+	-- left alone they chew through the door; the vest and the gunner's armor soften bites
+	act(b, "turret", false); hrp(b).CFrame = CF(1, 7.6, 14); State.set("Up_shock", nil); State.set("Door", 3); Swarm.spawn(4)
+	for i, e in Swarm.list do e.p = V(i, 9, 60) end
+	local by = E.now + 14; while State.get("Door") > 0 and E.now < by do E.step(0.05) end; check("a neglected pack breaks the door", State.get("Door") == 0, State.get("Door"))
+	local h = b.Character:FindFirstChildOfClass("Humanoid"); local soon = E.now + 6; while h.Health == 100 and E.now < soon do E.step(0.05) end; check("and comes inside", h.Health < 100, h.Health)
+	h.Health = 100; Swarm.list = {}; State.set("Door", 100); State.set("Up_shock", true); run(0.3)
+	local L = E.server.svc("Lighting")
+	check("always night", L.ClockTime == 0 and L.Brightness == 0)
+end
+hrp(b).CFrame = CF(1, 7.6, 14)
 E.key(a, "V", true); run(1); E.key(a, "V", true); E.key(a, "H", true); E.key(a, "L", true); E.key(a, "C", true); run(0.5); E.key(a, "C", false)
 -- park at the first stop
 local st = World.stops[1]

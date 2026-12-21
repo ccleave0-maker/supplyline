@@ -59,7 +59,7 @@ function WorldGen.wrecks(seed: number, stops: { Stop }): { Hazard }
 			local lanes = Config.LANES
 			local function leave(at: number, lane: number, side: number)
 				id += 1
-				table.insert(out, { id = id, s = at, lat = side * (lanes[lane] + r:NextNumber(-0.8, 0.8)), yaw = r:NextNumber(-0.4, 0.4) + (if side < 0 then math.pi else 0), mesh = if r:NextNumber() < 0.35 then "wreck_van" else "wreck" })
+				table.insert(out, { id = id, s = at, lat = side * (lanes[lane] + r:NextNumber(-0.8, 0.8)), yaw = r:NextNumber(-0.4, 0.4) + (if side < 0 then math.pi else 0), mesh = ({ "wreck", "wreck", "wreck_b", "wreck_b", "wreck_van" })[r:NextInteger(1, 5)] })
 			end
 			if r:NextNumber() < 0.3 and s < Config.ROUTE - 4000 then -- a jam nobody drove out of. One lane is always open, and it stays the same lane
 				local open = r:NextInteger(1, 3)
@@ -111,7 +111,7 @@ function WorldGen.scenery(seed: number, i: number, stops: { Stop }): { Prop }
 		for _ = 1, 7 do
 			local x = side * (46 + r:NextNumber() ^ 1.4 * 28)
 			local z = r:NextNumber(-32, 32)
-			local m = ({ "grass", "grass", "grass", "bush", "rock_0", "rock_1" })[r:NextInteger(1, 6)]
+			local m = ({ "grass", "grass", "grass", "bush", "rock_0", "rock_1", "rock_2" })[r:NextInteger(1, 7)]
 			local spin = r:NextNumber(0, 6.28)
 			if not blocked(x, z) or m == "grass" then table.insert(out, { mesh = m, cf = CFrame.new(x, -0.3, z) * CFrame.Angles(0, spin, 0) }) end
 		end

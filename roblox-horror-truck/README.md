@@ -16,6 +16,23 @@ Set the server size to about 30 in Experience Settings > Places. Each run takes 
 
 Six lanes under packed snow, with a buried median, bridges, overhead signs and traffic nobody drove out of. In a jam one lane is always open. Two red flares burning on the shoulder mark a house: pull over, get out, loot it, get back in. Most are on your side, some are across the median.
 
+It is always night and always snowing. The sun never comes up: only headlights, lamps, flashlights, flares and muzzle flashes show you anything.
+
+## What hunts you
+
+- **The Skinwalker** chases the truck, screams and runs when you shoot it, and comes back. The first grab costs half your health, the second kills. In the last stretch it stops being afraid.
+- **Eyeball packs** come up behind the moving truck every 2 to 4.5 minutes. The minigun on the open trailer is made for them. Every one you shoot drops 3 or 4 scrap (more with the magnet), which flies into the truck by itself. Ignore them and they chew through the back door and come in.
+- **Houses** have crawlers outside and sometimes three eyeballs inside.
+
+## The workbench
+
+35 things in five tabs: Supplies, You, Guns, Truck and Trailer. The big ones:
+
+- **Ram plow, 25 scrap.** Cars fly, spin, roll and shed parts, you barely slow down, the windshield is safe, and each car pays 1 scrap. Without it a hit costs a third of your speed and cracks the glass.
+- **Open gun trailer, 14**, then **minigun, 14**, then belt, heavy rounds, gunner's armor and deck lights for it.
+- **Flare gun, 10.** One hit sends the Skinwalker running.
+- **Electric rear door, 16**, **blast horn, 9**, **windshield cage, 10**, **snow chains, 8**, **engine rebuild, 18**.
+
 ## Controls
 
 | | Keyboard | Gamepad | Phone |
@@ -41,4 +58,4 @@ Six lanes under packed snow, with a buried median, bridges, overhead signs and t
 
 - Place file: `rojo build -o LastHaul.rbxlx`
 - Models: run the scripts in `blender/`, then `tools/pack.py`
-- Tests: `tests/` runs the real server and client code in [Lune](https://lune-org.github.io/docs) against a small stand-in for the engine that checks every property and method against Roblox's API list. Set `GAME_ROOT` to `src` and `API_JSON` to the compact API list made by `tools/api_list.py`, then run `lune run tests/smoke.luau` and `lune run tests/fullrun.luau <players> <seed> <skill>`.
+- Tests: `tests/` runs the real server and client code in [Lune](https://lune-org.github.io/docs) against a small stand-in for the engine that checks every property and method against Roblox's API list. Set `GAME_ROOT` to `src` and `API_JSON` to the compact API list made by `tools/api_list.py`, then run `lune run tests/smoke.luau`, `lune run tests/crash.luau` (rams every kind of car) and `lune run tests/fullrun.luau <players> <seed> <skill>`.

@@ -35,14 +35,14 @@ function Audio.play(name: string, at: any, pitch: number?, vol: number?)
 	s:Play()
 end
 
-type Loop = { s: Sound?, want: number, base: number }
+type Loop = { s: Sound?, want: number, base: number, rate: number }
 local loops: { [string]: Loop } = {}
 -- set a loop's level every frame; it fades there by itself
-function Audio.loop(name: string, level: number, pitch: number?, at: Instance?)
+function Audio.loop(name: string, level: number, pitch: number?, at: Instance?, rate: number?)
 	local l = loops[name]
 	if not l then
 		local s = new(name)
-		l = { s = s, want = 0, base = if s then s.Volume else 0 }
+		l = { s = s, want = 0, base = if s then s.Volume else 0, rate = rate or 2.5 }
 		loops[name] = l
 		if s then s.Volume = 0; s.Parent = at or group end
 	end
@@ -56,7 +56,7 @@ function Audio.step(dt: number)
 	for _, l in loops do
 		local s = l.s
 		if s then
-			s.Volume += (l.want * l.base - s.Volume) * math.min(1, dt * 2.5)
+			s.Volume += (l.want * l.base - s.Volume) * math.min(1, dt * l.rate)
 			if s.Volume > 0.004 and not s.IsPlaying then s:Play() elseif s.Volume <= 0.004 and s.IsPlaying and l.want == 0 then s:Stop() end
 		end
 	end

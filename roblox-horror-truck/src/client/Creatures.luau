@@ -21,6 +21,9 @@ local fade, lastMode = 1, "away"
 Creatures.victim = nil :: Player?
 
 local mobs: { [number]: any } = {}
+local few: { [string]: any } = {} -- the ones that chase the truck carry fewer stalks: up to seven of them move at once
+for _, k in KINDS do few[k] = table.move((Geo.stalks :: any)[k], 1, math.min(6, #(Geo.stalks :: any)[k]), 1, {}) end
+local loot: { { p: BasePart, at: Vector3, v: Vector3, t: number } } = {}
 local mobStop = 0
 
 function Creatures.start()
@@ -29,6 +32,7 @@ function Creatures.start()
 	folder.Name = "Creatures"
 	folder.Parent = workspace
 	table.clear(mobs)
+	table.clear(loot)
 	for _, n in Rig.PARTS do
 		skin[n] = MeshLib.new(n, HIDE, folder)
 	end
@@ -42,7 +46,7 @@ function Creatures.start()
 	l.Parent = skin.sw_eyes
 	Creatures.mode, net.mode = "away", "away"
 end
-function Creatures.stop() if folder then folder:Destroy() end; table.clear(mobs) end
+function Creatures.stop() if folder then folder:Destroy() end; table.clear(mobs); table.clear(loot) end
 function Creatures.voice(): BasePart return voice end
 
 -- draw a pose with the creature's root at cf (also used by the cutscenes)
@@ -62,24 +66,36 @@ Net.Ents.OnClientEvent:Connect(function(b: buffer, mode, ground, a, bb, c, yaw, 
 	if not folder then return end
 	local stop, n = buffer.readu8(b, 0), buffer.readu8(b, 1)
 	if stop ~= mobStop then
-		for _, m in mobs do for _, p in m.parts do p:Destroy() end end
-		table.clear(mobs)
+		for id, m in mobs do
+			if not m.truck then
+				for _, p in m.parts do p:Destroy() end
+				mobs[id] = nil
+			end
+		end
 		mobStop = stop
 	end
 	local seen = {}
-	for i = 0, n - 1 do
-		local o = 2 + i * 11
+	local extra = buffer.readu8(b, 2 + n * 11)
+	for i = 0, n + extra - 1 do
+		local truck = i >= n -- the second list: eyeballs hunting the truck, in truck space
+		local o = 2 + i * 11 + (if truck then 1 else 0)
+		local unit = if truck then 50 else 100
 		local id, kind = buffer.readu8(b, o), buffer.readu8(b, o + 1)
-		local pos = Vector3.new(buffer.readi16(b, o + 2) / 100, buffer.readi16(b, o + 4) / 100, buffer.readi16(b, o + 6) / 100)
+		local pos = Vector3.new(buffer.readi16(b, o + 2) / unit, buffer.readi16(b, o + 4) / unit, buffer.readi16(b, o + 6) / unit)
 		local y, st, hp = buffer.readu8(b, o + 8) / 255 * 2 * math.pi, buffer.readu8(b, o + 9), buffer.readu8(b, o + 10) / 255
 		seen[id] = true
 		local m = mobs[id]
 		if not m then
-			m = { id = id, kind = kind, pos = pos, yaw = y, parts = {}, phase = math.random(), die = nil }
-			local names = if kind == 4 then MRig.CRAWLER else MRig.eyeballParts(KINDS[kind], (Geo.stalks :: any)[KINDS[kind]])
+			m = { id = id, kind = kind, pos = pos, yaw = y, parts = {}, phase = math.random(), die = nil, truck = truck, stalks = if kind == 4 then nil elseif truck then few[KINDS[kind]] else (Geo.stalks :: any)[KINDS[kind]] }
+			local names = if kind == 4 then MRig.CRAWLER else MRig.eyeballParts(KINDS[kind], m.stalks)
 			for k, name in names do m.parts[k] = MeshLib.new(name, HIDE, folder); m.centers = m.centers or {}; m.centers[k] = CFrame.new(MeshLib.center(name)) end
 			local bar = Instance.new("BillboardGui")
-			bar.Size, bar.StudsOffsetWorldSpace, bar.LightInfluence, bar.MaxDistance = UDim2.new(1.6, 0, 0.16, 0), Vector3.new(0, if kind == 4 then 1.7 else 3.1, 0), 0, 60
+			bar.Size, bar.StudsOffsetWorldSpace, bar.LightInfluence, bar.MaxDistance = UDim2.new(1.6, 0, 0.16, 0), Vector3.new(0, if kind == 4 then 1.7 else 3.1, 0), 0, if truck then 130 else 60
+			if truck then -- wet, and faintly lit from inside, so you can find them in the dark
+				local l = Instance.new("PointLight")
+				l.Color, l.Range, l.Brightness = Color3.fromRGB(255, 90, 60), 9, 0.8
+				l.Parent = m.parts[1]
+			end
 			bar.Enabled = false
 			local back = Instance.new("Frame")
 			back.Size, back.BackgroundColor3, back.BorderSizePixel, back.BackgroundTransparency = UDim2.fromScale(1, 1), Color3.new(0, 0, 0), 0, 0.35
@@ -98,6 +114,19 @@ Net.Ents.OnClientEvent:Connect(function(b: buffer, mode, ground, a, bb, c, yaw, 
 	end
 	for id, m in mobs do if not seen[id] and not m.die then m.die = 0; m.bar.Enabled = false end end
 end)
+
+-- one died: down it goes, and `n` pieces of scrap come out
+function Creatures.kill(id: number, n: number)
+	local m = mobs[id]
+	if not m then return end
+	if not m.die then m.die = 0; m.bar.Enabled = false end
+	if m.truck and folder then
+		for i = 1, math.min(n, 5) do
+			local p = MeshLib.new("scrap_" .. i % 3, HIDE, folder)
+			table.insert(loot, { p = p, at = m.pos, v = Vector3.new(math.random(-14, 14), math.random(0, 12), math.random(-6, 10)), t = -0.06 * i })
+		end
+	end
+end
 
 -- targets for the guns: id, centre, radius, head?
 function Creatures.targets(): { { id: number, at: Vector3, r: number, crit: boolean } }
@@ -123,13 +152,15 @@ function Creatures.step(dt: number)
 	clock += dt
 	-- small ones
 	local stop = if mobStop > 0 then WorldView.stops()[mobStop] else nil
-	if stop then
-		local base = WorldView.stopCF(stop)
+	if next(mobs) then
+		local yard = if stop then WorldView.stopCF(stop) else CFrame.identity
 		local head = workspace.CurrentCamera.CFrame.Position
 		local parts, cfs = {}, {}
 		for id, m in mobs do
+			local base = if m.truck then CFrame.identity else yard
 			if m.die then
 				m.die += dt
+				if m.truck then m.tp += Vector3.new(0, -m.die * 34, View.pose.v * 0.8 + 6) * dt; m.pos = m.tp end -- dropped, and left behind
 				if m.die > 0.9 then for _, p in m.parts do p:Destroy() end; mobs[id] = nil; continue end
 			end
 			local before = m.pos
@@ -140,13 +171,21 @@ function Creatures.step(dt: number)
 			local fall = m.die and m.die * m.die * 9 or 0
 			local root = base * CFrame.new(m.pos - Vector3.new(0, if m.kind == 4 then fall * 0.1 else math.min(fall, 3), 0)) * CFrame.Angles(0, m.yaw, 0) * CFrame.Angles(if m.die then m.die * 1.6 else 0, 0, if m.die then m.die * 2 else 0)
 			local list = if m.kind == 4 then MRig.crawler(root, m.phase, clock + id, m.bite)
-				else MRig.eyeball(root, (Geo.stalks :: any)[KINDS[m.kind]], clock + id * 3, root:VectorToObjectSpace(head - root.Position), m.bite)
+				else MRig.eyeball(root, m.stalks, clock + id * 3, root:VectorToObjectSpace(head - root.Position), m.bite)
 			for i, cf in list do
 				table.insert(parts, m.parts[i])
 				table.insert(cfs, cf * m.centers[i])
 			end
 		end
 		workspace:BulkMoveTo(parts, cfs, Enum.BulkMoveMode.FireCFrameChanged)
+	end
+
+	for i = #loot, 1, -1 do -- scrap tumbles in from what you shot
+		local q = loot[i]
+		q.t += dt / 0.75
+		if q.t >= 1 then q.p:Destroy(); table.remove(loot, i); continue end
+		local to = Spec.stash + Vector3.new(0, 4, 0)
+		q.p.CFrame = CFrame.new(q.at:Lerp(to, q.t * q.t) + Vector3.new(0, math.sin(q.t * math.pi) * 7, 0) + q.v * (1 - q.t) * q.t) * CFrame.Angles(clock * 9 + i, clock * 7, 0)
 	end
 
 	-- the big one

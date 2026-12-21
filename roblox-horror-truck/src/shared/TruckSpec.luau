@@ -19,7 +19,11 @@ return {
 	headlights = { V(-3.8, 5.6, -24.2), V(3.8, 5.6, -24.2) }, lightbar = CFrame.new(0, 15.8, -9.4),
 	sideFloods = { CFrame.new(-5.5, 13.2, 8) * CFrame.Angles(-0.25, math.pi / 2, 0), CFrame.new(5.5, 13.2, 8) * CFrame.Angles(-0.25, -math.pi / 2, 0), CFrame.new(-5.5, 13.2, 32) * CFrame.Angles(-0.25, math.pi / 2, 0), CFrame.new(5.5, 13.2, 32) * CFrame.Angles(-0.25, -math.pi / 2, 0) },
 	rearFloods = { CFrame.new(-4, 14.2, 40.4) * CFrame.Angles(0, math.pi, 0) * CFrame.Angles(-0.22, 0, 0), CFrame.new(4, 14.2, 40.4) * CFrame.Angles(0, math.pi, 0) * CFrame.Angles(-0.22, 0, 0) },
-	rambar = CFrame.new(0, 2.2, -25.4), armor = CFrame.new(0, 8.5, 40.4) * CFrame.Angles(0, 0, 0),
+	plow = CFrame.new(0, 2.2, -25.4), cage = CFrame.new(0, 10.4, -11.6) * CFrame.Angles(-0.25, 0, 0), shockdoor = CFrame.new(0, 8.5, 40.5) * CFrame.Angles(0, math.pi, 0),
+	deckFloods = { CFrame.new(-4.6, 9.6, 74.4) * CFrame.Angles(0, math.pi, 0) * CFrame.Angles(-0.1, 0, 0), CFrame.new(4.6, 9.6, 74.4) * CFrame.Angles(0, math.pi, 0) * CFrame.Angles(-0.1, 0, 0) },
+	nose = -25.5, noseHalf = 4.7, plowReach = 5.4, plowHalf = 6.4, -- what hits the cars
+	gunShield = CFrame.new(0, 0, 0), magnet = CFrame.new(3.4, 6.2, 41),
+	armor = CFrame.new(0, 8.5, 40.4) * CFrame.Angles(0, 0, 0),
 	-- where it holds on: root of the creature on the ground plane of whatever it stands on
 	clingHood = CFrame.new(0, 5.2, -22.6) * CFrame.Angles(0, math.pi, 0), clingRear = CFrame.new(0, 1.2, 46.6) * CFrame.Angles(0.35, 0, 0),
 	-- is a workspace position aboard?

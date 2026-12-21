@@ -11,7 +11,7 @@ local store = Instance.new("Folder")
 
 local GLOW = { truck_lens = 0, lightbar_lens = 0, flood_lens = 0, sw_eyes = 1, cr_eyes = 1, flare_tip = 1 }
 local GLASS = { truck_glass = 0.82 }
-local ROUGH = { road = Enum.Material.Snow, lot = Enum.Material.Snow, ground_0 = Enum.Material.Snow, ground_1 = Enum.Material.Snow }
+local ROUGH = { road = Enum.Material.Snow, road_b = Enum.Material.Snow, lot = Enum.Material.Snow, ground_0 = Enum.Material.Snow, ground_1 = Enum.Material.Snow }
 
 export type Raw = { nv: number, nt: number, pos: { Vector3 }, col: { Color3 }, faces: { { number } } }
 -- layout after inflate: x,y,z u16[nv] | r,g,b u8[nv] | i0,i1,i2 u16[nt]
@@ -67,7 +67,11 @@ local function dress(name: string, p: BasePart)
 	p.Anchored, p.CanCollide, p.CanTouch, p.CanQuery = true, false, false, false
 	p.Material = Enum.Material.SmoothPlastic
 	p.Color = Color3.new(1, 1, 1)
-	p.CastShadow = not (string.find(name, "ground") or name == "road" or name == "lot" or name == "flake" or name == "grass" or string.find(name, "sw_teeth"))
+	p.CastShadow = not (string.find(name, "ground") or name == "road" or name == "road_b" or name == "lot" or name == "flake" or name == "grass" or string.find(name, "sw_teeth"))
+	if string.find(name, "pine") or string.find(name, "rock") or string.find(name, "dead") or name == "bush" or name == "grass" then
+		p.Material = Enum.Material.Snow -- matte and a little grainy, never shiny plastic
+		if not string.find(name, "rock") and p:IsA("MeshPart") then p.DoubleSided = true end
+	end
 	if (GLOW :: any)[name] == 1 then p.Material = Enum.Material.Neon end
 	if (GLOW :: any)[name] == 0 then p.CastShadow = false end
 	if (GLASS :: any)[name] then p.Transparency = (GLASS :: any)[name]; p.CastShadow = false; p.Reflectance = 0.04 end

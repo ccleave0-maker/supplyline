@@ -3,7 +3,7 @@
 local Players, RS, RunService = game:GetService("Players"), game:GetService("ReplicatedStorage"), game:GetService("RunService")
 local Shared = RS:WaitForChild("Shared")
 local Config, State, Net, Spec, Geo, Road = require(Shared.Config), require(Shared.State), require(Shared.Net), require(Shared.TruckSpec), require(Shared.Geo), require(Shared.Road)
-local World, Skin, Mobs = require(script.Parent.World), require(script.Parent.Skin), require(script.Parent.Mobs)
+local World, Skin, Mobs, Swarm = require(script.Parent.World), require(script.Parent.Skin), require(script.Parent.Mobs), require(script.Parent.Swarm)
 local T = Config.Truck
 local Match = {}
 
@@ -16,7 +16,7 @@ local driverSeat: Seat, passengerSeat: Seat
 local rearDoor: BasePart, sideDoor: BasePart, ramp: BasePart, deck: Folder?
 local milestone, onFinish = 0, nil :: ((boolean) -> ())?
 local turretUser: Player? = nil
-local poseAt, wipeAt, wonAt = 0, 0, 0
+local poseAt, wipeAt, hornAt = 0, 0, 0
 local looted: { [string]: boolean } = {}
 
 local function fx(name: string, ...: any) Net.Fx:FireAllClients(name, ...) end
@@ -136,6 +136,7 @@ local function setup(p: Player)
 	party[p] = { last = {}, tokens = 12, tokenAt = os.clock(), loading = false }
 	p:SetAttribute("Alive", nil)
 	p:SetAttribute("Wound", 0)
+	for _, r in Config.Recipes do if r.personal then p:SetAttribute(r.id, nil) end end
 	p:SetAttribute("Light", nil)
 	p:SetAttribute("Guns", "pistol")
 	for id, g in Config.Guns do p:SetAttribute("Mag_" .. id, g.mag) end
@@ -159,6 +160,7 @@ local host = {
 	hurt = function(p: Player, n: number, why: string)
 		local _, h = parts(p)
 		if h then
+			if why ~= "maul" then n *= (if p:GetAttribute("Vest") then 0.6 else 1) * (if turretUser == p and State.has("shield") then 0.5 else 1) end
 			h.Health = if why == "maul" then math.max(8, h.Health - n) else h.Health - n
 			tell(p, "hurt", n, why)
 		end
@@ -225,7 +227,15 @@ function actions.rear(p)
 end
 function actions.light(p, _, on) if p:GetAttribute("Light") ~= nil then p:SetAttribute("Light", on == true) end end
 function actions.gun(p, _, id) if type(id) == "string" and owns(p, id) then p:SetAttribute("Gun", id) end end
-function actions.horn(p) if driverSeat.Occupant and driverSeat.Occupant.Parent == p.Character then fx("horn") end end
+function actions.horn(p) if driverSeat.Occupant and driverSeat.Occupant.Parent == p.Character then
+		fx("horn")
+		if State.has("airhorn") and os.clock() > hornAt then
+			hornAt = os.clock() + 15
+			local on = Skin.mode == "rear" or Skin.mode == "hood" or Skin.mode == "roof" or Skin.mode == "deck"
+			if on and not Skin.boss then Skin.hit(nil, 30) end
+			if Swarm.blast() or on then fx("blast") end
+		end
+	end end
 function actions.high(p, _, on) if driverSeat.Occupant and driverSeat.Occupant.Parent == p.Character then State.set("High", on == true) end end
 function actions.struggle(p) Skin.tryStruggle(p) end
 function actions.turret(p, _, on)
@@ -287,7 +297,7 @@ function actions.craft(p, _, id)
 	local scrap = State.num("Scrap")
 	if scrap < r.cost then return tell(p, "note", "Not enough scrap") end
 	if r.once and State.has(id) then return end
-	if r.needs and not State.has(r.needs) then return tell(p, "note", "You need the open trailer first") end
+	if r.needs and not State.has(r.needs) then return tell(p, "note", "You need the " .. string.lower(Config.RecipeById[r.needs].name) .. " first") end
 	local _, h = parts(p)
 	if r.gun then
 		if owns(p, id) then return end
@@ -296,7 +306,15 @@ function actions.craft(p, _, id)
 	elseif id == "flashlight" then
 		if p:GetAttribute("Light") ~= nil then return end
 		p:SetAttribute("Light", true)
+	elseif r.personal then
+		if p:GetAttribute(id) then return end
+		if id == "Beam" and p:GetAttribute("Light") == nil then return tell(p, "note", "You need a flashlight first") end
+		p:SetAttribute(id, true)
 	elseif id == "ammo" then State.set("Ammo", State.num("Ammo") + 30)
+	elseif id == "ammocase" then State.set("Ammo", State.num("Ammo") + 100)
+	elseif id == "distill" then
+		if State.num("Fuel") >= State.num("Tank") - 1 then return tell(p, "note", "The tank is full") end
+		State.set("Fuel", math.min(State.num("Tank"), State.num("Fuel") + 25))
 	elseif id == "medkit" then
 		if h then h.Health = h.MaxHealth end
 		p:SetAttribute("Wound", 0)
@@ -323,15 +341,16 @@ function actions.reload(p, rec, gun)
 	if type(gun) ~= "string" or not owns(p, gun) or rec.last.reload and os.clock() < rec.last.reload then return end
 	local g = Config.Guns[gun]
 	local have = p:GetAttribute("Mag_" .. gun) or 0
-	if have >= g.mag or (g.ammo > 0 and State.num("Ammo") < g.ammo) then return end
+	local size = Config.magOf(gun, State.has("belt"))
+	if have >= size or (g.ammo > 0 and State.num("Ammo") < g.ammo) then return end
 	rec.last.reload = os.clock() + g.reload
 	fx("reload", p, gun)
 	task.delay(g.reload, function()
 		if not party[p] or not alive(p) then return end
-		local want = g.mag - (p:GetAttribute("Mag_" .. gun) or 0)
+		local want = size - (p:GetAttribute("Mag_" .. gun) or 0)
 		if g.ammo > 0 then
 			want = math.min(want, math.floor(State.num("Ammo") / g.ammo))
-			State.set("Ammo", math.floor(State.num("Ammo") - want * g.ammo))
+			State.set("Ammo", math.max(0, math.floor(State.num("Ammo") - want * g.ammo)))
 		end
 		p:SetAttribute("Mag_" .. gun, (p:GetAttribute("Mag_" .. gun) or 0) + want)
 	end)
@@ -360,21 +379,26 @@ local function onShoot(p: Player, gun: any, dir: any, hits: any)
 		if type(h) ~= "table" or type(h[1]) ~= "number" or type(h[2]) ~= "number" or h[2] ~= h[2] then continue end
 		local n = math.clamp(math.floor(h[2]), 0, left)
 		if n < 1 then continue end
-		local at = if h[1] == 0 then Skin.position() else Mobs.position(h[1])
+		local at = if h[1] == 0 then Skin.position() elseif h[1] >= 100 then Swarm.position(h[1]) else Mobs.position(h[1])
 		if not at then continue end
 		local to = at - from
 		local slack = math.atan((if h[1] == 0 then 13 else 6) / math.max(to.Magnitude, 1)) + 0.12
 		if to.Magnitude > g.range + 25 or (to.Magnitude > 14 and math.acos(math.clamp(to.Unit:Dot(dir), -1, 1)) > slack) then continue end
 		left -= n
 		local crit = if h[3] == true then 1.6 else 1
-		local dmg = n * g.damage * crit
+		local dmg = n * g.damage * crit * (if gun == "turret" and State.has("rounds") then 1.5 else 1)
 		if h[1] == 0 then
-			if Skin.hit(p, dmg) then tell(p, "hit", 0) end
+			if Skin.hit(p, if gun == "flaregun" then dmg * Config.FlareFear else dmg) then tell(p, "hit", 0) end
 		else
-			local m, dead = Mobs.hit(h[1], dmg)
+			local m: any, dead
+			if h[1] >= 100 then m, dead = Swarm.hit(h[1], dmg) else m, dead = Mobs.hit(h[1], dmg) end
 			if m then
 				tell(p, "hit", h[1])
-				if dead then fx("mobdead", h[1], m.kind); if m.kind < 4 then State.set("Scrap", State.num("Scrap") + 1) end end
+				if dead then -- eyeballs are full of scrap they swallowed
+					local got = if h[1] >= 100 then Swarm.drop(m.kind) elseif m.kind < 4 then 2 else 0
+					State.set("Scrap", State.num("Scrap") + got)
+					fx("mobdead", h[1], m.kind, got)
+				end
 			end
 		end
 	end
@@ -394,9 +418,10 @@ local function onPose(p: Player, s: any, lat: any, h: any, v: any, steer: any)
 	local now = os.clock()
 	local dt = math.clamp(now - poseAt, 0.005, 1)
 	poseAt = now
-	v = math.clamp(v, T.reverse - 2, T.maxSpeed + 3)
+	local top = T.maxSpeed * (if State.has("engine") then Config.TunedSpeed else 1)
+	v = math.clamp(v, T.reverse - 2, top + 3)
 	if State.num("Fuel") <= 0 then v = math.min(v, math.max(T.fumes + 1, pose.v)) end
-	local room = (T.maxSpeed + 10) * dt * 1.4 + 3
+	local room = (top + 10) * dt * 1.4 + 3
 	local ds = math.clamp(s - pose.s, -room, room)
 	pose.s = math.clamp(pose.s + ds, 0, limitS())
 	local lo, hi = Road.walls(pose.s)
@@ -410,10 +435,11 @@ local function onDrive(p: Player, what: any, id: any)
 	if not running or driver() ~= p then return end
 	if what == "wreck" and type(id) == "number" and not World.gone[id] then
 		local w = World.wrecks[id]
-		if w and math.abs(w.s - World.pose.s) < 90 then
+		if w and math.abs(w.s - World.pose.s) < 130 then
 			World.gone[id] = true
-			fx("wreck", id)
-			if not State.has("rambar") then State.set("Glass", math.max(0, State.num("Glass") - 12)) end
+			fx("wreck", id, State.has("plow"))
+			if State.has("plow") then State.set("Scrap", State.num("Scrap") + 1)
+			else State.set("Glass", math.max(0, State.num("Glass") - (if State.has("cage") then 4 else 10))) end
 		end
 	end
 end
@@ -428,6 +454,7 @@ local function restart()
 	World.pose = { s = s, lat = T.lane, h = 0, v = 0, steer = 0 }
 	World.refresh()
 	Mobs.stop, Mobs.list = nil, {}
+	Swarm.clear()
 	Skin.start(host, true)
 	State.set("Phase", if Skin.bossDead then "dawn" else "drive")
 	State.set("Door", T.door)
@@ -472,7 +499,12 @@ local function step(dt: number)
 	if (wasDoor > 0) ~= (State.num("Door") > 0) then doors() end
 	local list = prey()
 	Mobs.update(tick, list, host.hurt)
-	Net.Ents:FireAllClients(Mobs.wire(), Skin.wire())
+	Swarm.update(tick, list, count(), Skin.active() and not Skin.boss, Skin.boss, host.hurt, fx)
+	Skin.hold = Swarm.active()
+	if (wasDoor > 0) ~= (State.num("Door") > 0) then doors() end
+	local wire = Mobs.wire(#Swarm.list)
+	Swarm.write(wire, buffer.len(wire) - #Swarm.list * 11)
+	Net.Ents:FireAllClients(wire, Skin.wire())
 	for _, p in list do
 		if not p.aboard and (p.pos.Z > 620 or p.pos.Z < -620 or math.abs(p.pos.X) > 420) and not p.player:GetAttribute("Grabbed") then
 			fx("taken", p.player)
@@ -516,6 +548,7 @@ function Match.begin(members: { Player }, finish: (boolean) -> ())
 	World.generate(math.random(1, 1_000_000), #members)
 	World.refresh()
 	Mobs.reset()
+	Swarm.reset()
 	for _, r in Config.Recipes do if r.once then State.set("Up_" .. r.id, nil) end end
 	for k, v in { Seed = World.seed, Party = #members, Scrap = Config.StartScrapPerPlayer * #members, Ammo = 40, Cans = 0, Fuel = T.startFuel, Tank = T.tank, Door = T.door, Glass = T.glass, RearOpen = false, SideOpen = false, High = false, Gate = false } do State.set(k, v) end
 	Match.buildTruck()

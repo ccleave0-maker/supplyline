@@ -199,7 +199,21 @@ class Builder:
             for i in range(1, len(q) - 1): vol += V[q[0]].dot(V[q[i]].cross(V[q[i + 1]]))
         if vol < 0: fs = [q[::-1] for q in fs]; caps = [q[::-1] for q in caps]
         self.add(vs, fs, color, smooth); self.add(vs, caps, color)
+    def split(self, size):
+        """cut long flat quads into clean strips, so painted shading never fans out from the corners"""
+        F, C, M = [], [], []
+        for f, c, sm in zip(self.f, self.c, self.sm):
+            if len(f) == 4 and not sm:
+                a, b, d, e = (self.v[i] for i in f); nu = max(1, math.ceil(max((b - a).length, (d - e).length) / size - .01)); nv = max(1, math.ceil(max((e - a).length, (d - b).length) / size - .01))
+                if nu * nv > 1:
+                    o = len(self.v); self.v += [a.lerp(b, i / nu).lerp(e.lerp(d, i / nu), j / nv) for j in range(nv + 1) for i in range(nu + 1)]; w = nu + 1
+                    for j in range(nv):
+                        for i in range(nu): F.append([o + j * w + i, o + j * w + i + 1, o + (j + 1) * w + i + 1, o + (j + 1) * w + i]); C.append(c); M.append(sm)
+                    continue
+            F.append(f); C.append(c); M.append(sm)
+        self.f, self.c, self.sm = F, C, M
     def build(self, name, subdivide=0.0, weld=True):
+        if subdivide > 0: self.split(subdivide)
         me = bpy.data.meshes.new(name)
         me.from_pydata([tuple(p) for p in self.v], [], self.f)
         at = me.color_attributes.new("Col", "FLOAT_COLOR", "CORNER")
@@ -207,7 +221,7 @@ class Builder:
             p.use_smooth = s
             for li in p.loop_indices: at.data[li].color = (*c, 1)
         ob = link(me, name)
-        if subdivide:
+        if subdivide == -1:
             bm = bmesh.new(); bm.from_mesh(me)
             for _ in range(6):
                 es = [e for e in bm.edges if e.calc_length() > subdivide]

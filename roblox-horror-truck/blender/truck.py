@@ -242,21 +242,10 @@ def addons():
         for j in range(3): b.box((-1.95 + i * 1.95, .05 * ((i + j) % 2), -2.7 + j * 2.7), (2.02, .22, 2.78), mix(STEEL, RUST, b.rng.random() * .7), rot=(0, b.rng.uniform(-.04, .04), 0), bevel=.03, jitter=0)
     for i in range(16): b.cyl((b.rng.uniform(-2.6, 2.6), -.1, b.rng.uniform(-3.8, 3.8)), (b.rng.uniform(-2.6, 2.6) * 0 + b.v[-1].x, -1.1, b.v[-1].z), .13, DKST, .01, 6)
     done(b, "armor", .9, ao=.5, dist=.8)
-    b = Builder(8)      # front ram bar
-    for z in (0, 1.1, 2.2): b.cyl((-4.6, 0, z), (4.6, 0, z), .2, DKST, seg=10)
-    for x in (-4.2, -1.8, 1.8, 4.2): b.box((x, -.1, 1.1), (.3, .4, 3.0), DKST, bevel=.05)
-    for i in range(9): x = -4 + i; b.cyl((x, .1, .2 + (i % 2) * 1.6), (x, 1.5, .2 + (i % 2) * 1.6), .16, RUST, .01, 6)
-    done(b, "rambar", 1.0, ao=.5, dist=.8)
     b = Builder(9)      # mounted gun: base (floor origin) and swivelling gun (pivot origin)
     b.cyl((0, 0, 0), (0, 0, .15), 1.0, DKST, seg=20); b.cyl((0, 0, .1), (0, 0, 3.3), .2, BLK, .15, seg=12)
     for a in range(3): t = a * 2.094; b.cyl((0, 0, 1.6), (math.cos(t) * .85, math.sin(t) * .85, .1), .07, DKST, seg=6)
     done(b, "turret_base", ao=.5, dist=.8, amt=.6)
-    b = Builder(10)
-    b.box((0, .1, 0), (.55, 2.2, .65), DKST, bevel=.06); b.cyl((0, 1.1, .06), (0, 4.6, .06), .11, BLK, seg=10)
-    for k in range(9): b.cyl((0, 1.3 + k * .24, .06), (0, 1.42 + k * .24, .06), .2, DKST, seg=10)
-    b.cyl((0, 4.4, .06), (0, 4.85, .06), .17, BLK, seg=10); b.box((-.65, .3, -.1), (.75, .9, .8), srgb("3f4a2d"), bevel=.05); b.box((0, -1.3, .1), (.2, .6, .2), BLK)
-    for s in (-1, 1): b.cyl((s * .28, -1.5, .1), (s * .28, -1.5, .6), .06, BLK, seg=8); b.box((s * 1.0, 1.2, .3), (1.3, .1, 1.9), mix(STEEL, RUST, .5), rot=(0, 0, -s * .15), bevel=.02)
-    b.box((0, -1.5, .1), (.6, .1, .1), BLK); b.box((0, 3.9, .3), (.04, .04, .3), BLK); done(b, "turret_gun", ao=.5, dist=.6, amt=.5)
 
 if __name__ == "__main__":
     for part in sys.argv[1:] or ["cab", "wheel", "boxtrailer", "opentrailer", "addons"]: reset(); globals()[part]()

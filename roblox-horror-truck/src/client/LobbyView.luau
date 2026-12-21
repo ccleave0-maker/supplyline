@@ -46,7 +46,7 @@ function LobbyView.build()
 	for i = 1, 70 do
 		local a = rng:NextNumber(0, 6.283)
 		local d = rng:NextNumber(92, 165)
-		MeshLib.new("pine_" .. i % 3, CFrame.new(math.cos(a) * d, -0.4, Spec.Z0 + math.sin(a) * d) * CFrame.Angles(0, a * 7, 0), f)
+		MeshLib.new("pine_" .. i % 3 .. "_far", CFrame.new(math.cos(a) * d, -0.4, Spec.Z0 + math.sin(a) * d) * CFrame.Angles(0, a * 7, 0), f)
 	end
 	for _, x in { -25.5, 25.5 } do
 		MeshLib.new("streetlamp", CFrame.new(x, 0, Spec.Z0 + 18) * CFrame.Angles(0, 0, 0), f)

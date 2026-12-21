@@ -1,6 +1,6 @@
 --!strict
 -- The world on a treadmill: road tiles, forest and houses slide past a truck that never moves.
-local Players, RS = game:GetService("Players"), game:GetService("ReplicatedStorage")
+local Players, RS, UIS = game:GetService("Players"), game:GetService("ReplicatedStorage"), game:GetService("UserInputService")
 local Shared = RS:WaitForChild("Shared")
 local Config, Road, WorldGen, Geo, State, Spec = require(Shared.Config), require(Shared.Road), require(Shared.WorldGen), require(Shared.Geo), require(Shared.State), require(Shared.TruckSpec)
 local MeshLib, View = require(script.Parent.MeshLib), require(script.Parent.View)
@@ -14,12 +14,14 @@ local stops: { WorldGen.Stop } = {}
 local wrecks: { WorldGen.Hazard } = {}
 WorldView.wrecks = wrecks
 WorldView.gone = {} :: { [number]: boolean }
+local away: { [number]: boolean } = {} -- cars the crash solver is holding right now
 WorldView.looted = {} :: { [string]: boolean }
 WorldView.flare = nil :: Vector3?
 local pool: { [string]: { BasePart } } = {}
 local folder: Folder
 local seed = 0
 local HIDE = CFrame.new(0, -9000, 0)
+local PHONE = UIS.TouchEnabled and not UIS.KeyboardEnabled
 local shownFrame: Road.Frame? = nil
 local boxes = 0
 
@@ -40,6 +42,7 @@ function WorldView.start(newSeed: number, party: number)
 	wrecks = WorldGen.wrecks(seed, stops)
 	WorldView.wrecks = wrecks
 	table.clear(WorldView.gone)
+	table.clear(away)
 	table.clear(WorldView.looted)
 	shownFrame = nil
 end
@@ -49,6 +52,8 @@ function WorldView.stop()
 	table.clear(pool)
 	stops = {}
 end
+
+function WorldView.folder(): Folder return folder end
 
 local function take(name: string): BasePart
 	local list = pool[name]
@@ -85,10 +90,18 @@ local function make(i: number): Seg
 		table.insert(g.parts, p)
 		table.insert(g.rel, cf)
 	end
-	add("road", CFrame.new(0, 0.05, 0))
+	add(if i % 2 == 0 then "road" else "road_b", CFrame.new(0, 0.05, 0))
 	add("ground_" .. i % 2, CFrame.identity)
 	box(CFrame.new(0, -3.95, 0), Vector3.new(520, 8, SEG + 12))
-	for _, p in WorldGen.scenery(seed, i, stops) do add(p.mesh, p.cf) end
+	local skip = 0
+	for _, p in WorldGen.scenery(seed, i, stops) do
+		-- full trees along the road, lighter ones behind them; phones get the lighter ones everywhere
+		if string.find(p.mesh, "pine") then add(if PHONE or math.abs(p.cf.X) > 66 then p.mesh .. "_far" else p.mesh, p.cf)
+		elseif PHONE and p.mesh == "grass" then
+			skip += 1
+			if skip % 2 == 0 then add(p.mesh, p.cf) end
+		else add(p.mesh, p.cf) end
+	end
 	for _, st in stops do
 		if st.seg == i then
 			g.stop = st.id
@@ -118,11 +131,14 @@ local function make(i: number): Seg
 		end
 	end
 	for _, w in wrecks do
-		if math.floor(w.s / SEG) == i then
+		if math.floor(w.s / SEG) == i and not away[w.id] then
 			local gone = WorldView.gone[w.id]
 			local cf = CFrame.new(if gone then w.lat + math.sign(w.lat) * 9 else w.lat, 0.1, (i + 0.5) * SEG - w.s) * CFrame.Angles(0, w.yaw + (if gone then 1.1 else 0), if gone then 0.25 else 0)
 			g.props["w" .. w.id] = add(w.mesh, cf)
-			if not gone then box(cf * CFrame.new(0, if w.mesh == "wreck_van" then 4 else 2, 0), if w.mesh == "wreck_van" then Vector3.new(6.6, 8, 17) else Vector3.new(6, 4, 14.8)) end
+			if not gone then
+				box(cf * CFrame.new(0, if w.mesh == "wreck_van" then 4.1 else 2.7, 0), if w.mesh == "wreck_van" then Vector3.new(6.5, 8.2, 17.4) else Vector3.new(6.1, 5.4, 14.8))
+				g.props["wb" .. w.id] = g.parts[#g.parts]
+			end
 		end
 	end
 	if i % 75 == 30 and not WorldGen.bridge(i, stops) then
@@ -142,7 +158,7 @@ local function make(i: number): Seg
 			gui = ng
 		end
 		local label = (gui :: SurfaceGui):FindFirstChildOfClass("TextLabel")
-		if label then label.Text = string.format("DAWN  %d km", math.max(1, math.floor((Config.ROUTE - i * SEG) / Config.ROUTE * 210))) end
+		if label then label.Text = string.format("LAST GATE  %d km", math.max(1, math.floor((Config.ROUTE - i * SEG) / Config.ROUTE * 210))) end
 	end
 	local gateSeg = math.floor(Config.ROUTE / SEG)
 	if i == gateSeg then
@@ -179,8 +195,7 @@ local function drop(g: Seg)
 	end
 end
 
-function WorldView.setLooted(key: string)
-	WorldView.looted[key] = true
+local function pull(key: string)
 	for _, g in segs do
 		local p = g.props[key]
 		if p then
@@ -191,6 +206,17 @@ function WorldView.setLooted(key: string)
 		end
 	end
 end
+function WorldView.setLooted(key: string)
+	WorldView.looted[key] = true
+	pull(key)
+end
+-- hand a car over to the crash solver, and take the spot back once it is done
+function WorldView.detach(id: number)
+	away[id] = true
+	pull("w" .. id)
+	pull("wb" .. id)
+end
+function WorldView.attach(id: number) away[id] = nil end
 function WorldView.smash(id: number)
 	WorldView.gone[id] = true
 	for _, w in wrecks do

@@ -14,8 +14,8 @@ end
 
 local Shared = RS:WaitForChild("Shared")
 local Config, State, Net, Spec = require(Shared.Config), require(Shared.State), require(Shared.Net), require(Shared.TruckSpec)
-local View, WorldView, TruckView, Drive, Creatures, Guns, Interact, LobbyView, Cine, Audio, Mood, Snow =
-	require(Client.View), require(Client.WorldView), require(Client.TruckView), require(Client.Drive), require(Client.Creatures), require(Client.Guns), require(Client.Interact), require(Client.LobbyView), require(Client.Cine), require(Client.Audio), require(Client.Mood), require(Client.Snow)
+local View, WorldView, TruckView, Drive, Creatures, Guns, Interact, LobbyView, Cine, Audio, Mood, Snow, Crash =
+	require(Client.View), require(Client.WorldView), require(Client.TruckView), require(Client.Drive), require(Client.Creatures), require(Client.Guns), require(Client.Interact), require(Client.LobbyView), require(Client.Cine), require(Client.Audio), require(Client.Mood), require(Client.Snow), require(Client.Crash)
 
 for _, t in { Enum.CoreGuiType.Backpack, Enum.CoreGuiType.Health, Enum.CoreGuiType.EmotesMenu } do pcall(function() StarterGui:SetCoreGuiEnabled(t, false) end) end
 Mood.start()
@@ -30,8 +30,8 @@ local function enterLobby()
 	inMatch = false
 	Cine.stop()
 	Audio.silence()
-	WorldView.stop(); TruckView.stop(); Creatures.stop(); Guns.stop()
-	Mood.dawn, Mood.danger = 0, 0
+	Crash.clear(); WorldView.stop(); TruckView.stop(); Creatures.stop(); Guns.stop()
+	Mood.danger = 0
 	Mood.start()
 	Hud.show(false)
 	Hud.bench(false)
@@ -109,8 +109,16 @@ function on.craft(p, id)
 end
 function on.reload(p) if p ~= me and p.Character then Audio.play("reload", p.Character:FindFirstChild("Head")) end end
 function on.door(which) Audio.play("door_creak", if which == "rear" then Spec.rearDoor.Position else Spec.sideDoor.Position) end
-function on.horn() Audio.play("horn", Vector3.new(0, 14, -8)) end
-function on.wreck(id) if not View.driving then View.kick(1.8); Audio.play("roof_slam", nil, 0.85) end; WorldView.smash(id) end
+function on.horn() Audio.play("horn", Vector3.new(0, 14, -8), if State.has("airhorn") then 0.72 else 1) end
+function on.blast() View.kick(1.6); Hud.note("The horn throws them back") end
+function on.swarm(n)
+	Audio.play("eye_swarm", Vector3.new(0, 10, 105))
+	Audio.play("stinger", nil, 1.15, 0.6)
+	Hud.note(if n > 1 then n .. " eyes are chasing the truck" else "Something is chasing the truck")
+	if State.has("turret") then Hud.note("Get on the minigun") end
+end
+function on.zap() TruckView.zap(); Audio.play("zap", Vector3.new(0, 8.5, 42)); View.kick(0.8) end
+function on.wreck(id, plow) Crash.launch(id); if plow and View.driving then Hud.note("+1 scrap") end end
 function on.distant() Audio.play("sw_distant", workspace.CurrentCamera.CFrame.Position + Vector3.new(math.random(-90, 90), 6, 110)) end
 function on.stinger() Audio.play("stinger") end
 function on.chase() Audio.play("sw_roar", Vector3.new(0, 10, 190)); Audio.play("stinger", nil, 0.9, 0.7) end
@@ -122,7 +130,7 @@ function on.land(spot)
 	Audio.play("roof_slam", Creatures.voice())
 	Hud.note(if spot == "hood" then "It is on the hood" elseif spot == "roof" then "It is on the roof" elseif spot == "deck" then "It is on the trailer" else "It is at the back door")
 end
-function on.broke(what) View.kick(2); Audio.play("metal_tear", Creatures.voice()); Hud.note(if what == "Door" then "It tore the back door open" else "It broke the windshield") end
+function on.broke(what) View.kick(2); Audio.play("metal_tear", if what == "Door" then Spec.rearDoor.Position else Creatures.voice()); Hud.note(if what == "Door" then (if Creatures.mode == "away" then "They chewed through the back door" else "It tore the back door open") else "It broke the windshield") end
 function on.grab(p)
 	Hud.grabbed = p
 	Creatures.victim = p
@@ -147,13 +155,18 @@ function on.boss()
 end
 function on.bleeding() Hud.line("It is bleeding out. Hold on.", 4, 30) end
 function on.bossdead() Audio.play("sw_scream", Creatures.voice(), 0.6); Audio.play("music_dawn"); View.kick(3); Hud.line("The gate is open. Drive.", 5, 30) end
-function on.mobdead(id, kind) Audio.play(if kind == 4 then "crawler_die" else "eye_die") end
+function on.mobdead(id, kind, n)
+	Audio.play(if kind == 4 then "crawler_die" else "eye_die")
+	Creatures.kill(id, n)
+	if n > 0 then Hud.note("+" .. n .. " scrap"); Audio.play("pickup", nil, 1.1, 0.7) end
+end
 function on.died(p) if p ~= me then Hud.note(p.DisplayName .. " is dead") end end
 function on.taken(p) if p == me then Mood.hurt = 1; Hud.line("The dark took you.", 3) end end
 function on.milestone(m, n) Hud.note(math.floor(m / Config.MILESTONES * 100) .. "% of the road" .. (if n > 0 then ". The dead are back." else "")) end
 function on.wiped() Hud.fade(1, 3); Hud.line("The road keeps what it takes.", 6, 30) end
 function on.restart(s)
 	Drive.snap(s)
+	Crash.clear()
 	Hud.fade(0, 2)
 	Hud.line("Again.", 2.5, 30)
 end
@@ -211,6 +224,7 @@ RunService:BindToRenderStep("World", Enum.RenderPriority.Input.Value + 5, functi
 	if not inMatch then Snow.step(dt, false); return LobbyView.step() end
 	Drive.step(dt)
 	WorldView.update(dt)
+	Crash.step(dt)
 	TruckView.step(dt)
 	Creatures.step(dt)
 	Snow.step(dt, true)
@@ -221,8 +235,8 @@ RunService:BindToRenderStep("World", Enum.RenderPriority.Input.Value + 5, functi
 		local moving = h.MoveDirection.Magnitude
 		local want = UIS:IsKeyDown(K.LeftShift) or UIS:IsGamepadButtonDown(Enum.UserInputType.Gamepad1, K.ButtonL2) or (Hud.touch and moving > 0.96)
 		local sprint = want and moving > 0.1 and stamina > 0 and h.SeatPart == nil and not me:GetAttribute("Can")
-		stamina = math.clamp(stamina + (if sprint then -dt / Config.Player.stamina else dt / 9), if want and stamina <= 0 then 0 else -0.02, 1)
-		h.WalkSpeed = if me:GetAttribute("Can") then 12 elseif sprint then Config.Player.sprint else Config.Player.walk
+		stamina = math.clamp(stamina + (if sprint then -dt / (Config.Player.stamina * (if me:GetAttribute("Boots") then 2.2 else 1)) else dt / 9), if want and stamina <= 0 then 0 else -0.02, 1)
+		h.WalkSpeed = if me:GetAttribute("Can") then 12 elseif sprint then Config.Player.sprint * (if me:GetAttribute("Boots") then 1.18 else 1) else Config.Player.walk
 	end
 end)
 
@@ -268,14 +282,13 @@ RunService:BindToRenderStep("Hands", Enum.RenderPriority.Camera.Value + 2, funct
 	local active = m ~= "away" and m ~= "stand" and m ~= "cross" and m ~= "dead"
 	local close = math.clamp(1 - Creatures.near / 90, 0, 1)
 	Mood.danger += ((if active then math.max(0.35, close) else 0) - Mood.danger) * math.min(1, dt * 1.6)
-	if State.get("Gate") then Mood.dawn = math.min(1, Mood.dawn + dt / 45) elseif Mood.dawn > 0 then Mood.dawn = 0; Mood.start() end
 	local boss = State.get("BossHP") ~= nil
 	Audio.loop("music_chase", if active and not boss then 1 else 0)
 	Audio.loop("music_boss", if boss then 1 else 0)
 	Audio.loop("heartbeat", if active then math.clamp(close * 1.4, 0, 1) else 0, 0.9 + close * 0.35)
 	local fl = WorldView.flare
 	Audio.loop("flare", if fl then math.clamp(1.1 - (fl - cam.CFrame.Position).Magnitude / 45, 0, 1) else 0)
-	Audio.loop("night_amb", if Mood.dawn > 0.5 then 0 else 1)
+	Audio.loop("night_amb", 1)
 	local ahead = WorldView.near(420)
 	if ahead and ahead.id <= 3 and ahead.id > hinted and View.started and View.pose.v > 5 and ahead.s > View.pose.s then
 		hinted = ahead.id

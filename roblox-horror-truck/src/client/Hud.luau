@@ -114,7 +114,7 @@ function Hud.build()
 	benchScrap = label(bench, "", 18, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -66, 0, 16), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = Color3.fromRGB(214, 168, 90) })
 	local close = make("TextButton", bench, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 4), Size = UDim2.fromOffset(48, 48), BackgroundTransparency = 1, Text = "×", TextSize = 34, TextColor3 = BONE, FontFace = BODY, Modal = true })
 	close.Activated:Connect(function() Hud.bench(false) end)
-	benchList = make("ScrollingFrame", bench, { Position = UDim2.fromOffset(12, 54), Size = UDim2.new(1, -24, 1, -66), BackgroundTransparency = 1, ScrollBarThickness = 4, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y })
+	benchList = make("ScrollingFrame", bench, { Position = UDim2.fromOffset(12, 106), Size = UDim2.new(1, -24, 1, -118), BackgroundTransparency = 1, ScrollBarThickness = 4, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y })
 	make("UIListLayout", benchList, { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder })
 
 	-- touch controls
@@ -167,11 +167,24 @@ local rows: { [string]: { b: TextButton, cost: TextLabel, name: TextLabel } } = 
 local function rowState(r: any): (string, boolean)
 	if r.once and State.has(r.id) then return "Built", false end
 	if r.gun and table.find(Guns.owned(), r.id) then return "Owned", false end
-	if r.id == "flashlight" and me:GetAttribute("Light") ~= nil then return "Owned", false end
-	if r.needs and not State.has(r.needs) then return "Needs trailer", false end
+	if r.id == "flashlight" and me:GetAttribute("Light") ~= nil or r.personal and me:GetAttribute(r.id) then return "Owned", false end
+	if r.needs and not State.has(r.needs) then return if r.needs == "turret" then "Needs minigun" else "Needs trailer", false end
 	return r.cost .. " scrap", State.num("Scrap") >= r.cost
 end
-local function refreshBench()
+local tab = "Supplies"
+local tabs: { [string]: TextButton } = {}
+local refreshBench: () -> ()
+function refreshBench()
+	for i, t in Config.Tabs do
+		local b = tabs[t]
+		if not b then
+			b = make("TextButton", bench, { Position = UDim2.new((i - 1) / #Config.Tabs, if i == 1 then 12 else 4, 0, 54), Size = UDim2.new(1 / #Config.Tabs, if i == 1 or i == #Config.Tabs then -14 else -6, 0, 44), Text = t, TextSize = 16, FontFace = BODY, AutoButtonColor = true })
+			b.Activated:Connect(function() tab = t; benchList.CanvasPosition = Vector2.zero; refreshBench() end)
+			tabs[t] = b
+		end
+		b.BackgroundColor3 = if t == tab then Color3.fromRGB(74, 30, 24) else Color3.fromRGB(32, 28, 25)
+		b.TextColor3 = if t == tab then BONE else DIM
+	end
 	benchScrap.Text = State.num("Scrap") .. " scrap"
 	for i, r in Config.Recipes do
 		local row = rows[r.id]
@@ -184,6 +197,8 @@ local function refreshBench()
 			row = { b = b, cost = cost, name = nm }
 			rows[r.id] = row
 		end
+		row.b.Visible = r.cat == tab
+		if r.cat ~= tab then continue end
 		local text, ok = rowState(r)
 		row.cost.Text = text
 		row.cost.TextColor3 = if ok then Color3.fromRGB(214, 168, 90) else DIM
@@ -214,7 +229,7 @@ function Hud.step(dt: number, stamina: number)
 	stock.Text = (if State.num("Cans") > 0 then "Fuel cans " .. State.num("Cans") .. "    " else "") .. "Scrap " .. State.num("Scrap") .. "    Ammo " .. State.num("Ammo")
 	local left = math.max(0, Config.ROUTE - View.pose.s) / Config.ROUTE * 210
 	local v = math.abs(View.pose.v)
-	road.Text = (if v > 1 then math.floor(v * 1.45) .. " km/h   " else "") .. string.format("%.0f km to dawn", left)
+	road.Text = (if v > 1 then math.floor(v * 1.45) .. " km/h   " else "") .. string.format("%.0f km to the last gate", left)
 	local fuel = State.num("Fuel") / math.max(1, State.num("Tank"))
 	fuelFill.Size = UDim2.fromScale(math.clamp(fuel, 0, 1), 1)
 	fuelText.TextColor3 = if fuel < 0.2 and os.clock() % 1 < 0.5 then BLOOD else DIM

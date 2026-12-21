@@ -3,7 +3,7 @@
 local Players, RS, UIS, RunService = game:GetService("Players"), game:GetService("ReplicatedStorage"), game:GetService("UserInputService"), game:GetService("RunService")
 local Shared = RS:WaitForChild("Shared")
 local Config, Road, State, Net, Spec = require(Shared.Config), require(Shared.Road), require(Shared.State), require(Shared.Net), require(Shared.TruckSpec)
-local View, WorldView, Audio = require(script.Parent.View), require(script.Parent.WorldView), require(script.Parent.Audio)
+local View, Audio = require(script.Parent.View), require(script.Parent.Audio)
 local Drive = { lookBack = false }
 local me = Players.LocalPlayer
 local cam = workspace.CurrentCamera
@@ -50,20 +50,10 @@ function Drive.step(dt: number)
 		steerIn += math.clamp(m.X - steerIn, -dt * 3.4, dt * 3.4)
 		View.throttle = throttle
 		local cap = if State.get("Gate") then Config.ROUTE + 700 else Config.ROUTE - 70
-		Road.drive(pose, throttle, steerIn, dt, State.num("Fuel") > 0, hand, cap)
+		Road.drive(pose, throttle, steerIn, dt, State.num("Fuel") > 0, hand, cap, State.has("engine"), State.has("chains"))
 		local stopping = (hand or throttle < -0.1) and pose.v > 12
 		if braking and not stopping and pose.v < 14 then Audio.play("air_brake") end
 		braking = stopping
-		for _, w in WorldView.wrecks do
-			if not WorldView.gone[w.id] and math.abs(w.s - pose.s - 14) < 18 and math.abs(w.lat - pose.lat) < 7.4 and pose.v > 4 then
-				local ram = State.has("rambar")
-				View.kick(if ram then 1 else 2.4)
-				pose.v *= if ram then 0.93 else 0.4
-				WorldView.smash(w.id)
-				Audio.play("roof_slam", nil, 0.85)
-				Net.Drive:FireServer("wreck", w.id)
-			end
-		end
 		send += dt
 		if send > 1 / 20 then
 			send = 0

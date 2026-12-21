@@ -35,29 +35,52 @@ C.Guns = {
 	shotgun = { mesh = "gun_shotgun", name = "Pump Shotgun", damage = 13, rate = 0.85, mag = 6, reload = 2.6, spread = 4.2, pellets = 8, range = 130, auto = false, kick = 7, ammo = 1, sound = "shotgun" },
 	rifle = { mesh = "gun_rifle", name = "Hunting Rifle", damage = 95, rate = 1.15, mag = 5, reload = 2.4, spread = 0.12, pellets = 1, range = 600, auto = false, kick = 6, ammo = 1, sound = "rifle" },
 	smg = { mesh = "gun_smg", name = "Scrap SMG", damage = 15, rate = 0.085, mag = 32, reload = 2.0, spread = 2.0, pellets = 1, range = 220, auto = true, kick = 1.3, ammo = 0.25, sound = "pistol" },
-	turret = { mesh = "turret_gun", name = "Mounted Gun", damage = 26, rate = 0.11, mag = 80, reload = 3.5, spread = 1.1, pellets = 1, range = 500, auto = true, kick = 1.6, ammo = 0.25, sound = "heavy_gun" },
+	turret = { mesh = "turret_gun", name = "Minigun", damage = 17, rate = 0.07, mag = 120, reload = 3.5, spread = 1.2, pellets = 1, range = 500, auto = true, kick = 0.9, ammo = 0.15, sound = "heavy_gun" },
+	flaregun = { mesh = "gun_flare", name = "Flare Gun", damage = 60, rate = 0.6, mag = 1, reload = 2.2, spread = 0.4, pellets = 1, range = 240, auto = false, kick = 5, ammo = 3, sound = "flare_shot" },
 } :: { [string]: Gun }
 
--- order = order on the bench. `needs` another upgrade, `once` = truck upgrade, `gun`/`personal` = goes to the crafter
+-- order = order on the bench, cat = its tab. `needs` another upgrade, `once` = truck upgrade, `gun`/`personal` = goes to the crafter
+C.Tabs = { "Supplies", "You", "Guns", "Truck", "Trailer" }
 C.Recipes = {
-	{ id = "flashlight", name = "Flashlight", cost = 2, personal = true, desc = "The dark is total. Get this first." },
-	{ id = "lamps", name = "Trailer lights", cost = 4, once = true, desc = "Light over the bench and the bunks" },
-	{ id = "ammo", name = "Ammo box", cost = 3, desc = "+30 shared ammo" },
-	{ id = "medkit", name = "Med kit", cost = 5, desc = "Full health, closes the first wound" },
-	{ id = "door", name = "Weld the rear door", cost = 3, desc = "Repairs what it tore open" },
-	{ id = "glass", name = "New windshield", cost = 3, desc = "Repairs the windshield" },
-	{ id = "shotgun", name = "Pump Shotgun", cost = 8, gun = true, desc = "8 pellets. Brutal up close" },
-	{ id = "rifle", name = "Hunting Rifle", cost = 12, gun = true, desc = "One heavy, exact shot" },
-	{ id = "smg", name = "Scrap SMG", cost = 20, gun = true, desc = "Fully automatic" },
-	{ id = "rearlight", name = "Rear flood lights", cost = 6, once = true, desc = "See what is behind you" },
-	{ id = "sidelight", name = "Side flood lights", cost = 8, once = true, desc = "Lights the tree line" },
-	{ id = "lightbar", name = "Roof light bar", cost = 10, once = true, desc = "Doubles your view of the road" },
-	{ id = "armor", name = "Rear door armor", cost = 10, once = true, desc = "Spiked plate, door lasts 2.5x longer" },
-	{ id = "rambar", name = "Ram bar", cost = 8, once = true, desc = "Smash wrecks without losing speed" },
-	{ id = "bigtank", name = "Second fuel tank", cost = 14, once = true, desc = "+60% fuel capacity" },
-	{ id = "trailer", name = "Open gun trailer", cost = 20, once = true, desc = "An open deck you can shoot from" },
-	{ id = "turret", name = "Mounted gun", cost = 18, once = true, needs = "trailer", desc = "Bolts onto the open trailer" },
-	{ id = "revive", name = "Radio for help", cost = 10, desc = "Brings back everyone who died" },
+	{ id = "ammo", cat = "Supplies", name = "Ammo box", cost = 3, desc = "+30 shared ammo" },
+	{ id = "ammocase", cat = "Supplies", name = "Ammo case", cost = 8, desc = "+100 shared ammo" },
+	{ id = "medkit", cat = "Supplies", name = "Med kit", cost = 5, desc = "Full health, closes the first wound" },
+	{ id = "door", cat = "Supplies", name = "Weld the rear door", cost = 3, desc = "Repairs what they tore open" },
+	{ id = "glass", cat = "Supplies", name = "New windshield", cost = 3, desc = "Repairs the windshield" },
+	{ id = "distill", cat = "Supplies", name = "Distill fuel", cost = 5, desc = "+25 fuel, straight into the tank" },
+	{ id = "revive", cat = "Supplies", name = "Radio for help", cost = 10, desc = "Brings back everyone who died" },
+
+	{ id = "flashlight", cat = "You", name = "Flashlight", cost = 2, personal = true, desc = "The dark is total. Get this first" },
+	{ id = "Boots", cat = "You", name = "Ice cleats", cost = 6, personal = true, desc = "Sprint faster and much longer in the snow" },
+	{ id = "Beam", cat = "You", name = "Search beam", cost = 8, personal = true, desc = "Your flashlight reaches much further" },
+	{ id = "Vest", cat = "You", name = "Scrap vest", cost = 12, personal = true, desc = "Bites hurt 40% less" },
+
+	{ id = "shotgun", cat = "Guns", name = "Pump Shotgun", cost = 8, gun = true, desc = "8 pellets. Brutal up close" },
+	{ id = "flaregun", cat = "Guns", name = "Flare Gun", cost = 10, gun = true, desc = "It hates fire. One shot sends it running" },
+	{ id = "rifle", cat = "Guns", name = "Hunting Rifle", cost = 12, gun = true, desc = "One heavy, exact shot" },
+	{ id = "smg", cat = "Guns", name = "Scrap SMG", cost = 20, gun = true, desc = "Fully automatic" },
+
+	{ id = "lamps", cat = "Truck", name = "Trailer lights", cost = 4, once = true, desc = "Light over the bench and the bunks" },
+	{ id = "rearlight", cat = "Truck", name = "Rear flood lights", cost = 6, once = true, desc = "See what is behind you" },
+	{ id = "chains", cat = "Truck", name = "Snow chains", cost = 8, once = true, desc = "Shorter braking, no bogging down off the road" },
+	{ id = "sidelight", cat = "Truck", name = "Side flood lights", cost = 8, once = true, desc = "Lights the tree line" },
+	{ id = "airhorn", cat = "Truck", name = "Blast horn", cost = 9, once = true, desc = "The horn throws eyeballs off the truck, every 15 s" },
+	{ id = "halogen", cat = "Truck", name = "Halogen headlights", cost = 9, once = true, desc = "Brighter, whiter, further" },
+	{ id = "lightbar", cat = "Truck", name = "Roof light bar", cost = 10, once = true, desc = "Doubles your view of the road" },
+	{ id = "armor", cat = "Truck", name = "Rear door armor", cost = 10, once = true, desc = "Spiked plate, door lasts 2.5x longer" },
+	{ id = "cage", cat = "Truck", name = "Windshield cage", cost = 10, once = true, desc = "Steel bars, windshield lasts 2.5x longer" },
+	{ id = "bigtank", cat = "Truck", name = "Second fuel tank", cost = 14, once = true, desc = "+60% fuel capacity" },
+	{ id = "shock", cat = "Truck", name = "Electric rear door", cost = 16, once = true, desc = "Shocks whatever claws at it" },
+	{ id = "engine", cat = "Truck", name = "Engine rebuild", cost = 18, once = true, desc = "More pull and a higher top speed" },
+	{ id = "plow", cat = "Truck", name = "Ram plow", cost = 25, once = true, desc = "Steel plow over the nose. Cars go flying, +1 scrap each" },
+
+	{ id = "trailer", cat = "Trailer", name = "Open gun trailer", cost = 14, once = true, desc = "An open deck you can shoot from" },
+	{ id = "turret", cat = "Trailer", name = "Minigun", cost = 14, once = true, needs = "trailer", desc = "Six barrels, bolted to the open trailer" },
+	{ id = "decklight", cat = "Trailer", name = "Deck flood lights", cost = 7, once = true, needs = "trailer", desc = "Lights the road behind the minigun" },
+	{ id = "shield", cat = "Trailer", name = "Gunner's armor", cost = 10, once = true, needs = "turret", desc = "Half damage while you man the minigun" },
+	{ id = "magnet", cat = "Trailer", name = "Scrap magnet", cost = 10, once = true, desc = "+2 scrap from every eyeball shot on the road" },
+	{ id = "belt", cat = "Trailer", name = "Long ammo belt", cost = 12, once = true, needs = "turret", desc = "Minigun holds 300 rounds" },
+	{ id = "rounds", cat = "Trailer", name = "Heavy rounds", cost = 16, once = true, needs = "turret", desc = "Minigun hits 50% harder" },
 }
 C.RecipeById = {} :: { [string]: any }
 for _, r in C.Recipes do C.RecipeById[r.id] = r end
@@ -71,6 +94,10 @@ C.Skin = {
 	bossWipe = 0.05, -- it also loses this much each time it wipes the whole team, and never heals
 }
 C.Eye = { health = 90, damage = 16, speed = 11, bite = 1.3, wake = 24 }
+C.Swarm = { minGap = 120, maxGap = 270, life = 70, most = 7, health = 80, damage = 9, bite = 1.7, gnaw = 1.1, speed = 30, scrap = 3, alone = 0.55 } -- eyeballs that chase the truck every 2 to 5 minutes
+C.TunedSpeed, C.TunedPull = 1.12, 1.3
+C.FlareFear = 3 -- a flare scares the Skinwalker this many times more than its damage
+function C.magOf(id: string, belt: boolean): number return if id == "turret" and belt then 300 else C.Guns[id].mag end
 C.Crawler = { health = 34, damage = 11, speed = 19, bite = 0.9 }
 
 C.Tags = { "Truck", "World" }

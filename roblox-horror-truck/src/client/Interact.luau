@@ -18,7 +18,7 @@ local function find(): Option?
 	local h = c and c:FindFirstChildOfClass("Humanoid")
 	local r = c and c:FindFirstChild("HumanoidRootPart") :: BasePart?
 	if not c or not h or not r or h.Health <= 0 or View.cinematic or me:GetAttribute("Grabbed") then return nil end
-	if me:GetAttribute("Turret") then return { text = "Leave the gun", hold = 0, act = function() act("turret", false) end } end
+	if me:GetAttribute("Turret") then return { text = "Leave the minigun", hold = 0, act = function() act("turret", false) end } end
 	if h.SeatPart then
 		if math.abs(View.pose.v) > 25 and View.driving then return nil end
 		return { text = "Leave the seat", hold = if View.driving then 0.35 else 0, act = function()
@@ -49,7 +49,7 @@ local function find(): Option?
 		end
 		add(Spec.benchPoint + Vector3.new(1, 0.5, 0), 9, "Craft", 0, function() if Interact.onBench then Interact.onBench() end end)
 		if State.num("Door") > 0 then add(Spec.rearDoor.Position, 9, if State.get("RearOpen") then "Close the rear door" else "Open the rear door", 0, function() act("rear") end) end
-		if State.has("turret") then add(Spec.turretPivot.Position, 8, "Man the gun", 0, function() act("turret", true) end) end
+		if State.has("turret") then add(Spec.turretPivot.Position, 8, "Man the minigun", 0, function() act("turret", true) end) end
 	end
 	if parked then
 		local open = State.get("SideOpen")

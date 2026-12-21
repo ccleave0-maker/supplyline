@@ -30,7 +30,7 @@ function Cine.intro()
 	Hud.show(false)
 	View.started = false
 	Hud.fade(1, 0)
-	Hud.line("Two hundred and ten kilometres to dawn.", 3.4, 28)
+	Hud.line("Two hundred and ten kilometres to the last gate.", 3.4, 28)
 	task.wait(1.2)
 	local lit, said, inside = false, false, false
 	run(12.5, true, function(t)
@@ -222,7 +222,7 @@ function Cine.won()
 		local k = smooth(t / 24)
 		cam.CFrame = CFrame.lookAt(Vector3.new(34 - 20 * k, 7 + 26 * k, -50 + 130 * k), Vector3.new(0, 9 + 4 * k, 10 - 60 * k))
 		cam.FieldOfView = 52
-		if t > 3 and t < 3.1 then Hud.line("DAWN", 5, 54) end
+		if t > 3 and t < 3.1 then Hud.line("YOU MADE IT", 5, 54) end
 		if t > 10 and t < 10.1 then Hud.line("It does not cross into the light.", 5, 26) end
 		if t > 17 and t < 17.1 then
 			local names = {}

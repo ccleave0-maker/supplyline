@@ -8,11 +8,18 @@ local ps = {}
 for i = 1, N do ps[i] = E.addPlayer("P" .. i) end
 local RS = E.server.svc("ReplicatedStorage"); local srv = E.server.svc("ServerScriptService").Server
 local State, Config, Geo, Net, Spec = E.server.require(RS.Shared.State), E.server.require(RS.Shared.Config), E.server.require(RS.Shared.Geo), E.server.require(RS.Shared.Net), E.server.require(RS.Shared.TruckSpec)
+local Swarm = E.server.require(srv.Swarm)
 local Skin, World, Mobs = E.server.require(srv.Skin), E.server.require(srv.World), E.server.require(srv.Mobs)
 local tick = nil
-local log = { grabs = 0, saves = 0, mauls = 0, kills = 0, deaths = 0, wipes = 0, chases = 0, mobs = 0, doors = 0, bossAt = 0, deadAt = 0, wonAt = 0, broke = 0, fleeing = 0 }
+local log = { grabs = 0, saves = 0, mauls = 0, kills = 0, deaths = 0, wipes = 0, chases = 0, packs = 0, rams = 0, mobs = 0, doors = 0, bossAt = 0, deadAt = 0, wonAt = 0, broke = 0, fleeing = 0 }
 E.realm = ps[1]
-Net.Fx.OnClientEvent:Connect(function(n) local k = ({ grab = "grabs", saved = "saves", maul = "mauls", execute = "kills", died = "deaths", wiped = "wipes", chase = "chases", mobdead = "mobs", land = "doors", broke = "broke", scream = "fleeing" })[n]; if k then log[k] += 1 end; if n == "boss" then log.bossAt = E.now elseif n == "bossdead" then log.deadAt = E.now elseif n == "won" then log.wonAt = E.now end end)
+Net.Fx.OnClientEvent:Connect(function(n) local k = ({ grab = "grabs", saved = "saves", maul = "mauls", execute = "kills", died = "deaths", wiped = "wipes", chase = "chases", swarm = "packs", wreck = "rams", mobdead = "mobs", land = "doors", broke = "broke", scream = "fleeing" })[n]; if k then log[k] += 1 end; if n == "boss" then log.bossAt = E.now elseif n == "bossdead" then log.deadAt = E.now elseif n == "won" then log.wonAt = E.now end end)
+E.realm = nil
+local pain, killer, last = {}, {}, "?" -- what hurts them, and what finished them
+for i = 1, N do E.realm = ps[i]; Net.Fx.OnClientEvent:Connect(function(n, a, why)
+	if n == "hurt" then pain[why or "?"] = (pain[why or "?"] or 0) + a; last = why or "?"
+	elseif i == 1 and n == "execute" then last = "execute" elseif i == 1 and n == "taken" then last = "taken" elseif i == 1 and n == "died" then local k = last .. "@" .. math.floor(E.server.require(srv.World).pose.s / 25000) * 25 .. "k"; killer[k] = (killer[k] or 0) + 1 end
+end) end
 E.realm = nil
 local function step() E.step(1 / 20); if tick then tick() end end
 local function run(s) local t = E.now + s; while E.now < t do step() end end
@@ -28,7 +35,7 @@ assert(State.get("Phase") == "drive", "did not start: " .. tostring(State.get("P
 local start = E.now
 local from = tonumber(process.env.START_S or "")
 if from then
-	World.pose.s = from; World.refresh(); State.set("Ammo", tonumber(process.env.AMMO or "") or 40)
+	World.pose.s = from; World.refresh(); State.set("Ammo", tonumber(process.env.AMMO or "") or 40); if process.env.BROKE then State.set("Scrap", 0) end
 	if process.env.GEAR then for _, p in ps do p:SetAttribute("Guns", process.env.GEAR) end end
 end
 local View = E.clients[ps[1]].require(ps[1].PlayerScripts.Client.View)
@@ -45,6 +52,12 @@ tick = function()
 				local at = Skin.position(); if (at - root(p).Position).Magnitude < 45 then target = at end -- it has to come out of the dark first
 			end
 			if not target then for _, m in Mobs.list do local at = Mobs.position(m.id); if m.awake and at and (at - root(p).Position).Magnitude < 40 then target = at; break end end end
+			-- packs behind the truck: man the minigun if there is one
+			if not target and #Swarm.list > 0 then
+				if State.has("turret") and not State.get("SideOpen") and i > 1 and not p:GetAttribute("Turret") and not Skin.active() then root(p).CFrame = CF(0, 7.6, 55); act(p, "turret", true) end
+				local bd = 70
+				for _, e in Swarm.list do local d = (e.p - root(p).Position).Magnitude; if d < bd and (root(p).Position.Z > 41 or State.num("Door") <= 0 or State.get("RearOpen")) then target, bd = e.p, d end end
+			elseif #Swarm.list == 0 and p:GetAttribute("Turret") then act(p, "turret", false); root(p).CFrame = CF(0, 7.6, 14) end
 			if target then
 				local G = C.require(p.PlayerScripts.Client.Guns)
 				for _, id in { "shotgun", "smg", "rifle", "pistol" } do
@@ -58,7 +71,8 @@ tick = function()
 		elseif p:GetAttribute("Grabbed") and math.random() < 0.2 then act(p, "struggle") end
 	end
 end
-local wish = { "flashlight", "shotgun", "lamps", "rearlight", "armor", "rifle", "lightbar", "trailer", "turret", "smg", "bigtank", "rambar", "sidelight" }
+local wish = { "flashlight", "shotgun", "lamps", "rearlight", "armor", "trailer", "turret", "plow", "flaregun", "rifle", "lightbar", "magnet", "cage", "belt", "decklight", "Vest", "shield", "smg", "rounds", "bigtank", "shock", "engine", "airhorn", "chains", "halogen", "Boots", "Beam", "sidelight" }
+local bought = {}
 local function shop()
 	for _, p in ps do if ok(p) and Spec.aboard(root(p).Position, true) then
 		root(p).CFrame = CF(2, 7.6, 11)
@@ -66,11 +80,12 @@ local function shop()
 		if State.num("Door") < 50 then act(p, "craft", "door"); run(0.4) end
 		if State.num("Glass") < 30 then act(p, "craft", "glass"); run(0.4) end
 		if (p:GetAttribute("Wound") == 1 or h.Health < 45) and State.num("Scrap") >= 5 then act(p, "craft", "medkit"); run(0.4) end
+		if State.num("Fuel") < 30 and State.num("Scrap") >= 5 then act(p, "craft", "distill"); run(0.4) end
 		if State.num("Ammo") < 20 then act(p, "craft", "ammo"); run(0.4) end
 		if p == ps[1] or p == ps[2] then for _, id in wish do
 			local r = Config.RecipeById[id]
-			local have = r.once and State.has(id) or r.gun and table.find(string.split(p:GetAttribute("Guns"), ","), id) or id == "flashlight" and p:GetAttribute("Light") ~= nil
-			if not have then if State.num("Scrap") >= r.cost + 4 then act(p, "craft", id); run(1) end; break end
+			local have = r.once and State.has(id) or r.gun and table.find(string.split(p:GetAttribute("Guns"), ","), id) or r.personal and p:GetAttribute(id) or id == "flashlight" and p:GetAttribute("Light") ~= nil
+			if not have then if State.num("Scrap") >= r.cost + 4 then act(p, "craft", id); bought[id] = bought[id] or (E.now - start) / 60; run(1) end; break end
 		end end
 	end end
 end
@@ -83,6 +98,7 @@ local function visit(st)
 	run(5) -- walk over, clear the yard
 	for n, k in keys do
 		local p = walkers[(n - 1) % math.max(1, #walkers) + 1]
+		if math.abs(st.s - World.pose.s) > 200 then return end -- wiped and restarted further back
 		if p and ok(p) and hum(p).Health > 25 and not WV.looted[st.id .. ":" .. k] then
 			local at = house.loot[st.loot[k].at]
 			root(p).CFrame = CF(World.stopCF(st) * V(at[1], at[2] + 2, at[3])); run(9 / #walkers + 2)
@@ -139,6 +155,9 @@ while State.get("Phase") ~= "won" and E.now - start < (tonumber(process.args[4] 
 		end
 	end
 	if pose.s > Config.ROUTE - 400 and not State.get("Gate") then throttle = if pose.v > 12 then -1 else 0.3 end
+	if State.num("Fuel") < 4 and State.num("Scrap") >= 5 and pose.v < 40 and not Skin.active() and #Swarm.list == 0 then
+		C.move = V(0, 0, 0); hum(driver).Sit = false; run(0.3); if ok(driver) then shop() end; continue -- cook some fuel at the bench
+	end
 	C.move = V(steer, 0, -throttle)
 	step()
 	if process.env.TRACE and E.now % 5 < 0.05 then
@@ -152,4 +171,6 @@ while State.get("Phase") ~= "won" and E.now - start < (tonumber(process.args[4] 
 end
 local boss = if log.bossAt > 0 then ((log.wonAt > 0 and log.wonAt or E.now) - log.bossAt) / 60 else 0
 print(string.format("players=%d seed=%d skill=%.2f  %s  total %.1f min (rolling %.1f)  boss stretch %.1f min, boss dead after %.1f  offroad %.0fs", N, seed, skill, tostring(State.get("Phase")), (E.now - start) / 60, moving / 60, boss, (log.deadAt - log.bossAt) / 60, offroad))
+local function show(t) local o = {}; for k, v in t do table.insert(o, k .. "=" .. math.floor(v)) end; table.sort(o); return table.concat(o, " ") end; print("  hurt by " .. show(pain) .. " | killed by " .. show(killer))
+local got = {}; for _, id in wish do if bought[id] then table.insert(got, string.format("%s@%d", id, bought[id])) end end; print("  bought " .. table.concat(got, " ") .. " | left: scrap " .. State.num("Scrap") .. " ammo " .. State.num("Ammo"))
 local s = {}; for k, v in log do if not string.find(k, "At") then table.insert(s, k .. "=" .. v) end end; table.sort(s); print("  " .. table.concat(s, " ") .. " errors=" .. #E.errors .. " packet=" .. (E.stats.unreliable or 0))

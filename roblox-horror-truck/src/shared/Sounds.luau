@@ -9,6 +9,7 @@ return {
 	eye_chatter = { id = 0, vol = 0.6 }, eye_die = { id = 0, vol = 0.7 }, crawler_screech = { id = 0, vol = 0.6 }, crawler_die = { id = 0, vol = 0.6 },
 	heartbeat = { id = 0, vol = 0.7, loop = true }, night_amb = { id = 0, vol = 0.3, loop = true }, house_amb = { id = 0, vol = 0.4, loop = true },
 	wind = { id = 0, vol = 0.5, loop = true }, snow_steps = { id = 0, vol = 0.8, loop = true }, flare = { id = 0, vol = 0.35, loop = true, min = 6 },
+	car_crash = { id = 0, vol = 0.9, min = 45 }, minigun = { id = 0, vol = 0.75, loop = true, min = 45 }, flare_shot = { id = 0, vol = 0.8, min = 40 }, eye_swarm = { id = 0, vol = 0.9, min = 70 }, zap = { id = 0, vol = 0.8, min = 30 },
 	craft = { id = 0, vol = 0.6 }, pickup = { id = 0, vol = 0.5 }, refuel = { id = 0, vol = 0.6 }, door_creak = { id = 0, vol = 0.5 }, click = { id = 0, vol = 0.4 }, stinger = { id = 0, vol = 0.8 }, radio = { id = 0, vol = 0.35, loop = true, min = 5 },
 	music_chase = { id = 0, vol = 0.35, loop = true }, music_boss = { id = 0, vol = 0.45, loop = true }, music_lobby = { id = 0, vol = 0.35, loop = true }, music_dawn = { id = 0, vol = 0.5 },
 } :: { [string]: { id: number, vol: number, loop: boolean?, min: number? } }

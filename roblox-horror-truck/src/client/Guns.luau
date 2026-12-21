@@ -10,8 +10,8 @@ local folder: Folder
 local models: { [string]: BasePart } = {}
 local torch: BasePart, torchLight: SpotLight, flash: BasePart, flashLight: PointLight, tube: BasePart
 local HIDE = CFrame.new(0, -9000, 0)
-local MUZZLE = { pistol = Vector3.new(0, 0.28, -0.85), shotgun = Vector3.new(0, 0.24, -3.1), rifle = Vector3.new(0, 0.22, -3.6), smg = Vector3.new(0, 0.22, -2.8), turret = Vector3.new(0, 0.1, -5) }
-local HOLD = { pistol = Vector3.new(0.62, -0.78, -1.5), shotgun = Vector3.new(0.66, -0.82, -1.15), rifle = Vector3.new(0.62, -0.84, -1.2), smg = Vector3.new(0.66, -0.86, -1.3) }
+local MUZZLE = { pistol = Vector3.new(0, 0.28, -0.85), shotgun = Vector3.new(0, 0.24, -3.1), rifle = Vector3.new(0, 0.22, -3.6), smg = Vector3.new(0, 0.22, -2.8), flaregun = Vector3.new(0, 0.16, -1), turret = Vector3.new(0, 0.1, -5) }
+local HOLD = { flaregun = Vector3.new(0.62, -0.76, -1.45), pistol = Vector3.new(0.62, -0.78, -1.5), shotgun = Vector3.new(0.66, -0.82, -1.15), rifle = Vector3.new(0.62, -0.84, -1.2), smg = Vector3.new(0.66, -0.86, -1.3) }
 local nextShot, reloadEnd, kick, sway, bobT, aimLag = 0, 0, 0, Vector2.zero, 0, CFrame.identity
 local shots: { [string]: number } = {} -- bullets fired but not yet confirmed by the server
 local lastCam = CFrame.identity
@@ -63,7 +63,7 @@ function Guns.mag(): number
 end
 function Guns.reloading(): boolean return os.clock() < reloadEnd end
 for id in Config.Guns do
-	me:GetAttributeChangedSignal("Mag_" .. id):Connect(function() shots[id] = math.max(0, (shots[id] or 0) - 1); if (me:GetAttribute("Mag_" .. id) or 0) >= Config.Guns[id].mag then shots[id] = 0 end end)
+	me:GetAttributeChangedSignal("Mag_" .. id):Connect(function() shots[id] = math.max(0, (shots[id] or 0) - 1); if (me:GetAttribute("Mag_" .. id) or 0) >= Config.magOf(id, State.has("belt")) then shots[id] = 0 end end)
 end
 
 function Guns.owned(): { string } return string.split(me:GetAttribute("Guns") or "pistol", ",") end
@@ -85,7 +85,7 @@ end
 function Guns.reload()
 	local g = Guns.current()
 	local d = Config.Guns[g]
-	if Guns.reloading() or Guns.mag() >= d.mag then return end
+	if Guns.reloading() or Guns.mag() >= Config.magOf(g, State.has("belt")) then return end
 	if d.ammo > 0 and State.num("Ammo") < d.ammo then return end
 	reloadEnd = os.clock() + d.reload
 	shots[g] = 0
@@ -129,6 +129,21 @@ local function splat(at: Vector3)
 	game:GetService("Debris"):AddItem(a, 1)
 end
 Guns.splat = splat
+
+-- a flare burns where it lands and shows everything around it
+local function flareAt(at: Vector3)
+	local a = Instance.new("Attachment")
+	a.WorldPosition = at
+	a.Parent = workspace.Terrain
+	local l = Instance.new("PointLight")
+	l.Range, l.Brightness, l.Color = 60, 4, Color3.fromRGB(255, 70, 40)
+	l.Parent = a
+	local e = Instance.new("ParticleEmitter")
+	e.Color, e.LightEmission, e.LightInfluence, e.Rate = ColorSequence.new(Color3.fromRGB(255, 150, 90), Color3.fromRGB(255, 40, 20)), 1, 0, 60
+	e.Size, e.Lifetime, e.Speed, e.SpreadAngle = NumberSequence.new(0.5, 0), NumberRange.new(0.2, 0.7), NumberRange.new(4, 14), Vector2.new(180, 180)
+	e.Parent = a
+	game:GetService("Debris"):AddItem(a, 3)
+end
 
 local ray = RaycastParams.new()
 ray.FilterType = Enum.RaycastFilterType.Exclude
@@ -184,7 +199,8 @@ local function fire()
 	View.kick(0.18 + g.kick * 0.06)
 	flashLight.Brightness = 6
 	Mood.flash = 1
-	Audio.play(g.sound, nil, 1)
+	if id == "turret" then TruckView.fired = os.clock() else Audio.play(g.sound, nil, 1) end
+	if id == "flaregun" then flareAt(cf.Position + cf.LookVector * math.min(wall(cf.Position, cf.LookVector, 60), 60)) end
 	if not g.auto then Guns.firing = false end
 end
 
@@ -201,7 +217,8 @@ function Guns.remoteShot(p: Player, id: string, dir: Vector3)
 		l.Parent = a
 		game:GetService("Debris"):AddItem(a, 0.06)
 		local g = Config.Guns[id]
-		if g then Audio.play(g.sound, head) end
+		if id == "turret" then TruckView.fired = os.clock() elseif g then Audio.play(g.sound, head) end
+		if id == "flaregun" then flareAt(head.Position + dir * 50) end
 	end
 end
 
@@ -295,7 +312,9 @@ function Guns.step(dt: number)
 	aimLag = aimLag:Lerp(cam, math.min(1, dt * 16))
 	torch.CFrame = if lit then CFrame.new((cam * CFrame.new(0.45, -0.35, -0.6)).Position) * (aimLag - aimLag.Position) else HIDE
 	torchLight.Enabled = lit
-	torchLight.Brightness = if Creatures.near < 60 and math.noise(os.clock() * 11, 2.2) > 0.2 then 1.1 else 4.5
+	local strong = me:GetAttribute("Beam") == true
+	torchLight.Range = if strong then 120 else 75
+	torchLight.Brightness = if Creatures.near < 60 and math.noise(os.clock() * 11, 2.2) > 0.2 then 1.1 elseif strong then 7.5 else 4.5
 	tube.CFrame = if lit and ok and id == "pistol" then torch.CFrame * CFrame.new(-1.15, -0.45, -0.7) * CFrame.new(MeshLib.center("flashlight")) else HIDE
 	showOthers()
 	lookSent += dt

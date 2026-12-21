@@ -1,7 +1,7 @@
 --!strict
--- Light and colour of the night. True black, except for what a lamp touches.
+-- Light and colour of the night. True black from the first metre to the last, except for what a lamp touches. The sun never comes up.
 local Lighting, RS = game:GetService("Lighting"), game:GetService("ReplicatedStorage")
-local Mood = { danger = 0, hurt = 0, dawn = 0, flash = 0 }
+local Mood = { danger = 0, hurt = 0, flash = 0 }
 
 local function fx(class: string, props: { [string]: any }): any
 	local i = Instance.new(class)
@@ -43,25 +43,15 @@ function Mood.step(dt: number)
 	if not cc then return end
 	Mood.hurt = math.max(0, Mood.hurt - dt * 0.7)
 	Mood.flash = math.max(0, Mood.flash - dt * 6)
-	local d = Mood.dawn
 	local eye = workspace.CurrentCamera.CFrame.Position
 	for i, p in shell do
 		p.CFrame = CFrame.new(eye) * SIDES[i]
-		p.Transparency = math.clamp(d * 1.6 - 0.6, 0, 1)
 	end
-	local tint = Color3.fromRGB(235, 240, 255):Lerp(Color3.fromRGB(255, 214, 184), d):Lerp(Color3.fromRGB(255, 120, 110), math.clamp(Mood.danger * 0.28 + Mood.hurt, 0, 0.85))
+	local tint = Color3.fromRGB(235, 240, 255):Lerp(Color3.fromRGB(255, 120, 110), math.clamp(Mood.danger * 0.28 + Mood.hurt, 0, 0.85))
 	cc.TintColor = tint
-	cc.Saturation = -0.18 - Mood.danger * 0.25 + d * 0.25
+	cc.Saturation = -0.18 - Mood.danger * 0.25
 	cc.Contrast = 0.12 + Mood.danger * 0.12
 	blur.Size = Mood.hurt * 14
-	Lighting.ExposureCompensation = 0.35 + d * 0.3 + Mood.flash * 0.15
-	if d > 0 then
-		Lighting.ClockTime = 5.6 + d * 0.75
-		Lighting.Brightness = d * 1.9
-		Lighting.Ambient = Color3.fromRGB(2, 2, 3):Lerp(Color3.fromRGB(96, 74, 72), d)
-		Lighting.OutdoorAmbient = Color3.fromRGB(3, 3, 4):Lerp(Color3.fromRGB(138, 104, 96), d)
-		Lighting.FogColor = Color3.new(0, 0, 0):Lerp(Color3.fromRGB(214, 142, 104), d)
-		Lighting.EnvironmentDiffuseScale = d * 0.6
-	end
+	Lighting.ExposureCompensation = 0.35 + Mood.flash * 0.15
 end
 return Mood
