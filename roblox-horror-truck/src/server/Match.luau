@@ -1,0 +1,572 @@
+--!strict
+-- One run of the highway: players, truck state, loot, crafting, bullets, endings.
+local Players, RS, RunService = game:GetService("Players"), game:GetService("ReplicatedStorage"), game:GetService("RunService")
+local Shared = RS:WaitForChild("Shared")
+local Config, State, Net, Spec, Geo, Road = require(Shared.Config), require(Shared.State), require(Shared.Net), require(Shared.TruckSpec), require(Shared.Geo), require(Shared.Road)
+local World, Skin, Mobs = require(script.Parent.World), require(script.Parent.Skin), require(script.Parent.Mobs)
+local T = Config.Truck
+local Match = {}
+
+type Rec = { last: { [string]: number }, tokens: number, tokenAt: number, loading: boolean }
+local party: { [Player]: Rec } = {}
+local running = false
+local conns: { RBXScriptConnection } = {}
+local truck: Folder
+local driverSeat: Seat, passengerSeat: Seat
+local rearDoor: BasePart, sideDoor: BasePart, ramp: BasePart, deck: Folder?
+local milestone, onFinish = 0, nil :: ((boolean) -> ())?
+local turretUser: Player? = nil
+local poseAt, wipeAt, wonAt = 0, 0, 0
+local looted: { [string]: boolean } = {}
+
+local function fx(name: string, ...: any) Net.Fx:FireAllClients(name, ...) end
+local function tell(p: Player, name: string, ...: any) Net.Fx:FireClient(p, name, ...) end
+
+-- collision ------------------------------------------------------------------
+local function block(parent: Instance, name: string, cf: CFrame, size: Vector3, collide: boolean?): Part
+	local p = Instance.new("Part")
+	p.Name, p.Anchored, p.Transparency, p.Size, p.CFrame = name, true, 1, size, cf
+	p.CanCollide, p.CanTouch, p.CanQuery, p.CastShadow = collide ~= false, false, collide ~= false, false
+	p.Material = Enum.Material.Metal
+	p.Parent = parent
+	return p
+end
+local function solids(parent: Instance, name: string, at: CFrame)
+	for _, c in (Geo.colliders :: any)[name] do
+		local p = block(parent, name, at * CFrame.new(c[1], c[2], c[3], c[7], c[8], c[9], c[10]), Vector3.new(c[4], c[5], c[6]))
+		if name == "truck_cab" and c[6] == 0.3 then p.CanQuery = false end -- you can shoot out through the windshield
+	end
+end
+
+function Match.buildTruck()
+	if truck then truck:Destroy() end
+	truck = Instance.new("Folder")
+	truck.Name = "Truck"
+	solids(truck, "truck_cab", CFrame.identity)
+	solids(truck, "trailer_box", CFrame.identity)
+	rearDoor = block(truck, "RearDoor", Spec.rearDoor, Vector3.new(5.6, 8.2, 0.4))
+	sideDoor = block(truck, "SideDoor", Spec.sideDoor, Vector3.new(0.4, 8.2, 4.2))
+	ramp = block(truck, "Ramp", Spec.sideRamp, Spec.sideRampSize, false)
+	local function seat(name: string, cf: CFrame): Seat
+		local s = Instance.new("Seat")
+		s.Name, s.Anchored, s.Transparency, s.Size, s.CFrame = name, true, 1, Vector3.new(2, 0.6, 2), cf
+		s.CanTouch, s.CanCollide, s.CanQuery = false, false, false
+		s.Parent = truck
+		return s
+	end
+	driverSeat, passengerSeat = seat("Driver", Spec.seat), seat("Passenger", Spec.passenger)
+	deck = nil
+	truck.Parent = workspace
+end
+
+local function doors()
+	rearDoor.CanCollide = State.num("Door") > 0 and not State.get("RearOpen")
+	rearDoor.CanQuery, sideDoor.CanQuery = false, false -- bullets go through thin doors
+	local open = State.get("SideOpen") == true
+	sideDoor.CanCollide, ramp.CanCollide, ramp.CanQuery = not open, open, open
+end
+
+local function buildDeck()
+	if deck then return end
+	local f = Instance.new("Folder")
+	f.Name = "Deck"
+	solids(f, "trailer_open", Spec.open)
+	f.Parent = truck
+	deck = f
+end
+
+-- players --------------------------------------------------------------------
+local function parts(p: Player): (Model?, Humanoid?, BasePart?)
+	local c = p.Character
+	if not c then return nil, nil, nil end
+	return c, c:FindFirstChildOfClass("Humanoid"), c:FindFirstChild("HumanoidRootPart") :: BasePart?
+end
+
+local function alive(p: Player): boolean return p:GetAttribute("Alive") == true end
+local function prey(): { Skin.Prey }
+	local out = {}
+	for p in party do
+		local _, h, r = parts(p)
+		if alive(p) and h and r and h.Health > 0 then
+			local seat = if driverSeat.Occupant == h then "drive" elseif passengerSeat.Occupant == h then "ride" else nil
+			table.insert(out, { player = p, root = r, hum = h, pos = r.Position, aboard = Spec.aboard(r.Position, State.has("trailer")), seat = seat, wound = p:GetAttribute("Wound") or 0 })
+		end
+	end
+	return out
+end
+local function count(): number
+	local n = 0
+	for _ in party do n += 1 end
+	return math.max(1, n)
+end
+
+local function leaveTurret(p: Player)
+	if turretUser == p then
+		turretUser = nil
+		p:SetAttribute("Turret", nil)
+		local _, _, r = parts(p)
+		if r then r.Anchored = false end
+	end
+end
+
+local function spawnPlayer(p: Player, slot: number, health: number)
+	local rec = party[p]
+	if not rec or rec.loading then return end
+	rec.loading = true
+	local ok, err = pcall(function() p:LoadCharacterAsync() end)
+	rec.loading = false
+	if not ok then warn("character load failed", err); return end
+	local c, h, r = parts(p)
+	if not (c and h and r) then return end
+	c:PivotTo(Spec.spawns[(slot - 1) % #Spec.spawns + 1])
+	h.MaxHealth, h.Health = Config.Player.health, health
+	h.WalkSpeed = Config.Player.walk
+	p:SetAttribute("Alive", true)
+	p:SetAttribute("Grabbed", nil)
+	p:SetAttribute("Can", nil)
+	h.Died:Once(function()
+		leaveTurret(p)
+		p:SetAttribute("Alive", false)
+		p:SetAttribute("Can", nil)
+		fx("died", p)
+	end)
+end
+
+local function setup(p: Player)
+	party[p] = { last = {}, tokens = 12, tokenAt = os.clock(), loading = false }
+	p:SetAttribute("Alive", nil)
+	p:SetAttribute("Wound", 0)
+	p:SetAttribute("Light", nil)
+	p:SetAttribute("Guns", "pistol")
+	for id, g in Config.Guns do p:SetAttribute("Mag_" .. id, g.mag) end
+end
+
+local function reviveAll(health: number): number
+	local n, slot = 0, 0
+	for p in party do
+		slot += 1
+		if not alive(p) then
+			n += 1
+			p:SetAttribute("Wound", 0)
+			task.spawn(spawnPlayer, p, slot, health)
+		end
+	end
+	return n
+end
+
+local host = {
+	prey = prey, party = count,
+	hurt = function(p: Player, n: number, why: string)
+		local _, h = parts(p)
+		if h then
+			h.Health = if why == "maul" then math.max(8, h.Health - n) else h.Health - n
+			tell(p, "hurt", n, why)
+		end
+	end,
+	hold = function(p: Player)
+		local _, h, r = parts(p)
+		leaveTurret(p)
+		if h then h.Sit = false end
+		if r then r.Anchored = true end
+		p:SetAttribute("Grabbed", true)
+	end,
+	free = function(p: Player)
+		local c, _, r = parts(p)
+		p:SetAttribute("Grabbed", nil)
+		if r then r.Anchored = false end
+		if c and r and Spec.aboard(r.Position, true) then c:PivotTo(CFrame.new(math.random(-15, 10) / 10, 7.6, 10)) end
+	end,
+	kill = function(p: Player)
+		local _, h = parts(p)
+		if h then h.Health = 0 end
+	end,
+}
+
+-- requests ---------------------------------------------------------------------
+local function near(p: Player, at: Vector3, d: number): boolean
+	local _, _, r = parts(p)
+	return r ~= nil and (r.Position - at).Magnitude <= d
+end
+local function allowed(p: Player): Rec?
+	local rec = party[p]
+	if not running or not rec then return nil end
+	local now = os.clock()
+	rec.tokens = math.min(12, rec.tokens + (now - rec.tokenAt) * 10)
+	rec.tokenAt = now
+	if rec.tokens < 1 then return nil end
+	rec.tokens -= 1
+	return rec
+end
+local function owns(p: Player, gun: string): boolean
+	if gun == "turret" then return turretUser == p end
+	return table.find(string.split(p:GetAttribute("Guns") or "", ","), gun) ~= nil
+end
+
+local actions: { [string]: (Player, Rec, any, any) -> () } = {}
+-- a carried can goes on the rack in the trailer, to be poured in later
+local function stow(p: Player)
+	if p:GetAttribute("Can") then
+		p:SetAttribute("Can", nil)
+		State.set("Cans", State.num("Cans") + 1)
+		tell(p, "note", "Fuel can stowed. Pour it in at the tank on the right side of the cab.")
+	end
+end
+function actions.stow(p) if near(p, Spec.stash, 12) then stow(p) end end
+function actions.sit(p, _, which)
+	local seat = if which == "drive" then driverSeat elseif which == "ride" then passengerSeat else nil
+	local _, h = parts(p)
+	if seat and h and not seat.Occupant and near(p, seat.Position, 13) then stow(p); seat:Sit(h) end
+end
+function actions.side()
+	if World.pose.v < 1.5 then State.set("SideOpen", not State.get("SideOpen")); doors(); fx("door", "side") end
+end
+function actions.rear(p)
+	if near(p, Spec.rearDoor.Position, 11) and State.num("Door") > 0 then State.set("RearOpen", not State.get("RearOpen")); doors(); fx("door", "rear") end
+end
+function actions.light(p, _, on) if p:GetAttribute("Light") ~= nil then p:SetAttribute("Light", on == true) end end
+function actions.gun(p, _, id) if type(id) == "string" and owns(p, id) then p:SetAttribute("Gun", id) end end
+function actions.horn(p) if driverSeat.Occupant and driverSeat.Occupant.Parent == p.Character then fx("horn") end end
+function actions.high(p, _, on) if driverSeat.Occupant and driverSeat.Occupant.Parent == p.Character then State.set("High", on == true) end end
+function actions.struggle(p) Skin.tryStruggle(p) end
+function actions.turret(p, _, on)
+	local _, h, r = parts(p)
+	if on and State.has("turret") and not turretUser and h and r and near(p, Spec.turretStand.Position, 9) and alive(p) then
+		turretUser = p
+		stow(p)
+		h.Sit = false
+		r.Anchored = true
+		r.CFrame = Spec.turretStand
+		p:SetAttribute("Turret", true)
+	elseif not on then leaveTurret(p) end
+end
+function actions.loot(p, _, stopId, index)
+	if type(stopId) ~= "number" or type(index) ~= "number" then return end
+	local st = World.stops[stopId]
+	local item = st and st.loot[index]
+	local key = stopId .. ":" .. index
+	if not item or looted[key] or not alive(p) then return end
+	local at = (Geo.houses :: any)[st.kind].loot[item.at]
+	if not near(p, World.stopCF(st) * Vector3.new(at[1], at[2] + 1, at[3]), 13) then return end
+	if item.item == "fuel" then
+		if p:GetAttribute("Can") then return tell(p, "note", "You can only carry one fuel can") end
+		p:SetAttribute("Can", true)
+	elseif item.item == "scrap" then State.set("Scrap", State.num("Scrap") + item.n)
+	elseif item.item == "ammo" then State.set("Ammo", State.num("Ammo") + item.n)
+	elseif item.item == "medkit" then
+		local _, h = parts(p)
+		if h then h.Health = math.min(h.MaxHealth, h.Health + 60) end
+	end
+	looted[key] = true
+	fx("loot", stopId, index, p, item.item, item.n)
+end
+function actions.drop(p) if p:GetAttribute("Can") then p:SetAttribute("Can", nil) end end
+function actions.pour(p)
+	if not near(p, Spec.fuelPoint, 12) then return end
+	if p:GetAttribute("Can") or State.num("Cans") > 0 then
+		if p:GetAttribute("Can") then p:SetAttribute("Can", nil) else State.set("Cans", State.num("Cans") - 1) end
+		State.set("Fuel", math.min(State.num("Tank"), State.num("Fuel") + T.canFuel))
+		fx("fuel", p)
+	end
+end
+function actions.pump(p, _, stopId)
+	local st = type(stopId) == "number" and World.stops[stopId]
+	if not st or st.kind ~= "station" or looted["pump" .. st.id] then return end
+	if math.abs(st.s - World.pose.s) > 75 or World.pose.v > 1 then return tell(p, "note", "Park the truck beside the pumps first") end
+	for _, at in (Geo.houses :: any).station.pumps do
+		if near(p, World.stopCF(st) * Vector3.new(at[1], at[2], at[3]), 13) then
+			looted["pump" .. st.id] = true
+			State.set("Fuel", State.num("Tank"))
+			fx("fuel", p)
+			return
+		end
+	end
+end
+function actions.craft(p, _, id)
+	local r = type(id) == "string" and Config.RecipeById[id]
+	if not r or not alive(p) or not near(p, Spec.benchPoint, 14) then return end
+	local scrap = State.num("Scrap")
+	if scrap < r.cost then return tell(p, "note", "Not enough scrap") end
+	if r.once and State.has(id) then return end
+	if r.needs and not State.has(r.needs) then return tell(p, "note", "You need the open trailer first") end
+	local _, h = parts(p)
+	if r.gun then
+		if owns(p, id) then return end
+		p:SetAttribute("Guns", (p:GetAttribute("Guns") or "pistol") .. "," .. id)
+		p:SetAttribute("Gun", id)
+	elseif id == "flashlight" then
+		if p:GetAttribute("Light") ~= nil then return end
+		p:SetAttribute("Light", true)
+	elseif id == "ammo" then State.set("Ammo", State.num("Ammo") + 30)
+	elseif id == "medkit" then
+		if h then h.Health = h.MaxHealth end
+		p:SetAttribute("Wound", 0)
+	elseif id == "door" then
+		if State.num("Door") >= T.door then return tell(p, "note", "The door is fine") end
+		State.set("Door", T.door)
+		State.set("RearOpen", false)
+	elseif id == "glass" then
+		if State.num("Glass") >= T.glass then return tell(p, "note", "The windshield is fine") end
+		State.set("Glass", T.glass)
+	elseif id == "revive" then
+		if reviveAll(60) == 0 then return tell(p, "note", "Nobody is dead. Yet.") end
+	elseif r.once then
+		if id == "trailer" and World.pose.v > 1 then return tell(p, "note", "Stop the truck to hook up the trailer") end
+		State.set("Up_" .. id, true)
+		if id == "trailer" then buildDeck() end
+		if id == "bigtank" then State.set("Tank", T.tank + T.bigTank) end
+	end
+	State.set("Scrap", scrap - r.cost)
+	doors()
+	fx("craft", p, id)
+end
+function actions.reload(p, rec, gun)
+	if type(gun) ~= "string" or not owns(p, gun) or rec.last.reload and os.clock() < rec.last.reload then return end
+	local g = Config.Guns[gun]
+	local have = p:GetAttribute("Mag_" .. gun) or 0
+	if have >= g.mag or (g.ammo > 0 and State.num("Ammo") < g.ammo) then return end
+	rec.last.reload = os.clock() + g.reload
+	fx("reload", p, gun)
+	task.delay(g.reload, function()
+		if not party[p] or not alive(p) then return end
+		local want = g.mag - (p:GetAttribute("Mag_" .. gun) or 0)
+		if g.ammo > 0 then
+			want = math.min(want, math.floor(State.num("Ammo") / g.ammo))
+			State.set("Ammo", math.floor(State.num("Ammo") - want * g.ammo))
+		end
+		p:SetAttribute("Mag_" .. gun, (p:GetAttribute("Mag_" .. gun) or 0) + want)
+	end)
+end
+
+local function onShoot(p: Player, gun: any, dir: any, hits: any)
+	local rec = party[p]
+	if not running or not rec or not alive(p) or type(gun) ~= "string" or typeof(dir) ~= "Vector3" or type(hits) ~= "table" then return end
+	local g = Config.Guns[gun]
+	if not g or not owns(p, gun) or (p:GetAttribute("Grabbed") and #prey() > 1) or dir.Magnitude < 0.5 or dir ~= dir then return end
+	local now = os.clock()
+	local mag = p:GetAttribute("Mag_" .. gun) or 0
+	-- the allowance is a running budget, so network bunching never eats an honest shot
+	local nextAt = math.max(rec.last[gun] or 0, now - g.rate * 1.5)
+	if mag < 1 or nextAt > now + 0.02 or (rec.last.reload and now < rec.last.reload - 0.15) then return end
+	rec.last[gun] = nextAt + g.rate * 0.95
+	p:SetAttribute("Mag_" .. gun, mag - 1)
+	dir = dir.Unit
+	for q in party do if q ~= p then tell(q, "shot", p, gun, dir) end end
+	local _, _, root = parts(p)
+	if not root then return end
+	local from = root.Position + Vector3.new(0, 1.5, 0)
+	local left = g.pellets
+	for i = 1, math.min(#hits, 4) do
+		local h = hits[i]
+		if type(h) ~= "table" or type(h[1]) ~= "number" or type(h[2]) ~= "number" or h[2] ~= h[2] then continue end
+		local n = math.clamp(math.floor(h[2]), 0, left)
+		if n < 1 then continue end
+		local at = if h[1] == 0 then Skin.position() else Mobs.position(h[1])
+		if not at then continue end
+		local to = at - from
+		local slack = math.atan((if h[1] == 0 then 13 else 6) / math.max(to.Magnitude, 1)) + 0.12
+		if to.Magnitude > g.range + 25 or (to.Magnitude > 14 and math.acos(math.clamp(to.Unit:Dot(dir), -1, 1)) > slack) then continue end
+		left -= n
+		local crit = if h[3] == true then 1.6 else 1
+		local dmg = n * g.damage * crit
+		if h[1] == 0 then
+			if Skin.hit(p, dmg) then tell(p, "hit", 0) end
+		else
+			local m, dead = Mobs.hit(h[1], dmg)
+			if m then
+				tell(p, "hit", h[1])
+				if dead then fx("mobdead", h[1], m.kind); if m.kind < 4 then State.set("Scrap", State.num("Scrap") + 1) end end
+			end
+		end
+	end
+end
+
+-- driving ----------------------------------------------------------------------
+local function driver(): Player?
+	local h = driverSeat.Occupant
+	return if h then Players:GetPlayerFromCharacter(h.Parent :: Model) else nil
+end
+local function limitS(): number return if State.get("Gate") then Config.ROUTE + 700 else Config.ROUTE - 70 end
+
+local function onPose(p: Player, s: any, lat: any, h: any, v: any, steer: any)
+	if not running or driver() ~= p then return end
+	for _, n in { s, lat, h, v, steer } do if type(n) ~= "number" or n ~= n then return end end
+	local pose = World.pose
+	local now = os.clock()
+	local dt = math.clamp(now - poseAt, 0.005, 1)
+	poseAt = now
+	v = math.clamp(v, T.reverse - 2, T.maxSpeed + 3)
+	if State.num("Fuel") <= 0 then v = math.min(v, math.max(T.fumes + 1, pose.v)) end
+	local room = (T.maxSpeed + 10) * dt * 1.4 + 3
+	local ds = math.clamp(s - pose.s, -room, room)
+	pose.s = math.clamp(pose.s + ds, 0, limitS())
+	pose.lat = math.clamp(lat, -T.wall, T.wall)
+	pose.h, pose.v, pose.steer = math.clamp(h, -0.9, 0.9), v, math.clamp(steer, -1, 1)
+	local burn = T.burnPerStud * (if pose.s > Config.ROUTE - Config.BOSS_LENGTH then T.bossBurn else 1)
+	State.set("Fuel", math.max(0, State.num("Fuel") - math.abs(ds) * burn))
+end
+
+local function onDrive(p: Player, what: any, id: any)
+	if not running or driver() ~= p then return end
+	if what == "wreck" and type(id) == "number" and not World.gone[id] then
+		local w = World.wrecks[id]
+		if w and math.abs(w.s - World.pose.s) < 90 then
+			World.gone[id] = true
+			fx("wreck", id)
+			if not State.has("rambar") then State.set("Glass", math.max(0, State.num("Glass") - 12)) end
+		end
+	end
+end
+
+-- flow -------------------------------------------------------------------------
+local function checkpoint(): number
+	return math.max(40, math.floor(World.pose.s / Config.CHECKPOINT) * Config.CHECKPOINT)
+end
+
+local function restart()
+	local s = checkpoint()
+	World.pose = { s = s, lat = 4.5, h = 0, v = 0, steer = 0 }
+	World.refresh()
+	Mobs.stop, Mobs.list = nil, {}
+	Skin.start(host, true)
+	State.set("Phase", if Skin.bossDead then "dawn" else "drive")
+	State.set("Door", T.door)
+	State.set("Glass", T.glass)
+	State.set("RearOpen", false)
+	State.set("SideOpen", false)
+	State.set("Fuel", math.max(State.num("Fuel"), 55))
+	State.set("Scrap", math.floor(State.num("Scrap") / 2))
+	doors()
+	fx("restart", s)
+	reviveAll(Config.Player.health)
+end
+
+local acc, relay = 0, 0
+local function step(dt: number)
+	if not running then return end
+	local pose = World.pose
+	local d = driver()
+	if not d then
+		-- nobody at the wheel: it rolls to a stop along the road
+		if pose.v ~= 0 then
+			Road.drive(pose, 0, 0, dt, false, true, limitS())
+			pose.h *= 1 - math.min(1, dt * 2)
+		end
+		poseAt = os.clock()
+	elseif os.clock() - poseAt > 0.6 and pose.v ~= 0 then
+		Road.drive(pose, 0, 0, dt, false, true, limitS()) -- driver's connection stalled
+	end
+	World.refresh()
+	if pose.v > 3 and State.get("SideOpen") then State.set("SideOpen", false); doors() end
+	relay += dt
+	if relay >= 1 / 20 then
+		relay = 0
+		Net.Pose:FireAllClients(pose.s, pose.lat, pose.h, pose.v, pose.steer, workspace:GetServerTimeNow())
+	end
+	acc += dt
+	if acc < 1 / 15 then return end
+	local tick = acc
+	acc = 0
+	local wasDoor = State.num("Door")
+	Skin.update(tick)
+	if (wasDoor > 0) ~= (State.num("Door") > 0) then doors() end
+	local list = prey()
+	Mobs.update(tick, list, host.hurt)
+	Net.Ents:FireAllClients(Mobs.wire(), Skin.wire())
+	for _, p in list do
+		if not p.aboard and (p.pos.Z > 620 or p.pos.Z < -620 or math.abs(p.pos.X) > 420) and not p.player:GetAttribute("Grabbed") then
+			fx("taken", p.player)
+			p.hum.Health = 0
+		end
+	end
+	-- the dead come back at every milestone
+	local m = math.floor(pose.s / (Config.ROUTE / Config.MILESTONES))
+	if m > milestone then
+		milestone = m
+		fx("milestone", m, reviveAll(70))
+	end
+	if State.get("Phase") == "won" then return end
+	if Skin.bossDead and not State.get("Gate") then
+		State.set("Gate", true)
+		State.set("BossHP", nil)
+		State.set("Phase", "dawn")
+	end
+	if pose.s > Config.ROUTE + 260 then
+		State.set("Phase", "won")
+		fx("won")
+		task.delay(30, function() if running and onFinish then onFinish(true) end end)
+		return
+	end
+	local lost = next(party) ~= nil and #list == 0
+	for p, rec in party do if rec.loading or p:GetAttribute("Alive") ~= false then lost = false end end
+	if lost then
+		if wipeAt == 0 then wipeAt = os.clock(); fx("wiped") end
+		if os.clock() - wipeAt > 9 then wipeAt = 0; restart() end
+	else
+		wipeAt = 0
+	end
+end
+
+function Match.begin(members: { Player }, finish: (boolean) -> ())
+	Match.stop()
+	onFinish = finish
+	milestone, wipeAt = 0, 0
+	table.clear(looted)
+	World.pose = { s = 40, lat = 4.5, h = 0, v = 0, steer = 0 }
+	World.generate(math.random(1, 1_000_000), #members)
+	World.refresh()
+	Mobs.reset()
+	for _, r in Config.Recipes do if r.once then State.set("Up_" .. r.id, nil) end end
+	for k, v in { Seed = World.seed, Party = #members, Scrap = Config.StartScrapPerPlayer * #members, Ammo = 40, Cans = 0, Fuel = T.startFuel, Tank = T.tank, Door = T.door, Glass = T.glass, RearOpen = false, SideOpen = false, High = false, Gate = false } do State.set(k, v) end
+	Match.buildTruck()
+	doors()
+	for _, p in members do setup(p) end
+	Skin.start(host)
+	State.set("Phase", "drive")
+	running = true
+	poseAt = os.clock()
+	for i, p in members do task.spawn(spawnPlayer, p, i, Config.Player.health) end
+	table.insert(conns, RunService.Heartbeat:Connect(step))
+	table.insert(conns, Net.Pose.OnServerEvent:Connect(onPose))
+	table.insert(conns, Net.Drive.OnServerEvent:Connect(onDrive))
+	table.insert(conns, Net.Shoot.OnServerEvent:Connect(onShoot))
+	table.insert(conns, Net.Look.OnServerEvent:Connect(function(p, pitch)
+		if party[p] and type(pitch) == "number" and pitch == pitch then Net.Look:FireAllClients(p, math.clamp(pitch, -1.5, 1.5)) end
+	end))
+	table.insert(conns, Net.Action.OnServerEvent:Connect(function(p, what, a, b)
+		local rec = allowed(p)
+		local f = rec and type(what) == "string" and actions[what]
+		if not f then return end
+		if p:GetAttribute("Grabbed") and what ~= "struggle" then return end
+		f(p, rec :: Rec, a, b)
+	end))
+	table.insert(conns, Players.PlayerRemoving:Connect(function(p)
+		leaveTurret(p)
+		party[p] = nil
+		if not next(party) then Match.stop() end
+	end))
+	fx("begin")
+end
+
+-- a friend whose teleport arrived late
+function Match.join(p: Player)
+	if not running or party[p] or count() >= Config.MAX_PARTY and next(party) then return end
+	setup(p)
+	task.spawn(spawnPlayer, p, count(), Config.Player.health)
+	local got = {}
+	for k in looted do table.insert(got, k) end
+	local gone = {}
+	for id in World.gone do table.insert(gone, id) end
+	tell(p, "sync", got, gone)
+	tell(p, "begin")
+end
+function Match.active(): boolean return running end
+
+function Match.stop()
+	running = false
+	for _, c in conns do c:Disconnect() end
+	table.clear(conns)
+	table.clear(party)
+	turretUser = nil
+end
+
+return Match

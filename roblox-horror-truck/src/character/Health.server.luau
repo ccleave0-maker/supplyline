@@ -1,0 +1,1 @@
+-- Replaces Roblox's default healing. On this road wounds stay until someone finds a med kit.

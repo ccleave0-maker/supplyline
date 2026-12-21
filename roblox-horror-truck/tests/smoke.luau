@@ -1,0 +1,141 @@
+-- lobby -> squares -> match, every action once, both players
+local E = require("./engine")
+local rbx = E.rbx
+local V, CF = rbx.Vector3.new, rbx.CFrame.new
+E.startServer()
+local a, A = E.addPlayer("Ana")
+local b, B = E.addPlayer("Ben")
+local function run(sec, f) local t = E.now + sec; while E.now < t do E.step(1 / 20); if f then f() end end end
+local RS = E.server.svc("ReplicatedStorage")
+local State, Skin, World, Mobs, Match, Config = E.server.require(RS.Shared.State), nil, nil, nil, nil, E.server.require(RS.Shared.Config)
+local srv = E.server.svc("ServerScriptService").Server
+Skin, World, Mobs, Match = E.server.require(srv.Skin), E.server.require(srv.World), E.server.require(srv.Mobs), E.server.require(srv.Match)
+local Net = E.server.require(RS.Shared.Net)
+local function act(p, ...) E.realm = p; Net.Action:FireServer(...); E.realm = nil end
+local function hrp(p) return p.Character:FindFirstChild("HumanoidRootPart") end
+local pass, fail = 0, 0
+local function check(name, ok, extra) if ok then pass += 1 else fail += 1; print("FAIL", name, extra) end end
+
+run(1)
+check("lobby phase", State.get("Phase") == "lobby")
+check("lobby spawn", hrp(a).Position.Z > 5900)
+-- square 3: Ana hosts, friends only, 2 players
+hrp(a).CFrame = CF(0, 3, 6004)
+run(1)
+E.friends = false
+E.realm = a; Net.Party:FireServer("open", "friends", 2); E.realm = nil
+run(0.5)
+hrp(b).CFrame = CF(1, 3, 6004)
+run(1)
+check("stranger refused", not string.find(State.get("Pad3"), "Ben"), State.get("Pad3"))
+E.friends = true
+run(4)
+check("friend joined", string.find(State.get("Pad3"), "Ben") ~= nil, State.get("Pad3"))
+run(26)
+check("match began", State.get("Phase") == "drive", State.get("Phase"))
+check("spawned in the trailer", hrp(a).Position.Z < 30 and hrp(a).Position.Z > 0, hrp(a).Position)
+run(14)
+local View = A.require(a.PlayerScripts.Client.View)
+check("intro done", not View.cinematic and View.started)
+-- craft the flashlight with 2 of 4 scrap
+hrp(a).CFrame = CF(2, 7.6, 11)
+act(a, "craft", "flashlight"); run(0.3)
+check("flashlight", a:GetAttribute("Light") == true and State.get("Scrap") == 2, State.get("Scrap"))
+State.set("Scrap", 400)
+for _, r in Config.Recipes do act(a, "craft", r.id); run(0.25) end
+for _, r in Config.Recipes do if r.once then check("built " .. r.id, State.has(r.id)) end end
+check("guns", a:GetAttribute("Guns") == "pistol,shotgun,rifle,smg", a:GetAttribute("Guns"))
+-- take the wheel through the real prompt
+hrp(a).CFrame = CF(-1, 7.6, -5); A.cam.CFrame = rbx.CFrame.lookAt(V(-1, 9, -4), V(-2.2, 7.5, -8.4))
+run(0.3); E.key(a, "E", true); run(0.2); E.key(a, "E", false); run(0.3)
+check("driving", View.driving)
+A.move = V(0, 0, -1); run(12)
+check("moving", World.pose.v > 40 and World.pose.s > 300, World.pose.v)
+local VB = B.require(b.PlayerScripts.Client.View)
+check("passenger sees the same truck", math.abs(VB.pose.s - View.pose.s) < 12, VB.pose.s - View.pose.s)
+E.key(a, "V", true); run(1); E.key(a, "V", true); E.key(a, "H", true); E.key(a, "L", true); E.key(a, "C", true); run(0.5); E.key(a, "C", false)
+-- park at the first stop
+local st = World.stops[1]
+World.pose.s = st.s; View.pose.s = st.s; World.pose.v = 0; View.pose.v = 0; View.pose.lat = 4.5; A.move = V(0, 0, 0); run(2)
+E.key(a, "E", true); run(0.6); E.key(a, "E", false); run(0.5)
+check("left the seat", not View.driving)
+act(a, "side"); run(0.3); check("side door", State.get("SideOpen") == true)
+local Geo = E.server.require(RS.Shared.Geo)
+check("crawlers spawned", #Mobs.list > 0)
+local before = State.get("Scrap")
+for k, item in st.loot do
+	local at = Geo.houses[st.kind].loot[item.at]
+	hrp(b).CFrame = CF(World.stopCF(st) * V(at[1], at[2] + 2, at[3])); run(0.15)
+	act(b, "loot", 1, k); run(0.2)
+	if item.item == "fuel" then act(b, "drop"); run(0.1) end
+end
+check("scrap looted", State.get("Scrap") > before)
+b:SetAttribute("Can", true); State.set("Fuel", 10); hrp(b).CFrame = CF(7, 3, -8); run(0.2); act(b, "pour"); run(0.3)
+check("poured", State.get("Fuel") >= 59, State.get("Fuel"))
+-- a can in the hands never blocks the seat: it is stowed, and can be poured later without carrying one
+b:SetAttribute("Can", true); hrp(b).CFrame = CF(1, 7.6, -5); run(0.2); act(b, "sit", "ride"); run(0.3)
+check("sat with a can", b.Character:FindFirstChildOfClass("Humanoid").SeatPart ~= nil and State.get("Cans") == 1 and b:GetAttribute("Can") == nil, State.get("Cans"))
+b.Character:FindFirstChildOfClass("Humanoid").Sit = false; State.set("Fuel", 5); hrp(b).CFrame = CF(7, 3, -8); run(0.2); act(b, "pour"); run(0.3)
+check("poured a stowed can", State.get("Fuel") >= 54 and State.get("Cans") == 0, State.get("Fuel"))
+-- kill a crawler with the pistol through the real gun code
+for _, m in Mobs.list do m.awake = true end
+b.Character:FindFirstChildOfClass("Humanoid").Health = 100
+local killed = #Mobs.list
+hrp(b).CFrame = CF(World.stopCF(st) * V(0, 3, 32))
+run(6, function()
+	local id = Mobs.list[1] and Mobs.list[1].id
+	if id then local at = Mobs.position(id); if at then B.cam.CFrame = rbx.CFrame.lookAt(hrp(b).Position + V(0, 1.5, 0), at); E.mouse(b, false); E.mouse(b, true) end end
+end)
+E.mouse(b, false)
+check("crawler killed", #Mobs.list < killed, #Mobs.list)
+-- stop with eyeballs: they wake up and bite
+for _, s in World.stops do if s.eyes == 3 then
+	World.pose.s = s.s; run(1.5)
+	check("three eyeballs", (function() local n = 0; for _, m in Mobs.list do if m.kind < 4 then n += 1 end end; return n end)() == 3)
+	local h = b.Character:FindFirstChildOfClass("Humanoid"); h.Health = 100
+	hrp(b).CFrame = CF(World.stopCF(s) * (Mobs.list[1].p + V(3, -1, 2)))
+	run(3); check("eyeball bites", h.Health < 100 or b:GetAttribute("Alive") == false, h.Health)
+	break
+end end
+print(string.format("smoke: %d passed, %d failed, script errors %d, warnings %d, biggest unreliable packet %d bytes, parts moved per frame %d", pass, fail, #E.errors, #E.warns, E.stats.unreliable or 0, E.stats.moved or 0))
+-- the Skinwalker ------------------------------------------------------------------
+hrp(a).CFrame = CF(2, 7.6, 11); run(0.2)
+for p in { [a] = 1, [b] = 1 } do if not p:GetAttribute("Alive") then act(a, "craft", "revive"); run(0.6); check("crafted revive", p:GetAttribute("Alive") == true) end; p.Character:FindFirstChildOfClass("Humanoid").Health = 100; p:SetAttribute("Wound", 0) end
+hrp(a).CFrame = CF(0, 7.6, 34); hrp(b).CFrame = CF(0, 7.6, 12)
+State.set("Up_trailer", nil); State.set("Up_armor", nil); State.set("RearOpen", false); State.set("Door", 20)
+local function goto_(mode, limit) local t = E.now + limit; while Skin.mode ~= mode and E.now < t do E.step(0.05) end; return Skin.mode == mode end
+Skin.away(); Skin.timer = 0; World.pose.v = 30
+check("chase", goto_("chase", 3) or Skin.mode == "hunt", Skin.mode)
+Skin.spot = "rear"; Skin.ground = false; Skin.cf = CF(0, 1, 46); Skin.mode = "rear"; Skin.t = 0
+check("door torn, grabs", goto_("grab", 25), Skin.mode)
+local v = Skin.victim
+local friend = if v == a then b else a
+check("wound 0", v:GetAttribute("Wound") == 0)
+check("first grab maul", (function() local t = E.now + 9; while v:GetAttribute("Wound") == 0 and E.now < t do E.step(0.05) end; return v:GetAttribute("Wound") == 1 end)())
+run(0.2)
+check("half health", math.abs(v.Character:FindFirstChildOfClass("Humanoid").Health - 50) < 1, v.Character:FindFirstChildOfClass("Humanoid").Health)
+-- friend shoots it off
+Skin.ground = false; Skin.cf = CF(0, 3.3, 40); Skin.mode = "inside"; Skin.t = 0
+check("grabs again", goto_("grab", 12), Skin.mode)
+v = Skin.victim; friend = if v == a then b else a
+local F = E.clients[friend]
+hrp(friend).CFrame = CF(0, 7.6, math.max(4, hrp(v).Position.Z - 9)); run(0.5)
+local Seen = F.require(friend.PlayerScripts.Client.Creatures)
+run(3, function() local at; for _, q in Seen.targets() do if q.id == 0 and q.r > 2.5 then at = q.at end end; if at then F.cam.CFrame = rbx.CFrame.lookAt(hrp(friend).Position + V(0, 1.5, 0), at); E.mouse(friend, false); E.mouse(friend, true) end end)
+E.mouse(friend, false)
+check("shot off", v:GetAttribute("Grabbed") == nil and v:GetAttribute("Alive") == true, Skin.mode)
+-- second grab with nobody helping: execution
+for p in { [a] = 1, [b] = 1 } do p:SetAttribute("Wound", 1) end
+Skin.ground = false; Skin.cf = CF(0, 3.3, 40); Skin.mode = "inside"; Skin.t = 0
+check("grabs for the kill", goto_("grab", 14), Skin.mode)
+v = Skin.victim
+check("execution", goto_("eat", 9), Skin.mode)
+run(9)
+check("victim dead", v:GetAttribute("Alive") == false)
+run(3)
+local other = if v == a then b else a
+other.Character:FindFirstChildOfClass("Humanoid").Health = 0
+run(14)
+check("restart at checkpoint", a:GetAttribute("Alive") == true and b:GetAttribute("Alive") == true)
+print(string.format("smoke+skin: %d passed, %d failed, script errors %d, warnings %d", pass, fail, #E.errors, #E.warns))
+for i = 1, math.min(3, #E.warns) do print("WARN", E.warns[i]) end

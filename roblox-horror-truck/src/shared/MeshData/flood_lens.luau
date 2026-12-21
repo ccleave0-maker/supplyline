@@ -1,0 +1,1 @@
+return { center = {0.0000, 0.0000, -0.0700}, size = {1.2500, 0.7500, 0.0500}, nv = 24, nt = 12, data = "KLUv/WAgAPUCAMJDDRjAaw7D319VVVVV1SHZtkJSWUIpWSGp3Cmj0KarbI8scQ2q0KfLbJOscR2qgLMghVCa3nsDFaAQ3wAD0sUBgAEBAQwwQO1qDObTahFgAzYkfqAf7vB84w0Y4CM=" }

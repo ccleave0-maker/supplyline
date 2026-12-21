@@ -1,0 +1,17 @@
+{
+  "name": "Last Haul",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": { "Shared": { "$path": "src/shared" } },
+    "ServerScriptService": { "Server": { "$path": "src/server" } },
+    "StarterPlayer": {
+      "$properties": { "CameraMaxZoomDistance": 24, "LoadCharacterAppearance": true },
+      "StarterPlayerScripts": { "Client": { "$path": "src/client" } },
+      "StarterCharacterScripts": { "Health": { "$path": "src/character/Health.server.luau" } }
+    },
+    "Players": { "$properties": { "CharacterAutoLoads": false } },
+    "Workspace": { "$properties": { "StreamingEnabled": false, "FallenPartsDestroyHeight": -400 } },
+    "Lighting": { "$properties": { "Brightness": 0, "ClockTime": 0, "Ambient": [0.01, 0.01, 0.012], "OutdoorAmbient": [0.012, 0.012, 0.016], "GlobalShadows": true, "EnvironmentDiffuseScale": 0, "EnvironmentSpecularScale": 0.02, "Technology": "Future" } },
+    "SoundService": { "$properties": { "RespectFilteringEnabled": true } }
+  }
+}

@@ -1,0 +1,241 @@
+--!strict
+-- The world on a treadmill: road tiles, forest and houses slide past a truck that never moves.
+local Players, RS = game:GetService("Players"), game:GetService("ReplicatedStorage")
+local Shared = RS:WaitForChild("Shared")
+local Config, Road, WorldGen, Geo, State, Spec = require(Shared.Config), require(Shared.Road), require(Shared.WorldGen), require(Shared.Geo), require(Shared.State), require(Shared.TruckSpec)
+local MeshLib, View = require(script.Parent.MeshLib), require(script.Parent.View)
+local WorldView = {}
+local me = Players.LocalPlayer
+local SEG = Config.SEG
+
+type Seg = { parts: { BasePart }, rel: { CFrame }, stop: number?, props: { [string]: BasePart } }
+local segs: { [number]: Seg } = {}
+local stops: { WorldGen.Stop } = {}
+local wrecks: { WorldGen.Hazard } = {}
+WorldView.wrecks = wrecks
+WorldView.gone = {} :: { [number]: boolean }
+WorldView.looted = {} :: { [string]: boolean }
+local pool: { [string]: { BasePart } } = {}
+local folder: Folder
+local seed = 0
+local HIDE = CFrame.new(0, -9000, 0)
+local shownFrame: Road.Frame? = nil
+local boxes = 0
+
+function WorldView.stops(): { WorldGen.Stop } return stops end
+function WorldView.near(range: number): WorldGen.Stop?
+	for _, st in stops do if math.abs(st.s - View.pose.s) < range then return st end end
+	return nil
+end
+function WorldView.stopCF(st: WorldGen.Stop): CFrame return Road.segment(View.frame, st.seg) * st.cf end
+
+function WorldView.start(newSeed: number, party: number)
+	WorldView.stop()
+	folder = Instance.new("Folder")
+	folder.Name = "Road"
+	folder.Parent = workspace
+	seed = newSeed
+	stops = WorldGen.stops(seed, party)
+	wrecks = WorldGen.wrecks(seed, stops)
+	WorldView.wrecks = wrecks
+	table.clear(WorldView.gone)
+	table.clear(WorldView.looted)
+	shownFrame = nil
+end
+function WorldView.stop()
+	if folder then folder:Destroy() end
+	table.clear(segs)
+	table.clear(pool)
+	stops = {}
+end
+
+local function take(name: string): BasePart
+	local list = pool[name]
+	if list and #list > 0 then return table.remove(list) :: BasePart end
+	if name == "#box" then
+		local p = Instance.new("Part")
+		p.Name, p.Anchored, p.Transparency, p.CanTouch, p.CastShadow = "#box", true, 1, false, false
+		p.Parent = folder
+		return p
+	end
+	return MeshLib.new(name, HIDE, folder)
+end
+local function give(p: BasePart)
+	local list = pool[p.Name]
+	if not list then list = {}; pool[p.Name] = list end
+	p.CFrame = HIDE
+	table.insert(list, p)
+end
+
+local LOOT = { fuel = "jerrycan", ammo = "ammo", medkit = "medkit" }
+WorldView.lootMesh = function(item: string, id: number): string return (LOOT :: any)[item] or ("scrap_" .. id % 3) end
+
+local function make(i: number): Seg
+	local g: Seg = { parts = {}, rel = {}, props = {} }
+	local function add(name: string, cf: CFrame): BasePart
+		local p = take(name)
+		table.insert(g.parts, p)
+		table.insert(g.rel, cf * CFrame.new(MeshLib.center(name)))
+		return p
+	end
+	local function box(cf: CFrame, size: Vector3)
+		local p = take("#box")
+		p.Size = size
+		table.insert(g.parts, p)
+		table.insert(g.rel, cf)
+	end
+	add("road", CFrame.new(0, 0.05, 0))
+	add("ground_" .. i % 2, CFrame.identity)
+	box(CFrame.new(0, -3.95, 0), Vector3.new(520, 8, SEG + 3))
+	for _, p in WorldGen.scenery(seed, i, stops) do add(p.mesh, p.cf) end
+	for _, st in stops do
+		if st.seg == i then
+			g.stop = st.id
+			add(st.kind .. "_ext", st.cf)
+			add(st.kind .. "_int", st.cf)
+			local house = (Geo.houses :: any)[st.kind]
+			for _, c in house.col do box(st.cf * CFrame.new(c[1], c[2], c[3], c[7], c[8], c[9], c[10]), Vector3.new(c[4], c[5], c[6])) end
+			for k, item in st.loot do
+				local key = st.id .. ":" .. k
+				if not WorldView.looted[key] then
+					local at = house.loot[item.at]
+					g.props[key] = add(WorldView.lootMesh(item.item, k), st.cf * CFrame.new(at[1], at[2], at[3]) * CFrame.Angles(0, k * 1.7, 0))
+				end
+			end
+		end
+	end
+	for _, w in wrecks do
+		if math.floor(w.s / SEG) == i then
+			local gone = WorldView.gone[w.id]
+			local cf = CFrame.new(if gone then w.lat + math.sign(w.lat) * 9 else w.lat, 0.1, (i + 0.5) * SEG - w.s) * CFrame.Angles(0, w.yaw + (if gone then 1.1 else 0), if gone then 0.25 else 0)
+			g.props["w" .. w.id] = add("wreck", cf)
+			if not gone then box(cf * CFrame.new(0, 2, 0), Vector3.new(6, 4, 14.8)) end
+		end
+	end
+	if i % 75 == 30 then
+		local p = add("sign_dist", CFrame.new(16, 0, 0) * CFrame.Angles(0, math.pi, 0))
+		local gui = p:FindFirstChildOfClass("SurfaceGui") :: SurfaceGui?
+		if not gui then
+			local ng = Instance.new("SurfaceGui")
+			ng.Face, ng.SizingMode, ng.PixelsPerStud, ng.LightInfluence = Enum.NormalId.Front, Enum.SurfaceGuiSizingMode.PixelsPerStud, 40, 1
+			ng.MaxDistance = 260
+			local t = Instance.new("TextLabel")
+			t.BackgroundTransparency, t.Size, t.TextColor3, t.TextScaled = 1, UDim2.new(1, -30, 0, 130), Color3.fromRGB(225, 230, 220), true
+			t.Position = UDim2.fromOffset(15, 14)
+			t.FontFace = Font.fromEnum(Enum.Font.Highway)
+			t.Parent = ng
+			ng.Parent = p
+			gui = ng
+		end
+		local label = (gui :: SurfaceGui):FindFirstChildOfClass("TextLabel")
+		if label then label.Text = string.format("DAWN  %d km", math.max(1, math.floor((Config.ROUTE - i * SEG) / Config.ROUTE * 210))) end
+	end
+	local gateSeg = math.floor(Config.ROUTE / SEG)
+	if i == gateSeg then
+		add("gate", CFrame.identity)
+		for _, c in (Geo.colliders :: any).gate do box(CFrame.new(c[1], c[2], c[3], c[7], c[8], c[9], c[10]), Vector3.new(c[4], c[5], c[6])) end
+		for side = -1, 1, 2 do
+			g.props["leaf" .. side] = add("gate_leaf", CFrame.new(side * 6.4, 0, 0))
+			g.props["leafIndex" .. side] = g.parts[#g.parts]
+		end
+		box(CFrame.new(0, 8, 0), Vector3.new(26, 16, 1.5))
+		g.props.bar = g.parts[#g.parts]
+	end
+	boxes += 1
+	return g
+end
+
+local function drop(g: Seg)
+	for _, p in g.parts do
+		if p.Name == "#box" then p.CanCollide, p.CanQuery = true, true end
+		give(p)
+	end
+end
+
+function WorldView.setLooted(key: string)
+	WorldView.looted[key] = true
+	for _, g in segs do
+		local p = g.props[key]
+		if p then
+			local i = table.find(g.parts, p)
+			if i then table.remove(g.parts, i); table.remove(g.rel, i) end
+			g.props[key] = nil
+			give(p)
+		end
+	end
+end
+function WorldView.smash(id: number)
+	WorldView.gone[id] = true
+	for _, w in wrecks do
+		if w.id == id then
+			local i = math.floor(w.s / SEG)
+			local g = segs[i]
+			if g then drop(g); segs[i] = nil end
+		end
+	end
+end
+
+local gateOpen = 0
+local list, frames = {}, {}
+-- call after View.pose changed. Moves everything, carries anyone standing on the ground along
+function WorldView.update(dt: number)
+	if not folder then return end
+	local old = shownFrame
+	local f = Road.frame(View.pose, View.sway)
+	View.frame = f
+	local i0 = math.floor(View.pose.s / SEG)
+	local changed = false
+	for i, g in segs do
+		if i < i0 - Config.VIEW_BEHIND - 1 or i > i0 + Config.VIEW_AHEAD + 1 then drop(g); segs[i] = nil; changed = true end
+	end
+	local built = 0
+	for k = 0, Config.VIEW_AHEAD do
+		for _, i in if k <= Config.VIEW_BEHIND and k > 0 then { i0 + k, i0 - k } else { i0 + k } do
+			if not segs[i] and i >= Road.first and i <= Road.last and (built < 1 or old == nil) then
+				segs[i] = make(i)
+				built += 1
+				changed = true
+			end
+		end
+	end
+	local open = State.get("Gate") == true
+	if open and gateOpen < 1 then gateOpen = math.min(1, gateOpen + dt / 5); changed = true elseif not open then gateOpen = 0 end
+	if not changed and old and old.x == f.x and old.z == f.z and old.inv == f.inv then return end
+
+	-- players and dropped things on the ground move with the world
+	local c = me.Character
+	local r = c and c:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if old and r and not r.Anchored and not Spec.aboard(r.Position, State.has("trailer")) then
+		local s, lat = Road.unplace(old, r.Position, View.pose.s - r.Position.Z)
+		if math.abs(s - View.pose.s) < 900 then
+			local move = Road.place(f, s, lat) * Road.place(old, s, lat):Inverse()
+			if (move.Position + move:VectorToWorldSpace(r.Position) - r.Position).Magnitude > 1e-4 then r.CFrame = move * r.CFrame end
+		end
+	end
+	shownFrame = f
+	table.clear(list)
+	table.clear(frames)
+	local n = 0
+	for i, g in segs do
+		local base = Road.segment(f, i)
+		if g.props.bar then
+			g.props.bar.CanCollide = gateOpen < 0.6
+			for side = -1, 1, 2 do
+				local ix = table.find(g.parts, g.props["leaf" .. side])
+				if ix then
+					local e = gateOpen * gateOpen * (3 - 2 * gateOpen)
+					g.rel[ix] = CFrame.new(side * (6.4 + 12.4 * e), 0, 1.2) * CFrame.new(MeshLib.center("gate_leaf"))
+				end
+			end
+		end
+		for k, p in g.parts do
+			n += 1
+			list[n] = p
+			frames[n] = base * g.rel[k]
+		end
+	end
+	workspace:BulkMoveTo(list, frames, Enum.BulkMoveMode.FireCFrameChanged)
+end
+function WorldView.partCount(): number return #list end
+
+return WorldView
