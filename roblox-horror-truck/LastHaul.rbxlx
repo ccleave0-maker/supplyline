@@ -3409,7 +3409,7 @@ function Swarm.spawn(party: number)
 	local far = World.pose.s / Config.ROUTE
 	local n = math.clamp(math.floor(1.6 + party * 0.8 + far * 2.2 + rng:NextNumber(0, 1.2)), 2, K.most)
 	if party == 1 then n = math.min(n, 3) end -- nobody else to work the minigun
-	if Swarm.waves == 1 then n = math.min(n, 1 + party) end
+	n = math.min(n, 1 + Swarm.waves) -- two at first, then one more each time
 	for i = 1, n do
 		serial = serial % 60 + 1
 		local side = if i % 2 == 0 then 1 else -1
@@ -3429,7 +3429,7 @@ function Swarm.position(id: number): Vector3?
 	return e and e.p
 end
 -- how much scrap falls out of one of them
-function Swarm.drop(kind: number): number return K.scrap + (if kind == 3 then 1 else 0) + (if State.has("magnet") then 2 else 0) end
+function Swarm.drop(kind: number): number return K.scrap - (if State.num("Party") > 2 then 1 else 0) + (if kind == 3 then 1 else 0) + (if State.has("magnet") then 2 else 0) end
 function Swarm.hit(id: number, damage: number): (Eye?, boolean)
 	for i, e in Swarm.list do
 		if e.id == id then

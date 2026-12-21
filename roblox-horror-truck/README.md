@@ -21,7 +21,7 @@ It is always night and always snowing. The sun never comes up: only headlights, 
 ## What hunts you
 
 - **The Skinwalker** chases the truck, screams and runs when you shoot it, and comes back. The first grab costs half your health, the second kills. In the last stretch it stops being afraid.
-- **Eyeball packs** come up behind the moving truck every 2 to 4.5 minutes. The minigun on the open trailer is made for them. Every one you shoot drops 3 or 4 scrap (more with the magnet), which flies into the truck by itself. Ignore them and they chew through the back door and come in.
+- **Eyeball packs** come up behind the moving truck every 2 to 4.5 minutes. The minigun on the open trailer is made for them. Every one you shoot drops 2 to 4 scrap (more with the magnet), which flies into the truck by itself. Ignore them and they chew through the back door and come in.
 - **Houses** have crawlers outside and sometimes three eyeballs inside.
 
 ## The workbench
