@@ -58,7 +58,7 @@ function Snow.step(dt: number, driving: boolean)
 		local d = q - eye
 		q = eye + Vector3.new((d.X + SIZE.X / 2) % SIZE.X - SIZE.X / 2, (d.Y + SIZE.Y / 2) % SIZE.Y - SIZE.Y / 2, (d.Z + SIZE.Z / 2) % SIZE.Z - SIZE.Z / 2)
 		at[i] = q
-		local show = q.Y > -1
+		local show = q.Y > -1 and (q - cam.Position).Magnitude > 4 -- never a plate-sized flake on the lens
 		if show then
 			for _, b in dry do
 				local l = b.inv * q

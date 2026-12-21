@@ -82,6 +82,7 @@ end
 function on.hurt(n, why)
 	Mood.hurt = math.min(1, 0.35 + n / 50)
 	View.kick(0.5 + n / 30)
+	if why ~= "maul" then Audio.play("bite", nil, 1, math.clamp(0.6 + n / 30, 0.6, 1.2)) end
 end
 function on.hit() Hud.hit() end
 function on.shot(p, gun, dir) Guns.remoteShot(p, gun, dir) end
@@ -92,7 +93,8 @@ function on.loot(stop, index, p, item, n)
 end
 function on.fuel(p) Audio.play("refuel", Spec.fuelPoint); Hud.note(if p == me then "Tank topped up" else p.DisplayName .. " filled the tank") end
 function on.craft(p, id)
-	Audio.play("craft", Spec.benchPoint)
+	local big = Config.RecipeById[id].once and Config.RecipeById[id].cat ~= "You"
+	Audio.play(if big then "upgrade" else "craft", Spec.benchPoint)
 	if p ~= me and Config.RecipeById[id].once then Hud.note(p.DisplayName .. " built " .. Config.RecipeById[id].name) end
 	if p == me and Config.RecipeById[id].gun then -- straight into your hands
 		task.spawn(function()
@@ -124,18 +126,22 @@ function on.stinger() Audio.play("stinger") end
 function on.chase() Audio.play("sw_roar", Vector3.new(0, 10, 190)); Audio.play("stinger", nil, 0.9, 0.7) end
 function on.hunt() Audio.play("sw_scream", Vector3.new(math.random(-60, 60), 8, 90), 0.85); Hud.note("Something is running through the trees") end
 function on.scream() Audio.play("sw_scream", Creatures.voice()); View.kick(1.1) end
-function on.leap() Audio.play("sw_roar", Creatures.voice(), 1.1) end
+function on.leap() Audio.play("sw_roar", Creatures.voice(), 1.1, 0.7); Audio.play("leap", Creatures.voice()) end
 function on.land(spot)
-	View.kick(2.1)
-	Audio.play("roof_slam", Creatures.voice())
+	View.kick(3)
+	Mood.hurt = math.max(Mood.hurt, 0.3)
+	Audio.play("jump_on", Creatures.voice())
+	Audio.play("roof_slam", Creatures.voice(), 0.85)
+	Audio.play("stinger", nil, 1.2, 0.8)
 	Hud.note(if spot == "hood" then "It is on the hood" elseif spot == "roof" then "It is on the roof" elseif spot == "deck" then "It is on the trailer" else "It is at the back door")
 end
-function on.broke(what) View.kick(2); Audio.play("metal_tear", if what == "Door" then Spec.rearDoor.Position else Creatures.voice()); Hud.note(if what == "Door" then (if Creatures.mode == "away" then "They chewed through the back door" else "It tore the back door open") else "It broke the windshield") end
+function on.broke(what) View.kick(2); Audio.play(if what == "Door" then "metal_tear" else "glass", if what == "Door" then Spec.rearDoor.Position else Creatures.voice()); Hud.note(if what == "Door" then (if Creatures.mode == "away" then "They chewed through the back door" else "It tore the back door open") else "It broke the windshield") end
 function on.grab(p)
 	Hud.grabbed = p
 	Creatures.victim = p
-	Audio.play("sw_scream", Creatures.voice(), 1.15)
-	if p == me then View.kick(2.5); Mood.hurt = 0.8; Hud.bench(false) end
+	Audio.play("grab", Creatures.voice())
+	Audio.play("sw_scream", Creatures.voice(), 1.15, 0.8)
+	if p == me then Audio.play("jumpscare"); View.kick(2.5); Mood.hurt = 0.8; Hud.bench(false) end
 end
 function on.saved(by, victim)
 	Creatures.victim, Hud.grabbed = nil, nil
@@ -240,7 +246,8 @@ RunService:BindToRenderStep("World", Enum.RenderPriority.Input.Value + 5, functi
 	end
 end)
 
-local spectate = 0
+local spectate, risen = 0, false
+local ONTRUCK = { leap = true, rear = true, hood = true, roof = true, deck = true, inside = true, grab = true, eat = true }
 RunService:BindToRenderStep("Hands", Enum.RenderPriority.Camera.Value + 2, function(dt)
 	Audio.step(dt)
 	-- snow underfoot, wind outside, less of it behind steel or walls
@@ -258,8 +265,18 @@ RunService:BindToRenderStep("Hands", Enum.RenderPriority.Camera.Value + 2, funct
 	Audio.loop("music_lobby", 0)
 	local cam = workspace.CurrentCamera
 	if me:GetAttribute("Grabbed") and not View.cinematic and Creatures.mode == "grab" then
-		local face = Creatures.voice().Position
-		cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, face), 0.85) * CFrame.Angles(math.noise(os.clock() * 9) * 0.05, math.noise(os.clock() * 9, 3) * 0.05, 0)
+		-- eye to eye with it: the hand holds you right in front of the skull
+		local face, chest = Creatures.skull().Position, Creatures.root.Position
+		local out = cam.CFrame.Position - chest
+		out = Vector3.new(out.X, 0, out.Z)
+		out = if out.Magnitude > 0.5 then out.Unit else Creatures.root.LookVector
+		local n = os.clock() * 9
+		out = (out + Vector3.new(-out.Z, 0, out.X) * 0.55).Unit -- a little to the side, and close: on the deck there is a wall right behind you
+		local at = face + out * 3.7 + Vector3.new(0, -0.5 + math.noise(n, 5) * 0.4, 0)
+		cam.CFrame = CFrame.lookAt(at, face + Vector3.new(0, 0.3, 0)) * CFrame.Angles(math.noise(n) * 0.07, math.noise(n, 3) * 0.07, math.noise(n, 7) * 0.12)
+		Creatures.face(true, at + Vector3.new(0, 1.6, 0) + out * 0.4)
+	else
+		Creatures.face(false)
 	end
 	-- the dead ride along with the living
 	local dead = me:GetAttribute("Alive") == false
@@ -283,9 +300,17 @@ RunService:BindToRenderStep("Hands", Enum.RenderPriority.Camera.Value + 2, funct
 	local close = math.clamp(1 - Creatures.near / 90, 0, 1)
 	Mood.danger += ((if active then math.max(0.35, close) else 0) - Mood.danger) * math.min(1, dt * 1.6)
 	local boss = State.get("BossHP") ~= nil
-	Audio.loop("music_chase", if active and not boss then 1 else 0)
-	Audio.loop("music_boss", if boss then 1 else 0)
-	Audio.loop("heartbeat", if active then math.clamp(close * 1.4, 0, 1) else 0, 0.9 + close * 0.35)
+	-- three steps up: something is out there, a pack is on you, it is on the truck
+	local panic = ONTRUCK[m] == true and (not boss or m == "grab")
+	local pack = Creatures.pack() and not active and not boss
+	Audio.loop("music_panic", if panic then 1 else 0, nil, nil, 9)
+	Audio.loop("music_pack", if pack then 1 else 0, nil, nil, 3)
+	Audio.loop("music_chase", if active and not boss and not panic then 1 else 0, nil, nil, 5)
+	Audio.loop("music_boss", if boss and not panic then 1 else 0, nil, nil, 5)
+	Audio.loop("claw", if m == "rear" or m == "hood" or m == "roof" then 1 else 0, nil, Creatures.voice(), 9)
+	if m == "chase" and Creatures.near < 75 and not risen then risen = true; Audio.play("riser") elseif m == "away" or ONTRUCK[m] then risen = false end
+	local low = if h0 and h0.Health > 0 then math.clamp(1 - h0.Health / 45, 0, 1) else 0
+	Audio.loop("heartbeat", math.max(if active then math.clamp(close * 1.4, 0, 1) else 0, low), 0.9 + math.max(close, low) * 0.35)
 	local fl = WorldView.flare
 	Audio.loop("flare", if fl then math.clamp(1.1 - (fl - cam.CFrame.Position).Magnitude / 45, 0, 1) else 0)
 	Audio.loop("night_amb", 1)
@@ -296,7 +321,7 @@ RunService:BindToRenderStep("Hands", Enum.RenderPriority.Camera.Value + 2, funct
 	end
 	local st = WorldView.near(120)
 	Audio.loop("house_amb", if st and math.abs(View.pose.v) < 5 then 1 else 0)
-	Audio.loop("radio", if View.started and not active and math.abs(View.pose.v) > 1 then 0.6 else 0)
+	Audio.loop("radio", if View.started and not active and not pack and math.abs(View.pose.v) > 1 then 0.6 else 0)
 end)
 
 if MeshLib.blocked then Hud.line("Models are switched off. Studio: File > Experience Settings > Security > Allow Mesh / Image APIs.", nil, 20) end

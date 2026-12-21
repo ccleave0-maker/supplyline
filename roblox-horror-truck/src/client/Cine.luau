@@ -26,6 +26,17 @@ local function run(time: number, take: boolean, f: (number, number) -> ()): bool
 	return token == mine
 end
 
+-- a cold light from the side for the outside shots, so the truck stands out against the black
+local function rim(at: Vector3, power: number): Part
+	local p = Instance.new("Part")
+	p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.Transparency, p.Size, p.CFrame = true, false, false, false, 1, Vector3.one * 0.2, CFrame.new(at)
+	p.Parent = workspace
+	local l = Instance.new("PointLight")
+	l.Color, l.Range, l.Brightness = Color3.fromRGB(150, 180, 230), 60, power
+	l.Parent = p
+	return p
+end
+
 function Cine.intro()
 	Hud.show(false)
 	View.started = false
@@ -33,8 +44,10 @@ function Cine.intro()
 	Hud.line("Two hundred and ten kilometres to the last gate.", 3.4, 28)
 	task.wait(1.2)
 	local lit, said, inside = false, false, false
+	local cold: Part? = rim(Vector3.new(-30, 17, -34), 1.5)
 	run(12.5, true, function(t)
 		local cam = workspace.CurrentCamera
+		if t > 6.6 and cold then cold:Destroy(); cold = nil end
 		if t < 6.6 then
 			local k = smooth(t / 6.6)
 			cam.CFrame = CFrame.lookAt(Vector3.new(-26 + 16 * k, 3.2 + 2 * k, -62 + 14 * k), Vector3.new(0, 6.5, -14))
@@ -53,6 +66,7 @@ function Cine.intro()
 		end
 		if t > 7.4 and not said then said = true; Hud.line("Fuel in the houses. Scrap for the bench. Do not stop for anything that calls your name.", 4, 21) end
 	end)
+	if cold then cold:Destroy() end
 	View.started = true
 	View.cinematic = false
 	Hud.fade(0, 0.3)
@@ -217,6 +231,7 @@ end
 
 function Cine.won()
 	Hud.show(false)
+	local cold = { rim(Vector3.new(34, 20, -14), 1.3), rim(Vector3.new(30, 22, 34), 1.1) }
 	run(26, true, function(t)
 		local cam = workspace.CurrentCamera
 		local k = smooth(t / 24)
@@ -232,6 +247,7 @@ function Cine.won()
 	end)
 	Hud.fade(1, 1.5)
 	task.wait(2)
+	for _, p in cold do p:Destroy() end
 	View.cinematic = false
 end
 

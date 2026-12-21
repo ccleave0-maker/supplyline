@@ -148,7 +148,7 @@ def minigun():      # six barrels that spin, on the open trailer. barrels: pivot
     b.box((-.95, .1, -.1), (.9, 1.3, 1.2), srgb("3f4a2d"), bevel=.08); b.box((-.95, .1, .56), (.96, 1.36, .12), srgb("2c351f"), bevel=.03)
     for k in range(9): a = k / 8; b.box((-.55 + .34 * a, .25, .62 + .28 * math.sin(a * 3.14)), (.07, .5, .22), srgb("b08a3a"), rot=(0, -1.2 + a * 1.2, 0), bevel=.02)      # belt
     b.cyl((.42, -.2, -.05), (.42, .55, -.05), .24, BLK, seg=14)      # motor
-    for s in (-1, 1): b.cyl((s * .3, -1.7, .05), (s * .3, -1.7, .75), .075, BLK, seg=10); b.box((s * 1.25, 1.0, .35), (1.35, .1, 2.1), mix(STEEL, RUST, .45), rot=(0, 0, -s * .18), bevel=.03); [b.cyl((s * 1.25 + x, 1.06, .35 + z), (s * 1.25 + x, 1.14, .35 + z), .05, DKST, seg=6) for x in (-.5, .5) for z in (-.9, .9)]
+    for s in (-1, 1): b.cyl((s * .3, -1.7, .05), (s * .3, -1.7, .75), .075, BLK, seg=10); b.box((s * 1.3, 1.0, -.3), (1.2, .1, 1.1), mix(DKST, RUST, .3), rot=(0, 0, -s * .18), bevel=.03); [b.cyl((s * 1.3 + x, 1.06, -.3 + z), (s * 1.3 + x, 1.14, -.3 + z), .05, DKST, seg=6) for x in (-.45, .45) for z in (-.42, .42)]      # low and dark: it must not hide what you shoot at
     b.box((0, -1.7, .1), (.66, .12, .12), BLK); b.box((0, .3, .5), (.08, .9, .1), BLK); b.box((0, .7, .66), (.05, .05, .3), BLK); ob = b.build("g"); paint(ob, lambda p, n, a, c: mix(c, STEEL, max(0, a - .9) * 2 * max(0, fbm(p, 4))), ao=.5, rays=12, dist=.6); export(ob, "turret_gun")
     b = Builder(11)
     for k in range(6): a = k * math.pi / 3; x, z = math.cos(a) * .24, math.sin(a) * .24; b.cyl((x, 0, z), (x, 3.7, z), .085, STEEL, seg=10); b.cyl((x, 3.7, z), (x, 3.72, z), .05, BLK, seg=8)
@@ -171,8 +171,8 @@ def bench():      # small things the new recipes bolt on. each has its pivot whe
 def extras():      # gunner's armor round the minigun, and the magnet that hangs off the last bumper
     b = Builder(6); A = mix(DKST, srgb("4a4f42"), .5)
     for s in (-1, 1):
-        b.box((s * 2.35, .75, .35), (1.7, .16, 3.5), A, rot=(0, 0, -s * .42), bevel=.05); b.box((s * 3.35, -.75, .1), (.16, 2.3, 3.0), A, rot=(0, 0, s * .1), bevel=.05); b.cyl((0, .1, -.95), (s * 2.0, .72, -.75), .1, STEEL, seg=8); b.cyl((0, -.2, -1.05), (s * 3.3, -.75, -.7), .1, STEEL, seg=8)
-        for x, z in ((-.65, -1.4), (.65, -1.4), (-.65, 1.6), (.65, 1.6)): b.cyl((s * 2.35 + x, .86 - s * x * .44 * s * s, .35 + z), (s * 2.35 + x, 1.0 - s * x * .44, .35 + z), .08, STEEL, seg=6)
+        b.box((s * 2.55, .75, -.2), (1.7, .16, 2.4), A, rot=(0, 0, -s * .42), bevel=.05); b.box((s * 3.35, -.75, .1), (.16, 2.3, 3.0), A, rot=(0, 0, s * .1), bevel=.05); b.cyl((0, .1, -.95), (s * 2.0, .72, -.75), .1, STEEL, seg=8); b.cyl((0, -.2, -1.05), (s * 3.3, -.75, -.7), .1, STEEL, seg=8)
+        for x, z in ((-.65, -.95), (.65, -.95), (-.65, .95), (.65, .95)): b.cyl((s * 2.55 + x, .86 - s * x * .44 * s * s, -.2 + z), (s * 2.55 + x, 1.0 - s * x * .44, -.2 + z), .08, STEEL, seg=6)
     ob = b.build("g"); paint(ob, lambda p, n, a, c: mix(mix(c, RUST, max(0, fbm(p, 1.4)) * .9), STEEL, max(0, a - .9) * 1.5 * max(0, fbm(p, 5))), ao=.5, rays=10, dist=1); export(ob, "gun_shield")
     b = Builder(7); b.cyl((0, 0, 0), (0, 0, -.55), 1.15, srgb("7a2018"), seg=30); b.cyl((0, 0, -.55), (0, 0, -.7), .95, STEEL, seg=30); b.cyl((0, 0, .0), (0, 0, .3), .5, BLK, seg=18)
     for k in range(3): a = k * 2.094; b.cyl((math.cos(a) * .95, math.sin(a) * .95, .02), (0, 0, 1.3), .05, CHROME, seg=6)

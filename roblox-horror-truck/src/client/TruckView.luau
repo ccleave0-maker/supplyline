@@ -30,6 +30,7 @@ local function anchor(cf: CFrame, name: string?): BasePart
 	return p
 end
 TruckView.anchor = anchor
+local rearLights: { SpotLight } = {}
 local function spot(cf: CFrame, range: number, angle: number, power: number, color: Color3, shadows: boolean): SpotLight
 	local l = Instance.new("SpotLight")
 	l.Face, l.Range, l.Angle, l.Brightness, l.Color, l.Shadows = Enum.NormalId.Front, range, angle, power, color, shadows
@@ -98,7 +99,9 @@ local build: { [string]: (add: (Instance) -> ()) -> () } = {
 			local ln = MeshLib.new("flood_lens", cf, folder)
 			ln.Material = Enum.Material.Neon
 			add(ln)
-			add(spot(cf, 120, 80, 4, WHITE, i == 1).Parent :: Instance)
+			local l = spot(cf, 120, 80, 4, WHITE, i == 1)
+			table.insert(rearLights, l)
+			add(l.Parent :: Instance)
 		end
 	end,
 	armor = function(add) add(MeshLib.new("armor", Spec.armor, folder)) end,
@@ -198,6 +201,7 @@ function TruckView.stop()
 	table.clear(wheels)
 	table.clear(beams)
 	table.clear(extras)
+	table.clear(rearLights)
 	TruckView.turret, barrels, shield, arc = nil, nil, nil, nil
 end
 function TruckView.zap()
@@ -205,6 +209,7 @@ function TruckView.zap()
 end
 
 function TruckView.step(dt: number)
+	for _, l in rearLights do l.Brightness = if State.has("turret") then 0.8 else 4 end -- they shine on the gunner's back and turn the gun plates white
 	if not folder or not folder.Parent then return end
 	clock += dt
 	local pose = View.pose

@@ -308,7 +308,7 @@ function Guns.step(dt: number)
 		flash.CFrame = base * TruckView.turretAim * CFrame.new(MUZZLE.turret)
 	end
 	-- the torch lags your eyes a little, like a real arm
-	local lit = me:GetAttribute("Light") == true and h ~= nil and h.Health > 0 and not View.cinematic
+	local lit = me:GetAttribute("Light") == true and h ~= nil and h.Health > 0 and not View.cinematic and not (View.chase and View.driving)
 	aimLag = aimLag:Lerp(cam, math.min(1, dt * 16))
 	torch.CFrame = if lit then CFrame.new((cam * CFrame.new(0.45, -0.35, -0.6)).Position) * (aimLag - aimLag.Position) else HIDE
 	torchLight.Enabled = lit

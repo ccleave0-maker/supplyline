@@ -44,10 +44,24 @@ function Creatures.start()
 	local l = Instance.new("PointLight")
 	l.Name, l.Color, l.Range, l.Brightness = "Eyes", Color3.fromRGB(255, 196, 120), 5, 0.5
 	l.Parent = skin.sw_eyes
+	local lit = voice:Clone()
+	lit.Parent = folder
+	local g = Instance.new("PointLight")
+	glow = g
+	g.Color, g.Range, g.Brightness, g.Enabled = Color3.fromRGB(255, 176, 140), 16, 1.6, false
+	g.Parent = lit
 	Creatures.mode, net.mode = "away", "away"
 end
 function Creatures.stop() if folder then folder:Destroy() end; table.clear(mobs); table.clear(loot) end
 function Creatures.voice(): BasePart return voice end
+function Creatures.skull(): BasePart return skin.sw_skull end
+local glow: PointLight? -- so whoever it holds can see what is holding them
+function Creatures.face(on: boolean, at: Vector3?)
+	local l = glow
+	if not l or not l.Parent then return end -- the match has not started yet
+	if at then (l.Parent :: BasePart).CFrame = CFrame.new(at) end
+	l.Enabled = on
+end
 
 -- draw a pose with the creature's root at cf (also used by the cutscenes)
 function Creatures.draw(cf: CFrame, p: Rig.Pose)
@@ -146,6 +160,10 @@ local function gaitFor(speed: number, t: number): Rig.Pose
 	return Rig.gait(cur.phase, math.clamp((speed - 8) / 26, 0, 1), t)
 end
 
+function Creatures.pack(): boolean -- eyeballs after the truck
+	for _, m in mobs do if m.truck and not m.die then return true end end
+	return false
+end
 local clock = 0
 function Creatures.step(dt: number)
 	if not folder or not folder.Parent then return end

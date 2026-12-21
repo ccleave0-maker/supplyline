@@ -4,11 +4,12 @@ local Players, RS = game:GetService("Players"), game:GetService("ReplicatedStora
 local Shared = RS:WaitForChild("Shared")
 local Config, State, Net, Spec, Geo = require(Shared.Config), require(Shared.State), require(Shared.Net), require(Shared.TruckSpec), require(Shared.Geo)
 local View, WorldView, Audio = require(script.Parent.View), require(script.Parent.WorldView), require(script.Parent.Audio)
-local Interact = { text = nil :: string?, hold = 0, progress = 0, down = false, onBench = nil :: (() -> ())? }
+local Interact = { text = nil :: string?, hold = 0, progress = 0, down = false, onBench = nil :: (() -> ())?, quiet = false }
 local me = Players.LocalPlayer
 type Option = { text: string, hold: number, act: () -> () }
 local current: Option? = nil
 local used = false
+local seated = 0
 local NAMES = { fuel = "Take the fuel can", scrap = "Take scrap", ammo = "Take ammo", medkit = "Use the med kit" }
 
 local function act(...: any) Net.Action:FireServer(...) end
@@ -83,6 +84,9 @@ end
 
 function Interact.step(dt: number)
 	local o = find()
+	-- riding along: the hint goes away after a moment and leaves you the view. The key still works
+	seated = if o and (o.text == "Leave the seat" and math.abs(View.pose.v) > 25 or o.text == "Leave the minigun") then seated + dt else 0
+	Interact.quiet = seated > 4
 	if (o and o.text) ~= (current and current.text) then Interact.progress = 0 end
 	current = o
 	Interact.text = o and o.text

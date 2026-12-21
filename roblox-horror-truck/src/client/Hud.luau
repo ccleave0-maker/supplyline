@@ -48,9 +48,10 @@ function Hud.build()
 	local pg = me:WaitForChild("PlayerGui")
 	over = make("ScreenGui", pg, { Name = "Over", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 20 })
 	gui = make("ScreenGui", pg, { Name = "Hud", ResetOnSpawn = false, DisplayOrder = 5, Enabled = false, ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets })
-	-- edges stay darker than the middle
+	-- edges stay darker than the middle, underneath the numbers so those stay easy to read
+	local edges = make("ScreenGui", pg, { Name = "Edges", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 1 })
 	for i, d in { { UDim2.fromScale(0, 0), UDim2.fromScale(0.28, 1), 0 }, { UDim2.fromScale(0.72, 0), UDim2.fromScale(0.28, 1), 180 }, { UDim2.fromScale(0, 0), UDim2.fromScale(1, 0.3), 90 }, { UDim2.fromScale(0, 0.7), UDim2.fromScale(1, 0.3), 270 } } do
-		local f = make("Frame", over, { Position = d[1], Size = d[2], BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 1 })
+		local f = make("Frame", edges, { Position = d[1], Size = d[2], BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 1 })
 		make("UIGradient", f, { Rotation = d[3], Transparency = NumberSequence.new(0.35, 1) })
 		vign[i] = f
 	end
@@ -156,7 +157,10 @@ function Hud.line(text: string, hold: number?, size: number?)
 	end
 end
 function Hud.note(text: string)
-	local n = label(notes, text, 18, { TextXAlignment = Enum.TextXAlignment.Center })
+	local shown = {}
+	for _, c in notes:GetChildren() do if c:IsA("TextLabel") then table.insert(shown, c) end end
+	if #shown >= 3 then shown[1]:Destroy() end
+	local n = label(notes, text, 18, { TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 9 }) -- readable over the open bench too
 	make("UIStroke", n, { Color = Color3.new(0, 0, 0), Transparency = 0.4, Thickness = 1.5 })
 	task.delay(3.2, function() n:Destroy() end)
 end
@@ -242,7 +246,7 @@ function Hud.step(dt: number, stamina: number)
 	local stroke = hit:FindFirstChildOfClass("UIStroke")
 	if stroke then stroke.Transparency = if hitT > 0 then 0 else 1 end
 	-- prompt
-	local text = if Hud.benchOpen then nil else Interact.text
+	local text = if Hud.benchOpen or Interact.quiet then nil else Interact.text
 	prompt.Visible = text ~= nil
 	if text then
 		promptText.Text = (if touch then "" elseif UIS:GetLastInputType() == Enum.UserInputType.Gamepad1 then "X   " else "E   ") .. text
