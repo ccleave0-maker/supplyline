@@ -399,7 +399,8 @@ local function onPose(p: Player, s: any, lat: any, h: any, v: any, steer: any)
 	local room = (T.maxSpeed + 10) * dt * 1.4 + 3
 	local ds = math.clamp(s - pose.s, -room, room)
 	pose.s = math.clamp(pose.s + ds, 0, limitS())
-	pose.lat = math.clamp(lat, -T.wall, T.wall)
+	local lo, hi = Road.walls(pose.s)
+	pose.lat = math.clamp(lat, lo, hi)
 	pose.h, pose.v, pose.steer = math.clamp(h, -0.9, 0.9), v, math.clamp(steer, -1, 1)
 	local burn = T.burnPerStud * (if pose.s > Config.ROUTE - Config.BOSS_LENGTH then T.bossBurn else 1)
 	State.set("Fuel", math.max(0, State.num("Fuel") - math.abs(ds) * burn))
@@ -424,7 +425,7 @@ end
 
 local function restart()
 	local s = checkpoint()
-	World.pose = { s = s, lat = 4.5, h = 0, v = 0, steer = 0 }
+	World.pose = { s = s, lat = T.lane, h = 0, v = 0, steer = 0 }
 	World.refresh()
 	Mobs.stop, Mobs.list = nil, {}
 	Skin.start(host, true)
@@ -511,7 +512,7 @@ function Match.begin(members: { Player }, finish: (boolean) -> ())
 	onFinish = finish
 	milestone, wipeAt = 0, 0
 	table.clear(looted)
-	World.pose = { s = 40, lat = 4.5, h = 0, v = 0, steer = 0 }
+	World.pose = { s = 40, lat = T.lane, h = 0, v = 0, steer = 0 }
 	World.generate(math.random(1, 1_000_000), #members)
 	World.refresh()
 	Mobs.reset()

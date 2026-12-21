@@ -56,7 +56,45 @@ check("passenger sees the same truck", math.abs(VB.pose.s - View.pose.s) < 12, V
 E.key(a, "V", true); run(1); E.key(a, "V", true); E.key(a, "H", true); E.key(a, "L", true); E.key(a, "C", true); run(0.5); E.key(a, "C", false)
 -- park at the first stop
 local st = World.stops[1]
-World.pose.s = st.s; View.pose.s = st.s; World.pose.v = 0; View.pose.v = 0; View.pose.lat = 4.5; A.move = V(0, 0, 0); run(2)
+World.pose.s = st.s; View.pose.s = st.s; World.pose.v = 0; View.pose.v = 0; View.pose.lat = 30; A.move = V(0, 0, 0); run(2)
+-- snow: falls outside, never in the truck or the house; the highway is wide and always has a way through
+do
+	local gen, road = E.server.require(RS.Shared.WorldGen), E.server.require(RS.Shared.Road)
+	local wet, shown = 0, 0
+	local hcf, half = World.stopCF(st), gen.HALF[st.kind]
+	for _ = 1, 40 do
+		run(0.05)
+		for _, p in E.workspace.Snow:GetChildren() do
+			local q = p.CFrame.Position
+			if q.Y > -100 then
+				shown += 1
+				local l = hcf:PointToObjectSpace(q)
+				if math.abs(q.X) < 4.5 and q.Y > 4 and q.Y < 13.5 and q.Z > -12 and q.Z < 40 or math.abs(l.X) < half.X and math.abs(l.Z) < half.Z and l.Y > 0 and l.Y < 10 then wet += 1 end
+			end
+		end
+	end
+	check("snow falls", shown > 2000, shown)
+	check("no snow indoors", wet == 0, wet)
+	local shut, jams = 0, 0
+	for seed = 1, 30 do
+		local ws = gen.wrecks(seed, gen.stops(seed, 3))
+		for _, w in ws do
+			local used = {}
+			for _, q in ws do if q.lat > 0 and math.abs(q.s - w.s) < 110 then for i, x in Config.LANES do if math.abs(q.lat - x) < 7.4 then used[i] = true end end end end
+			if used[1] and used[2] or used[2] and used[3] or used[1] and used[3] then jams += 1 end
+			if used[1] and used[2] and used[3] then shut += 1 end
+		end
+	end
+	check("one lane is always open", shut == 0 and jams > 100, shut .. " shut, " .. jams .. " jammed")
+	local ok, seen = true, ""
+	for _, lat in { -40, -10, 40 } do
+		local pose = { s = Config.ROUTE - 900, lat = lat, h = 0, v = 60, steer = 0 }
+		for _ = 1, 3000 do road.drive(pose, 1, 0, 1 / 60, true, false, Config.ROUTE + 200) end
+		if math.abs(pose.lat - Config.Truck.lane) > 8.1 or pose.s < Config.ROUTE + 100 then ok = false end
+		seen ..= string.format(" %d->%.1f@%d", lat, pose.lat, pose.s - Config.ROUTE)
+	end
+	check("barriers lead every lane to the gate", ok, seen)
+end
 E.key(a, "E", true); run(0.6); E.key(a, "E", false); run(0.5)
 check("left the seat", not View.driving)
 act(a, "side"); run(0.3); check("side door", State.get("SideOpen") == true)

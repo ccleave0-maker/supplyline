@@ -33,7 +33,7 @@ function LobbyView.build()
 	folder = f
 	for k = -3, 3 do
 		MeshLib.new("ground_" .. k % 2, CFrame.new(0, 0, Spec.Z0 + k * 64), f)
-		MeshLib.new("road", CFrame.new(0, 0.05, Spec.Z0 + k * 64), f)
+		MeshLib.new("lot", CFrame.new(0, 0.05, Spec.Z0 + k * 64), f)
 	end
 	MeshLib.new("station_ext", Spec.station, f)
 	MeshLib.new("station_int", Spec.station, f)

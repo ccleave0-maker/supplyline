@@ -34,6 +34,7 @@ end
 local View = E.clients[ps[1]].require(ps[1].PlayerScripts.Client.View)
 local WV = E.clients[ps[1]].require(ps[1].PlayerScripts.Client.WorldView)
 local driver = ps[1]
+for _, p in ps do E.clients[p].require(p.PlayerScripts.Client.Snow).step = function() end end -- only looks; smoke.luau covers it
 -- everyone not driving shoots at it when it is close
 tick = function()
 	for i, p in ps do
@@ -114,8 +115,11 @@ while State.get("Phase") ~= "won" and E.now - start < (tonumber(process.args[4] 
 		if not View.driving then step(); continue end
 	end
 	local pose = View.pose
-	local lane = 4.5
-	for _, w in WV.wrecks do if not WV.gone[w.id] and w.s > pose.s - 30 and w.s < pose.s + 260 and w.lat > 0 then lane = -4.2 end end
+	local bad, lane = {}, nil
+	for _, w in WV.wrecks do if not WV.gone[w.id] and w.s > pose.s - 30 and w.s < pose.s + 330 then for i, x in Config.LANES do if math.abs(w.lat - x) < 8 then bad[i] = math.min(bad[i] or 1e9, w.s) end end end end
+	for i, x in Config.LANES do if not bad[i] and (not lane or math.abs(x - pose.lat) < math.abs(lane - pose.lat)) then lane = x end end
+	if not lane then local far = 0; for i, x in Config.LANES do if bad[i] > far then far = bad[i]; lane = x end end end
+	if pose.s > Config.ROUTE - 900 then lane = Config.Truck.lane end
 	local ahead = math.max(14, math.abs(pose.v) * 0.95)
 	local Road = E.server.require(RS.Shared.Road)
 	local lim = Config.Truck.maxSteer / (1 + (math.abs(pose.v) / 17) ^ 1.55)
@@ -143,7 +147,7 @@ while State.get("Phase") ~= "won" and E.now - start < (tonumber(process.args[4] 
 		print(string.format("%.1f s=%d v=%.0f %s mode=%s t=%.0f boss=%s/%s ammo=%d | %s", E.now - start, World.pose.s, World.pose.v, tostring(State.get("Phase")), Skin.mode, Skin.t, tostring(Skin.hp), tostring(Skin.maxHp), State.num("Ammo"), table.concat(o, " ; ")))
 	end
 	if pose.v > 1 then moving += 0.05 end
-	if math.abs(pose.lat) > 9 then offroad += 0.05 end
+	if math.abs(pose.lat) > Config.Truck.laneHalf then offroad += 0.05 end
 	if E.now - lastPrint > 1200 then lastPrint = E.now; print(string.format("  t=%5.1f min  s=%6d  fuel=%3d scrap=%3d ammo=%3d errors=%d", (E.now - start) / 60, pose.s, State.num("Fuel"), State.num("Scrap"), State.num("Ammo"), #E.errors)) end
 end
 local boss = if log.bossAt > 0 then ((log.wonAt > 0 and log.wonAt or E.now) - log.bossAt) / 60 else 0

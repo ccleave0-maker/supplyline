@@ -12,8 +12,8 @@ def grime(p, n, ao, c, amt=1.0):
     r = max(0, ridged(p, (1.1, 1.1, 2.2), 4) - .62) * 3.2 + max(0, fbm(p + Vector((7, 3, 1)), 2.6) - .32) * 2
     return mix(c, mix(RUST, srgb("30180c"), .5 + fbm(p, 5)), r * amt)
 
-def done(b, name, sub=0, col=False, ao=.7, amt=1.0, dist=2.0, rays=14, **k):
-    ob = b.build(name, sub); paint(ob, lambda p, n, a, c: grime(p, n, a, c, amt), ao=ao, dist=dist, rays=rays)
+def done(b, name, sub=0, col=False, ao=.7, amt=1.0, dist=2.0, rays=14, snow=0, **k):
+    ob = b.build(name, sub); paint(ob, lambda p, n, a, c: grime(p, n, a, c, amt), ao=ao, dist=dist, rays=rays, snow=snow)
     export(ob, name, colliders=b.col if col else None, **k)
 
 def rivets(b, a, c, n, nrm, r=.045, color=CHROME):
@@ -37,8 +37,8 @@ def cab():
     rivets(b, (-4.5, 25.2, 2.2), (4.5, 25.2, 2.2), 14, (0, 1, 0), .07, STEEL)
     # hood: long, tapered, louvred
     for s in (-1, 1):
-        b.prism([(12.6, 4.2), (24.0, 4.4), (24.0, 8.5), (23.4, 9.0), (12.6, 9.9)], s * 2.75 - .1, s * 2.75 + .1, RED)
-        for k in range(12): b.box((s * 2.9, 14 + k * .42, 7.4), (.12, .2, 1.8), DKRED, rot=(0, 0, .5 * s), bevel=.02)
+        b.prism([(12.6, 4.2), (24.0, 4.2), (24.0, 6.4), (23.4, 6.85), (12.6, 8.15)], s * 2.75 - .1, s * 2.75 + .1, RED)
+        for k in range(12): b.box((s * 2.9, 14 + k * .42, 6.2), (.12, .2, 1.7), DKRED, rot=(0, 0, .5 * s), bevel=.02)
         # fenders: wheel arch lathed as an arc
         n = 14; cy, cz, R0, R1 = 20.4, 1.9, 2.45, 2.75
         for k in range(n):
@@ -49,26 +49,26 @@ def cab():
         b.lathe([(0, -.9), (.55, -.8), (.8, -.3), (.86, .1), (.86, .35), (.7, .38)], CHROME, (s * 3.8, 23.6, 5.6), axis="Y", seg=20)   # headlight pods
         b.box((s * 3.8, 23.2, 4.7), (.5, .8, 1.2), DKST, bevel=.04)
         b.cyl((s * 4.4, 23, 6.3), (s * 4.4, 23, 6.6), .17, AMBER, seg=10)
-    b.poly([(-2.75, 12.6, 9.9), (2.75, 12.6, 9.9), (2.75, 23.4, 9.0), (-2.75, 23.4, 9.0)][::1], RED); b.poly([(-2.75, 23.4, 9.0), (2.75, 23.4, 9.0), (2.75, 24, 8.5), (-2.75, 24, 8.5)], RED)
-    b.box((0, 18, 9.55), (.35, 11, .2), CHROME, rot=(-.083, 0, 0), bevel=.04)
+    b.poly([(-2.75, 12.6, 8.15), (2.75, 12.6, 8.15), (2.75, 23.4, 6.85), (-2.75, 23.4, 6.85)], RED); b.poly([(-2.75, 23.4, 6.85), (2.75, 23.4, 6.85), (2.75, 24, 6.4), (-2.75, 24, 6.4)], RED)     # low, so the driver sees the road over it
+    b.box((0, 18, 7.55), (.35, 10.8, .16), CHROME, rot=(-.12, 0, 0), bevel=.04)
     # grille
-    b.box((0, 24.15, 6.3), (5.7, .3, 5.0), CHROME, bevel=.08); b.box((0, 24.32, 6.3), (4.9, .12, 4.3), BLK)
-    for k in range(17): b.box((-2.25 + k * .28, 24.42, 6.3), (.09, .16, 4.2), CHROME)
-    b.lathe([(0, .16), (.42, .1), (.5, 0)], CHROME, (0, 24.35, 8.55), axis="Y", seg=16)
+    b.box((0, 24.15, 4.95), (5.7, .3, 3.2), CHROME, bevel=.08); b.box((0, 24.32, 4.95), (4.9, .12, 2.6), BLK)
+    for k in range(17): b.box((-2.25 + k * .28, 24.42, 4.95), (.09, .16, 2.5), CHROME)
+    b.lathe([(0, .16), (.42, .1), (.5, 0)], CHROME, (0, 24.35, 6.35), axis="Y", seg=16)
     # cabin shell with real openings: floor, firewall, side panels round the door glass, roof with sleeper
     b.box((0, 6.7, FLOOR - .12), (9, 12.2, .24), INT, bevel=.03)
-    b.box((0, 12.6, 6.9), (9, .3, 5.0), RED, bevel=.05)
+    b.box((0, 12.6, 6.25), (9, .3, 3.8), RED, bevel=.05)
     for s in (-1, 1):
         x = s * w
         b.box((x, 6.7, 6.5), (.28, 12.2, 4.2), RED, bevel=.06)                      # lower side
         b.box((x, 3.2, 10.7), (.28, 5.2, 4.3), RED, bevel=.06)                      # sleeper side
-        b.box((x, 12.35, 10.6), (.3, .5, 4.2), RED, rot=(.12, 0, 0), bevel=.05); b.box((x, 6.0, 10.6), (.28, .5, 4.2), RED, bevel=.05)
+        b.box((x, 12.35, 10.4), (.3, .5, 4.7), RED, rot=(.12, 0, 0), bevel=.05); b.box((x, 6.0, 10.6), (.28, .5, 4.2), RED, bevel=.05)
         b.box((x, 9.1, 12.65), (.28, 6.8, .5), RED, bevel=.05)
         b.box((s * 4.68, 9.3, 7.2), (.1, 5.9, .08), CHROME); b.box((s * 4.68, 7.0, 8.1), (.16, .8, .14), CHROME, bevel=.03)   # trim, handle
         b.box((s * 4.66, 6.35, 7.2), (.04, .06, 5.2), BLK); b.box((s * 4.66, 12.2, 7.0), (.04, .06, 4.6), BLK)
         # mirrors
         b.cyl((s * 4.6, 12, 9), (s * 5.9, 12.3, 9), .06, CHROME, seg=6); b.cyl((s * 4.6, 12, 11.8), (s * 5.9, 12.3, 11.8), .06, CHROME, seg=6); b.box((s * 5.9, 12.3, 10.4), (.75, .25, 2.4), CHROME, bevel=.08); b.box((s * 5.9, 12.16, 10.4), (.62, .02, 2.2), srgb("31383d"))
-    b.box((0, 12.45, 12.75), (9, .5, .55), RED, bevel=.05); b.box((0, 12.5, 10.6), (.22, .3, 4.0), RED, rot=(.12, 0, 0))
+    b.box((0, 12.45, 12.75), (9, .5, .55), RED, bevel=.05); b.box((0, 12.5, 10.4), (.16, .24, 4.6), RED, rot=(.12, 0, 0))
     b.prism([(.6, 12.9), (12.9, 12.9), (11.6, 13.5), (8.5, 15.0), (.6, 15.4)], -4.62, 4.62, RED)
     b.box((0, 13.4, 12.55), (9.3, 1.6, .14), DKRED, rot=(.3, 0, 0), bevel=.03)       # visor
     for k in range(5): b.box((-3.2 + k * 1.6, 11.6, 13.75), (.5, .5, .28), AMBER, bevel=.06)
@@ -79,21 +79,21 @@ def cab():
     for k in range(6): 
         for s in (-1, 1): b.box((s * 2.25, .06 + k * .1, 8), (.2 + .1 * (k % 2), .1, 7.2), BLK)
     # interior
-    b.box((0, 11.9, 7.6), (8.6, 1.2, 1.5), INT, rot=(-.25, 0, 0), bevel=.12); b.box((-2.2, 11.35, 8.0), (3.0, .1, .9), BLK, rot=(-.35, 0, 0))
-    for k, x in enumerate((-3.2, -2.55, -1.9, -1.25)): b.lathe([(0, .02), (.24, .02), (.28, 0)], srgb("d8d2b0"), (x, 11.27, 8.05), axis="Y", seg=14); b.box((x, 11.24, 8.08), (.03, .03, .22), srgb("c03010"), rot=(0, .7 * k - .8, 0))
-    b.box((1.1, 11.4, 7.9), (1.3, .5, .55), BLK, bevel=.05); b.box((1.1, 11.13, 7.9), (.9, .04, .16), srgb("ff6a20"))   # CB radio
+    b.box((0, 11.9, 7.2), (8.6, 1.2, 1.5), INT, rot=(-.25, 0, 0), bevel=.12); b.box((-2.2, 11.35, 7.6), (3.0, .1, .9), BLK, rot=(-.35, 0, 0))
+    for k, x in enumerate((-3.2, -2.55, -1.9, -1.25)): b.lathe([(0, .02), (.24, .02), (.28, 0)], srgb("d8d2b0"), (x, 11.27, 7.65), axis="Y", seg=14); b.box((x, 11.24, 7.68), (.03, .03, .22), srgb("c03010"), rot=(0, .7 * k - .8, 0))
+    b.box((1.1, 11.4, 7.5), (1.3, .5, .55), BLK, bevel=.05); b.box((1.1, 11.13, 7.5), (.9, .04, .16), srgb("ff6a20"))   # CB radio
     b.cyl((.2, 9.6, FLOOR), (.35, 9.9, 7.0), .06, CHROME, seg=8); b.lathe([(0, -.16), (.14, -.08), (.16, .02), (0, .16)], BLK, (.35, 9.9, 7.1), seg=10)
     for x in (-2.2, 2.4):
         b.box((x, 8.2, 5.6), (1.9, 1.9, .5), LEATH, bevel=.15); b.box((x, 7.15, 7.3), (1.9, .5, 3.0), LEATH, rot=(.12, 0, 0), bevel=.15); b.box((x, 7.0, 9.1), (1.1, .4, .7), LEATH, rot=(.12, 0, 0), bevel=.1); b.box((x, 8.2, 5.0), (1.2, 1.2, .8), BLK)
     for s in (-1, 1):   # sleeper bunks leave the aisle clear
         b.box((s * 3.4, 3.4, 5.7), (1.9, 4.6, 1.2), INT, bevel=.05); b.box((s * 3.4, 3.4, 6.45), (1.85, 4.5, .4), srgb("4a4438"), bevel=.12, jitter=.04); b.box((s * 3.4, 1.6, 6.8), (1.4, .8, .35), WHITE, bevel=.12)
-    b.collider((0, 6.7, FLOOR - .25), (9, 12.4, .5)); b.collider((0, 12.7, 7.0), (9, .5, 5)); b.collider((0, 18.5, 7), (5.5, 11.8, 5.2)); b.collider((0, 24.7, 2.6), (9.8, 1, 2))
+    b.collider((0, 6.7, FLOOR - .25), (9, 12.4, .5)); b.collider((0, 12.7, 6.3), (9, .5, 3.8)); b.collider((0, 18.5, 5.8), (5.5, 11.8, 4.0)); b.collider((0, 24.7, 2.6), (9.8, 1, 2))
     for s in (-1, 1):
         b.collider((s * w, 6.7, 9), (.4, 12.4, 9)); b.collider((s * 3.4, .65, 8.8), (2.5, .5, 8.8)); b.collider((s * 3.4, 3.4, 5.6), (1.9, 4.6, 2.0)); b.collider((s * 3.8, 21, 4), (2.3, 6, 4))
-    b.collider((0, 12.6, 11), (9, .3, 4.4)); b.collider((0, 6.6, 14), (9.2, 12.4, 1.6)); b.collider((0, .65, 12.4), (4.4, .5, 1.6))
-    done(b, "truck_cab", 0, True, amt=.8)
+    b.collider((0, 12.6, 10.7), (9, .3, 5.0)); b.collider((0, 6.6, 14), (9.2, 12.4, 1.6)); b.collider((0, .65, 12.4), (4.4, .5, 1.6))
+    done(b, "truck_cab", 0, True, amt=.8, snow=.75)
     b = Builder(3); G = srgb("8fa3a8")   # glass (separate, transparent material)
-    b.poly([(-4.35, 12.35, 9.0), (4.35, 12.35, 9.0), (4.35, 12.62, 12.5), (-4.35, 12.62, 12.5)], G, True)
+    b.poly([(-4.35, 12.35, 8.15), (4.35, 12.35, 8.15), (4.35, 12.62, 12.5), (-4.35, 12.62, 12.5)], G, True)
     for s in (-1, 1): b.poly([(s * 4.5, 6.2, 8.6), (s * 4.5, 12.3, 8.6), (s * 4.5, 12.3, 12.5), (s * 4.5, 6.2, 12.5)], G, True)
     ob = b.build("gl"); paint(ob, None, ao=0); export(ob, "truck_glass")
     b = Builder(4)
@@ -142,7 +142,7 @@ def boxtrailer():
     for k in range(14): b.box((0, -1.5 - k * 2.85, z1 + .26), (W, .16, .1), STEEL)
     for s in (-1, 1): b.box((s * 3.7, .0, (z0 + z1) / 2), (3.0, .22, H), WHITE); b.box((s * 3.95, -L, (z0 + z1) / 2), (2.5, .24, H), WHITE)
     b.box((0, 0, z1 - 1.0), (4.4, .22, 2.0), WHITE); b.box((0, -L, z1 - .7), (5.6, .24, 1.4), WHITE)
-    done(b, "trailer_box", 3.0, amt=1.0)
+    done(b, "trailer_box", 1.8, amt=1.0, snow=1.0)
     c = Builder(6)      # interior: planked floor, ribbed plywood, racks, hung tools
     y = 0.0
     while y > -L:
@@ -205,7 +205,7 @@ def opentrailer():      # flatbed gun deck, y from 0 (hitch) back to -34, attach
     for z in (z0 + 1.1, z0 + 2.1, z0 + 3.1): b.box((0, -L + .1, z), (W, .16, .2), RUST, bevel=.03)
     for k in range(7): b.box((0, .2 - k * .36, z0 - .06), (4.6, .3, .12), STEEL, bevel=.03)      # gangway
     for s in (-1, 1): b.box((s * 2.3, -.9, z0 + 1.6), (.1, 2.6, .12), RUST)
-    done(b, "trailer_open", 2.6, amt=.9)
+    done(b, "trailer_open", 2.0, amt=.9, snow=.45)
     k = Builder(1); k.collider((0, -L / 2 - 1, z0 - .25), (W + .4, L - 2, .5)); k.collider((0, -1, z0 - .25), (4.8, 2.4, .5))
     for s in (-1, 1): k.collider((s * (W / 2 + .05), -L / 2 - 1, z0 + 1.7), (.4, L - 2, 3.4)); k.collider((s * 2.4, -.9, z0 + 1.6), (.3, 2.6, 3.4)); k.collider((s * 3.9, -2.1, z0 + 1.6), (2.8, .3, 3.4))
     k.collider((0, -L, z0 + 1.7), (W, .4, 3.4)); json.dump(k.col, open(f"{OUT}/trailer_open.col.json", "w"))

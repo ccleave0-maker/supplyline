@@ -229,8 +229,10 @@ def hemi(n, k, rng):
         out.append(d)
     return out
 
-def paint(ob, fn=None, ao=0.75, rays=20, dist=2.5, ao_floor=0.2):
-    """Bake colour * ambient occlusion into corner colours. fn(pos, normal, ao, base)->rgb"""
+SNOW = (.74, .78, .84)
+def paint(ob, fn=None, ao=0.75, rays=20, dist=2.5, ao_floor=0.2, snow=0.0, sky=True):
+    """Bake colour * ambient occlusion into corner colours. fn(pos, normal, ao, base)->rgb
+    snow: how thickly it lies on faces that look up; sky: only where nothing covers them"""
     me = ob.data; me.update()
     bvh = BVHTree.FromPolygons([v.co for v in me.vertices], [tuple(p.vertices) for p in me.polygons])
     at = me.color_attributes.get("Col")
@@ -257,7 +259,13 @@ def paint(ob, fn=None, ao=0.75, rays=20, dist=2.5, ao_floor=0.2):
             b = base[li] if base else (0.6, 0.6, 0.6)
             c = fn(me.vertices[vi].co, n, a, b) if fn else b
             k = max(ao_floor, 1 - ao * (1 - a))
-            at.data[li].color = (*[max(0, min(1, x * k)) for x in c], 1)
+            c = [max(0, min(1, x * k)) for x in c]
+            if snow and n.z > .2:
+                sk = ("sky", vi)
+                if sk not in cache: cache[sk] = 0 if sky and bvh.ray_cast(me.vertices[vi].co.lerp(p.center, .08) + Vector((0, 0, .06)), Vector((0, 0, 1)), 90)[0] is not None else 1
+                q = me.vertices[vi].co; s = cache[sk] * snow * max(0, min(1, (n.z - .2) / .35)) * (.8 + .7 * noise.noise(q * .7) + .35 * noise.noise(q * 2.3))
+                f = .88 + .12 * a; c = mix(c, [x * f for x in SNOW], s)
+            at.data[li].color = (*c, 1)
 
 def export(ob, name, mirror=False, colliders=None, two_sided=False):
     me = ob.data

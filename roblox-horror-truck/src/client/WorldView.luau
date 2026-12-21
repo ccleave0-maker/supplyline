@@ -15,6 +15,7 @@ local wrecks: { WorldGen.Hazard } = {}
 WorldView.wrecks = wrecks
 WorldView.gone = {} :: { [number]: boolean }
 WorldView.looted = {} :: { [string]: boolean }
+WorldView.flare = nil :: Vector3?
 local pool: { [string]: { BasePart } } = {}
 local folder: Folder
 local seed = 0
@@ -86,11 +87,23 @@ local function make(i: number): Seg
 	end
 	add("road", CFrame.new(0, 0.05, 0))
 	add("ground_" .. i % 2, CFrame.identity)
-	box(CFrame.new(0, -3.95, 0), Vector3.new(520, 8, SEG + 3))
+	box(CFrame.new(0, -3.95, 0), Vector3.new(520, 8, SEG + 12))
 	for _, p in WorldGen.scenery(seed, i, stops) do add(p.mesh, p.cf) end
 	for _, st in stops do
 		if st.seg == i then
 			g.stop = st.id
+			-- a burning flare on the shoulder: somebody marked this one
+			for k = -1, 1, 2 do
+				local at = CFrame.new(st.side * 37.6, 0.2, 16 * k) * CFrame.Angles(0, k, 0)
+				add("flare", at)
+				local tip = add("flare_tip", at)
+				if not tip:FindFirstChildOfClass("PointLight") then
+					local l = Instance.new("PointLight")
+					l.Color, l.Range, l.Brightness = Color3.fromRGB(255, 52, 34), 34, 2.4
+					l.Parent = tip
+				end
+				g.props["flare" .. k] = tip
+			end
 			add(st.kind .. "_ext", st.cf)
 			add(st.kind .. "_int", st.cf)
 			local house = (Geo.houses :: any)[st.kind]
@@ -108,20 +121,21 @@ local function make(i: number): Seg
 		if math.floor(w.s / SEG) == i then
 			local gone = WorldView.gone[w.id]
 			local cf = CFrame.new(if gone then w.lat + math.sign(w.lat) * 9 else w.lat, 0.1, (i + 0.5) * SEG - w.s) * CFrame.Angles(0, w.yaw + (if gone then 1.1 else 0), if gone then 0.25 else 0)
-			g.props["w" .. w.id] = add("wreck", cf)
-			if not gone then box(cf * CFrame.new(0, 2, 0), Vector3.new(6, 4, 14.8)) end
+			g.props["w" .. w.id] = add(w.mesh, cf)
+			if not gone then box(cf * CFrame.new(0, if w.mesh == "wreck_van" then 4 else 2, 0), if w.mesh == "wreck_van" then Vector3.new(6.6, 8, 17) else Vector3.new(6, 4, 14.8)) end
 		end
 	end
-	if i % 75 == 30 then
-		local p = add("sign_dist", CFrame.new(16, 0, 0) * CFrame.Angles(0, math.pi, 0))
+	if i % 75 == 30 and not WorldGen.bridge(i, stops) then
+		add("gantry", CFrame.identity)
+		local p = add("gantry_sign", CFrame.new(18, 24.4, 1.5) * CFrame.Angles(0, math.pi, 0))
 		local gui = p:FindFirstChildOfClass("SurfaceGui") :: SurfaceGui?
 		if not gui then
 			local ng = Instance.new("SurfaceGui")
 			ng.Face, ng.SizingMode, ng.PixelsPerStud, ng.LightInfluence = Enum.NormalId.Front, Enum.SurfaceGuiSizingMode.PixelsPerStud, 40, 1
-			ng.MaxDistance = 260
+			ng.MaxDistance = 420
 			local t = Instance.new("TextLabel")
-			t.BackgroundTransparency, t.Size, t.TextColor3, t.TextScaled = 1, UDim2.new(1, -30, 0, 130), Color3.fromRGB(225, 230, 220), true
-			t.Position = UDim2.fromOffset(15, 14)
+			t.BackgroundTransparency, t.Size, t.TextColor3, t.TextScaled = 1, UDim2.new(1, -60, 1, -90), Color3.fromRGB(225, 230, 220), true
+			t.Position = UDim2.fromOffset(30, 45)
 			t.FontFace = Font.fromEnum(Enum.Font.Highway)
 			t.Parent = ng
 			ng.Parent = p
@@ -132,14 +146,27 @@ local function make(i: number): Seg
 	end
 	local gateSeg = math.floor(Config.ROUTE / SEG)
 	if i == gateSeg then
-		add("gate", CFrame.identity)
-		for _, c in (Geo.colliders :: any).gate do box(CFrame.new(c[1], c[2], c[3], c[7], c[8], c[9], c[10]), Vector3.new(c[4], c[5], c[6])) end
+		local mid = CFrame.new(Config.Truck.lane, 0, 0) -- it stands across our side; its walls close the other
+		add("gate", mid)
+		for _, c in (Geo.colliders :: any).gate do box(mid * CFrame.new(c[1], c[2], c[3], c[7], c[8], c[9], c[10]), Vector3.new(c[4], c[5], c[6])) end
 		for side = -1, 1, 2 do
-			g.props["leaf" .. side] = add("gate_leaf", CFrame.new(side * 6.4, 0, 0))
+			g.props["leaf" .. side] = add("gate_leaf", mid * CFrame.new(side * 6.4, 0, 0))
 			g.props["leafIndex" .. side] = g.parts[#g.parts]
 		end
-		box(CFrame.new(0, 8, 0), Vector3.new(26, 16, 1.5))
+		box(mid * CFrame.new(0, 8, 0), Vector3.new(26, 16, 1.5))
 		g.props.bar = g.parts[#g.parts]
+	end
+	-- concrete barriers narrow the road down to the gate
+	if i >= gateSeg - 8 and i < gateSeg then
+		for k = 0, 3 do
+			local at = (i + (k + 0.5) / 4) * SEG
+			local lo, hi = Road.walls(at)
+			local lo2, hi2 = Road.walls(at + 8)
+			for side, x in { [-1] = lo - 6.2, [1] = hi + 6.2 } do
+				local lean = math.atan2(if side < 0 then lo2 - lo else hi2 - hi, 8)
+				add("jersey", CFrame.new(x, 0.1, SEG / 2 - (k + 0.5) * 16) * CFrame.Angles(0, -lean, 0))
+			end
+		end
 	end
 	boxes += 1
 	return g
@@ -198,6 +225,15 @@ function WorldView.update(dt: number)
 			end
 		end
 	end
+	WorldView.flare = nil
+	for _, g in segs do -- flares gutter
+		for k = -1, 1, 2 do
+			local tip = g.props["flare" .. k]
+			local l = tip and tip:FindFirstChildOfClass("PointLight")
+			if tip then WorldView.flare = tip.Position end
+			if l then l.Brightness = 2.4 + math.noise(os.clock() * 7, k * 5) * 1.6 end
+		end
+	end
 	local open = State.get("Gate") == true
 	if open and gateOpen < 1 then gateOpen = math.min(1, gateOpen + dt / 5); changed = true elseif not open then gateOpen = 0 end
 	if not changed and old and old.x == f.x and old.z == f.z and old.inv == f.inv then return end
@@ -224,7 +260,7 @@ function WorldView.update(dt: number)
 				local ix = table.find(g.parts, g.props["leaf" .. side])
 				if ix then
 					local e = gateOpen * gateOpen * (3 - 2 * gateOpen)
-					g.rel[ix] = CFrame.new(side * (6.4 + 12.4 * e), 0, 1.2) * CFrame.new(MeshLib.center("gate_leaf"))
+					g.rel[ix] = CFrame.new(Config.Truck.lane + side * (6.4 + 12.4 * e), 0, 1.2) * CFrame.new(MeshLib.center("gate_leaf"))
 				end
 			end
 		end

@@ -14,8 +14,8 @@ end
 
 local Shared = RS:WaitForChild("Shared")
 local Config, State, Net, Spec = require(Shared.Config), require(Shared.State), require(Shared.Net), require(Shared.TruckSpec)
-local View, WorldView, TruckView, Drive, Creatures, Guns, Interact, LobbyView, Cine, Audio, Mood =
-	require(Client.View), require(Client.WorldView), require(Client.TruckView), require(Client.Drive), require(Client.Creatures), require(Client.Guns), require(Client.Interact), require(Client.LobbyView), require(Client.Cine), require(Client.Audio), require(Client.Mood)
+local View, WorldView, TruckView, Drive, Creatures, Guns, Interact, LobbyView, Cine, Audio, Mood, Snow =
+	require(Client.View), require(Client.WorldView), require(Client.TruckView), require(Client.Drive), require(Client.Creatures), require(Client.Guns), require(Client.Interact), require(Client.LobbyView), require(Client.Cine), require(Client.Audio), require(Client.Mood), require(Client.Snow)
 
 for _, t in { Enum.CoreGuiType.Backpack, Enum.CoreGuiType.Health, Enum.CoreGuiType.EmotesMenu } do pcall(function() StarterGui:SetCoreGuiEnabled(t, false) end) end
 Mood.start()
@@ -23,6 +23,7 @@ Mood.start()
 local inMatch = false
 local stamina = 1
 local introDone = false
+local hinted = 0
 
 -- phases ---------------------------------------------------------------------------
 local function enterLobby()
@@ -64,7 +65,7 @@ local function enterMatch()
 	end
 end
 local function phase(p: any)
-	if p == "lobby" then introDone = false; enterLobby() elseif p ~= nil then enterMatch() end
+	if p == "lobby" then introDone, hinted = false, 0; enterLobby() elseif p ~= nil then enterMatch() end
 end
 State.changed("Phase", phase)
 
@@ -207,11 +208,12 @@ end
 -- frame ----------------------------------------------------------------------------
 RunService:BindToRenderStep("World", Enum.RenderPriority.Input.Value + 5, function(dt)
 	dt = math.min(dt, 0.1)
-	if not inMatch then return LobbyView.step() end
+	if not inMatch then Snow.step(dt, false); return LobbyView.step() end
 	Drive.step(dt)
 	WorldView.update(dt)
 	TruckView.step(dt)
 	Creatures.step(dt)
+	Snow.step(dt, true)
 	-- legs
 	local c = me.Character
 	local h = c and c:FindFirstChildOfClass("Humanoid")
@@ -227,6 +229,13 @@ end)
 local spectate = 0
 RunService:BindToRenderStep("Hands", Enum.RenderPriority.Camera.Value + 2, function(dt)
 	Audio.step(dt)
+	-- snow underfoot, wind outside, less of it behind steel or walls
+	local c0 = me.Character
+	local h0, r0 = c0 and c0:FindFirstChildOfClass("Humanoid"), c0 and c0:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local out = r0 ~= nil and not (inMatch and Spec.aboard(r0.Position, State.has("trailer")))
+	local pace = if h0 and h0.SeatPart == nil then h0.MoveDirection.Magnitude * h0.WalkSpeed else 0
+	Audio.loop("snow_steps", if out and pace > 1 and h0 and h0.FloorMaterial ~= Enum.Material.Air then 1 else 0, 0.75 + pace / 60)
+	Audio.loop("wind", if out then 1 else 0.35, if out then 1 else 0.8)
 	Mood.step(dt)
 	if not inMatch then
 		Audio.loop("music_lobby", 1)
@@ -264,7 +273,14 @@ RunService:BindToRenderStep("Hands", Enum.RenderPriority.Camera.Value + 2, funct
 	Audio.loop("music_chase", if active and not boss then 1 else 0)
 	Audio.loop("music_boss", if boss then 1 else 0)
 	Audio.loop("heartbeat", if active then math.clamp(close * 1.4, 0, 1) else 0, 0.9 + close * 0.35)
+	local fl = WorldView.flare
+	Audio.loop("flare", if fl then math.clamp(1.1 - (fl - cam.CFrame.Position).Magnitude / 45, 0, 1) else 0)
 	Audio.loop("night_amb", if Mood.dawn > 0.5 then 0 else 1)
+	local ahead = WorldView.near(420)
+	if ahead and ahead.id <= 3 and ahead.id > hinted and View.started and View.pose.v > 5 and ahead.s > View.pose.s then
+		hinted = ahead.id
+		Hud.note(if ahead.side > 0 then "Red flares ahead: pull over, get out and loot the house" else "Red flares on the far side: cross over, get out and loot the house")
+	end
 	local st = WorldView.near(120)
 	Audio.loop("house_amb", if st and math.abs(View.pose.v) < 5 then 1 else 0)
 	Audio.loop("radio", if View.started and not active and math.abs(View.pose.v) > 1 then 0.6 else 0)

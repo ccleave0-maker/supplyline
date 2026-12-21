@@ -1,6 +1,6 @@
 # Last Haul
 
-A Roblox horror game for 1 to 5 players. One truck, 210 km of black highway, and something that runs faster than you drive.
+A Roblox horror game for 1 to 5 players. One truck, 210 km of black, snowed-in highway, and something that runs faster than you drive.
 
 Every model was built from scratch in Blender (`blender/`), and every line of code is new. No toolbox items, free models or kits.
 
@@ -11,6 +11,10 @@ Every model was built from scratch in Blender (`blender/`), and every line of co
 3. Press Play. Step on a square, pick Ride alone, and drive. In Studio the run starts in the same server. In the published game each party gets its own private server.
 
 Set the server size to about 30 in Experience Settings > Places. Each run takes at most 5.
+
+## The road
+
+Six lanes under packed snow, with a buried median, bridges, overhead signs and traffic nobody drove out of. In a jam one lane is always open. Two red flares burning on the shoulder mark a house: pull over, get out, loot it, get back in. Most are on your side, some are across the median.
 
 ## Controls
 

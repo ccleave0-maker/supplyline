@@ -98,6 +98,14 @@ function Road.unplace(f: Frame, p: Vector3, hint: number): (number, number)
 	return s, lat
 end
 
+-- how far left and right the truck can go at s. The last stretch funnels our side into the gate
+function Road.walls(s: number): (number, number)
+	local T = Config.Truck
+	local k = math.clamp((s - (Config.ROUTE - 520)) / 400, 0, 1)
+	local mid, half = T.lane * k, T.wall + (8 - T.wall) * k
+	return mid - half, mid + half
+end
+
 -- one step of truck motion in road coordinates. throttle -1..1, steer -1..1 (right +)
 function Road.drive(p: Pose, throttle: number, steer: number, dt: number, fuel: boolean, handbrake: boolean, maxS: number)
 	local T = Config.Truck
@@ -140,9 +148,10 @@ function Road.drive(p: Pose, throttle: number, steer: number, dt: number, fuel: 
 	p.s = math.clamp(p.s + ds, 0, maxS)
 	if p.s >= maxS and p.v > 0 then p.v = 0 end
 	p.lat -= p.v * math.sin(p.h) * dt
-	if math.abs(p.lat) > T.wall then
-		p.lat = math.sign(p.lat) * T.wall
-		p.v *= 1 - 2.5 * dt
+	local lo, hi = Road.walls(p.s)
+	if p.lat < lo or p.lat > hi then
+		p.lat = math.clamp(p.lat, lo, hi)
+		if hi - lo > T.wall * 1.9 then p.v *= 1 - 2.5 * dt end -- the funnel only guides
 		p.h *= 1 - 3 * dt
 	end
 end

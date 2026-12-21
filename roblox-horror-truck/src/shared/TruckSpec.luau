@@ -4,7 +4,8 @@ local V = Vector3.new
 return {
 	FLOOR = 4.5,
 	seat = CFrame.new(-2.2, 6.5, -8.4), passenger = CFrame.new(2.4, 6.5, -8.4),
-	hub = CFrame.new(-2.2, 8.5, -10.7) * CFrame.Angles(-0.5, 0, 0),
+	eyes = { Driver = V(-2.2, 10.1, -8.5), Passenger = V(2.4, 10.1, -8.5) }, -- same view for every avatar
+	hub = CFrame.new(-2.2, 8.2, -10.7) * CFrame.Angles(-0.5, 0, 0),
 	bench = CFrame.new(4.05, 4.5, 11) * CFrame.Angles(0, math.pi, 0), benchPoint = V(2, 7, 11),
 	lamps = { V(0, 13.8, 11), V(0, 13.8, 31) },
 	rearDoor = CFrame.new(0, 8.5, 40), rearDoorOpen = CFrame.new(0, 13.2, 36.2) * CFrame.Angles(math.rad(90), 0, 0),

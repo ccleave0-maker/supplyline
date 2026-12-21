@@ -1,1 +1,1 @@
-return { center = {-0.0001, 9.8500, 0.0005}, size = {24.3224, 19.3000, 30.0281}, nv = 17901, nt = 11048, data = require(script.P1) .. require(script.P2) }
+return { center = {0.0884, 9.9827, -0.0879}, size = {28.2392, 20.2654, 34.2382}, nv = 18502, nt = 11840, data = require(script.P1) .. require(script.P2) }

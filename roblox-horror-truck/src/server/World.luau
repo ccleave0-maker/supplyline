@@ -5,7 +5,7 @@ local Shared = RS:WaitForChild("Shared")
 local Config, Road, WorldGen, Geo = require(Shared.Config), require(Shared.Road), require(Shared.WorldGen), require(Shared.Geo)
 local World = {}
 
-World.pose = { s = 40, lat = 4.5, h = 0, v = 0, steer = 0 } :: Road.Pose
+World.pose = { s = 40, lat = Config.Truck.lane, h = 0, v = 0, steer = 0 } :: Road.Pose
 World.frame = Road.frame(World.pose)
 World.stops = {} :: { WorldGen.Stop }
 World.wrecks = {} :: { WorldGen.Hazard }
@@ -73,9 +73,8 @@ function World.push(kind: string, p: Vector3, r: number, y: number): Vector3
 	return p
 end
 
-local HALF = { house_a = Vector3.new(14, 0, 9.5), house_b = Vector3.new(11.5, 0, 11), barn = Vector3.new(11, 0, 14), station = Vector3.new(13, 0, 8) }
 function World.inside(kind: string, p: Vector3): boolean
-	local h = (HALF :: any)[kind] :: Vector3
+	local h = (WorldGen.HALF :: any)[kind] :: Vector3
 	return math.abs(p.X) < h.X and math.abs(p.Z) < h.Z and p.Y > -2 and p.Y < 24
 end
 

@@ -18,12 +18,12 @@ local function move(): Vector3
 end
 function Drive.setControls(on: boolean) if controls or move() then pcall(function() if on then controls:Enable() else controls:Disable() end end) end end
 
-local net = { s = 40, lat = 4.5, h = 0, v = 0, steer = 0, at = 0 }
+local net = { s = 40, lat = T.lane, h = 0, v = 0, steer = 0, at = 0 }
 Net.Pose.OnClientEvent:Connect(function(s, lat, h, v, steer)
 	net.s, net.lat, net.h, net.v, net.steer, net.at = s, lat, h, v, steer, os.clock()
 end)
 function Drive.snap(s: number?)
-	if s then net.s, net.lat, net.h, net.v, net.steer = s, 4.5, 0, 0, 0 end
+	if s then net.s, net.lat, net.h, net.v, net.steer = s, T.lane, 0, 0, 0 end
 	for _, k in { "s", "lat", "h", "v", "steer" } do (View.pose :: any)[k] = (net :: any)[k] end
 end
 
@@ -132,6 +132,9 @@ RunService:BindToRenderStep("TruckCamera", Enum.RenderPriority.Camera.Value + 1,
 		local c = me.Character
 		cam.CameraSubject = c and c:FindFirstChildOfClass("Humanoid") or cam.CameraSubject
 	end
+	local h = me.Character and me.Character:FindFirstChildOfClass("Humanoid")
+	local eye = h and h.SeatPart and (Spec.eyes :: any)[h.SeatPart.Name]
+	if eye and not chase and not me:GetAttribute("Grabbed") then cam.CFrame = cam.CFrame.Rotation + eye end
 	if View.driving and Drive.lookBack and not chase then cam.CFrame *= CFrame.Angles(0, math.pi, 0) end
 	-- engine buzz, road and impacts
 	View.shake = math.max(0, View.shake - dt * 2.4)

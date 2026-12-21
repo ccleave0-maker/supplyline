@@ -48,6 +48,7 @@ local function cone(from: CFrame, length: number, w0: number, w1: number, power:
 	return b
 end
 
+local HEAD, POOL = 4.4, 1.7 -- fresh snow throws most of the light back, so the lamps are turned down for it
 local WARM, WHITE = Color3.fromRGB(255, 226, 178), Color3.fromRGB(226, 236, 255)
 
 local function wheelsAt(zs: { number }, front: number?)
@@ -129,11 +130,11 @@ function TruckView.start()
 	heads = {}
 	for _, at in Spec.headlights do
 		local cf = CFrame.new(at) * CFrame.Angles(-0.045, 0, 0)
-		table.insert(heads, spot(cf, 120, 58, 7, WARM, true))
+		table.insert(heads, spot(cf, 120, 62, HEAD, WARM, true))
 		table.insert(beams, cone(cf, 62, 0.9, 24, 0.05))
 	end
 	-- the pool of light further down the road, past the 120 stud limit of one lamp
-	table.insert(heads, spot(CFrame.new(0, 13, -92) * CFrame.Angles(-0.16, 0, 0), 120, 74, 2.6, WARM, false))
+	table.insert(heads, spot(CFrame.new(0, 13, -92) * CFrame.Angles(-0.16, 0, 0), 120, 82, POOL, WARM, false))
 	high = spot(CFrame.new(0, 18, -180) * CFrame.Angles(-0.14, 0, 0), 120, 80, 0, WARM, false)
 	-- tail lamps and a breath of light on the dash and over the bench
 	for x = -1, 1, 2 do
@@ -198,8 +199,8 @@ function TruckView.step(dt: number)
 	-- lights sag and flicker when it is on the truck
 	local flick = if TruckView.attack and math.noise(clock * 9, 3.3) > 0.12 then 0.25 else 1
 	local on = View.started
-	for i, h in heads do h.Brightness = (if not on then 0 elseif i < 3 then 7 else 2.6) * flick end
-	high.Brightness = if on and State.get("High") then 2.4 * flick else 0
+	for i, h in heads do h.Brightness = (if not on then 0 elseif i < 3 then HEAD else POOL) * flick end
+	high.Brightness = if on and State.get("High") then 1.6 * flick else 0
 	lens.Material = if on then Enum.Material.Neon else Enum.Material.SmoothPlastic
 	for _, b in beams do b.Enabled = on and flick == 1 end
 	-- turret follows its gunner

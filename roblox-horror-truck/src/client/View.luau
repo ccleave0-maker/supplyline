@@ -2,9 +2,9 @@
 -- What this player's machine believes about the truck right now, shared by every client module.
 local RS = game:GetService("ReplicatedStorage")
 local Shared = RS:WaitForChild("Shared")
-local Road = require(Shared.Road)
+local Road, Config = require(Shared.Road), require(Shared.Config)
 local View = {
-	pose = { s = 40, lat = 4.5, h = 0, v = 0, steer = 0 } :: Road.Pose,
+	pose = { s = 40, lat = Config.Truck.lane, h = 0, v = 0, steer = 0 } :: Road.Pose,
 	sway = CFrame.identity,
 	driving = false, -- this player holds the wheel
 	accel = 0, -- smoothed, for sway and sound

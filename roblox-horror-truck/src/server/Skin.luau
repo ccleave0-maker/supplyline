@@ -230,7 +230,7 @@ function S.update(dt: number)
 		if not S.boss and not S.glimpsed and S.timer < 40 and pose.v > 30 and S.timer > 18 then
 			S.glimpsed = true
 			if rng:NextNumber() < 0.65 then
-				S.ground, S.s, S.lat = true, pose.s + 300, (if rng:NextNumber() < 0.5 then -1 else 1) * rng:NextNumber(10.5, 15)
+				S.ground, S.s, S.lat = true, pose.s + 300, pose.lat + (if pose.lat > 0 then -1 else 1) * rng:NextNumber(9.5, 15) -- in the next lane, at the edge of the light
 				S.yaw = math.pi
 				return go("stand")
 			end
@@ -240,7 +240,7 @@ function S.update(dt: number)
 			local outside = nearest(Vector3.zero, function(p) return not p.aboard end)
 			if pose.v < 8 then
 				local side = if rng:NextNumber() < 0.5 then -1 else 1
-				S.ground, S.s, S.lat, S.scare = true, pose.s - 90, side * 95, 0
+				S.ground, S.s, S.lat, S.scare = true, pose.s - 90, side * 138, 0
 				fx(if outside then "hunt" else "chase")
 				go("hunt")
 			else
@@ -252,7 +252,7 @@ function S.update(dt: number)
 		S.yaw = math.atan2(S.lat - pose.lat, pose.s - S.s)
 		if S.s - pose.s < 75 or S.t > 14 then go("cross"); fx("stinger") end
 	elseif S.mode == "cross" then
-		moveGround(S.s + 30, if S.lat > 0 then S.lat + 90 else S.lat - 90, 80, dt)
+		moveGround(S.s + 30, if S.lat < pose.lat then pose.lat + 110 else pose.lat - 110, 95, dt) -- right across the headlights
 		if S.t > 1.3 then local keep = S.timer; away(); S.timer = keep; S.glimpsed = true end
 
 	elseif S.mode == "chase" then

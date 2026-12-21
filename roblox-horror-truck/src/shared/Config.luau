@@ -16,11 +16,12 @@ C.FIRST_STOP = 1_100
 C.STOP_SPACING = 8_000
 C.STATION_EVERY = 5
 C.VIEW_AHEAD, C.VIEW_BEHIND = 6, 3 -- segments
+C.LANES = { 8.75, 18.25, 27.75 } -- each way. Their side of the median is negative
 
 C.Truck = {
 	maxSpeed = 86, reverse = -16, accel = 10.5, brake = 30, drag = 1.6, engineBrake = 5,
 	wheelbase = 22, maxSteer = 0.62, steerRate = 1.5, returnRate = 2.2,
-	offroadDrag = 13, laneHalf = 9, wall = 30,
+	offroadDrag = 13, laneHalf = 35, wall = 40, lane = 18.25, -- lane: centre of the middle lane on our side
 	tank = 100, burnPerStud = 100 / 21_000, startFuel = 62, fumes = 13, bossBurn = 0.36, bigTank = 60, canFuel = 50,
 	door = 100, glass = 60,
 }
