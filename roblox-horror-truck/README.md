@@ -54,6 +54,12 @@ It is always night and always snowing. The sun never comes up: only headlights, 
 
 `src/shared/Sounds.luau` lists every sound with an id. An id of 0 is silent and never causes an error. `tools/upload_audio.py` uploads `audio/*.ogg` and fills in the ids.
 
+## Icon, thumbnails and publishing
+
+`art/` holds the icon (512 x 512) and four thumbnails (1920 x 1080). They are made for the store page and are not used in the game.
+
+`tools/publish.py <place id>` saves `LastHaul.rbxlx` as a new version of an experience that already exists, and `--live` publishes it. Upload the sounds and rebuild the place file first, or the game is silent.
+
 ## Rebuild and test
 
 - Place file: `rojo build -o LastHaul.rbxlx`
