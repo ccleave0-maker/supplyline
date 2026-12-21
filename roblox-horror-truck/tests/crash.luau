@@ -21,9 +21,10 @@ local function ram(mesh, plow, speed, off, yaw)
 	State.set("Up_plow", plow or nil); Skin.away(); Skin.timer = 900; Swarm.timer = 900; State.set("Fuel", 100); State.set("Glass", 100)
 	-- borrow the next car on the road and put it exactly where we want it, on both sides
 	local w = nil
-	for _, q in WV.wrecks do if q.s > 9000 and not WV.gone[q.id] then w = q; break end end
+	for _, q in WV.wrecks do if q.s > 60000 and not WV.gone[q.id] then w = q; break end end
 	local s = 6000 + (used % 7) * 1200; used += 1
 	for _, list in { WV.wrecks, World.wrecks } do for _, q in list do if q.id == w.id then q.s, q.lat, q.yaw, q.mesh = s, 20 + off, yaw, mesh end end end
+	for _, q in WV.wrecks do if q.id ~= w.id and q.s > s - 200 and q.s < s + 1800 then WV.gone[q.id], World.gone[q.id] = true, true end end -- nothing else to hit
 	World.pose.s, World.pose.lat, World.pose.h, World.pose.v = s - 62, 20, 0, speed
 	local p = View.pose; p.s, p.lat, p.h, p.v, p.steer = s - 62, 20, 0, speed, 0
 	A.move = rbx.Vector3.new(0, 0, if speed > 5 then -0.4 else -0.2)
