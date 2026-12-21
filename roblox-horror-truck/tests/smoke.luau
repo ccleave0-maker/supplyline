@@ -42,7 +42,7 @@ hrp(a).CFrame = CF(2, 7.6, 11)
 act(a, "craft", "flashlight"); run(0.3)
 check("flashlight", a:GetAttribute("Light") == true and State.get("Scrap") == 2, State.get("Scrap"))
 State.set("Scrap", 400)
-for _, r in Config.Recipes do act(a, "craft", r.id); run(0.25) end
+for _, r in Config.Recipes do act(a, "craft", r.id); run(0.25); if r.id == "shotgun" then check("crafted gun is in your hands", E.clients[a].require(a.PlayerScripts.Client.Guns).gun == "shotgun") end end
 for _, r in Config.Recipes do if r.once then check("built " .. r.id, State.has(r.id)) end end
 check("guns", a:GetAttribute("Guns") == "pistol,shotgun,rifle,smg", a:GetAttribute("Guns"))
 -- take the wheel through the real prompt

@@ -66,6 +66,8 @@ C.Skin = {
 	chaseGain = 26, footSpeed = 25, fleeSpeed = 95, scareDamage = 45, -- damage that makes it run while hunting
 	doorDps = 9, glassDps = 7, grabTime = 7, rescueHits = 4, reach = 15, footReach = 9,
 	bossHealth = 16_000, bossPerPlayer = 4_500, bossStagger = 0.12, bossStaggerTime = 5,
+	bossGateBleed = 0.0035, -- share of its health it loses per second once you hold out at the gate
+	bossWipe = 0.05, -- it also loses this much each time it wipes the whole team, and never heals
 }
 C.Eye = { health = 90, damage = 16, speed = 11, bite = 1.3, wake = 24 }
 C.Crawler = { health = 34, damage = 11, speed = 19, bite = 0.9 }

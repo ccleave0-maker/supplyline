@@ -26,6 +26,11 @@ run(0.5); for _, p in ps do root(p).CFrame = CF(0, 3, 6004) end
 run(32)
 assert(State.get("Phase") == "drive", "did not start: " .. tostring(State.get("Phase")))
 local start = E.now
+local from = tonumber(process.env.START_S or "")
+if from then
+	World.pose.s = from; World.refresh(); State.set("Ammo", tonumber(process.env.AMMO or "") or 40)
+	if process.env.GEAR then for _, p in ps do p:SetAttribute("Guns", process.env.GEAR) end end
+end
 local View = E.clients[ps[1]].require(ps[1].PlayerScripts.Client.View)
 local WV = E.clients[ps[1]].require(ps[1].PlayerScripts.Client.WorldView)
 local driver = ps[1]
@@ -40,6 +45,11 @@ tick = function()
 			end
 			if not target then for _, m in Mobs.list do local at = Mobs.position(m.id); if m.awake and at and (at - root(p).Position).Magnitude < 40 then target = at; break end end end
 			if target then
+				local G = C.require(p.PlayerScripts.Client.Guns)
+				for _, id in { "shotgun", "smg", "rifle", "pistol" } do
+					local slot = table.find(G.owned(), id)
+					if slot and (id == "pistol" or State.num("Ammo") >= 1 or (p:GetAttribute("Mag_" .. id) or 0) > 0) then if G.gun ~= id then G.select(slot) end; break end
+				end
 				local miss = (1 - skill) * 0.12
 				C.cam.CFrame = look(root(p).Position + V(0, 1.5, 0), target) * rbx.CFrame.Angles((math.random() - .5) * miss, (math.random() - .5) * miss, 0)
 				if math.random() < 0.5 then E.mouse(p, false); E.mouse(p, true) end
@@ -127,6 +137,11 @@ while State.get("Phase") ~= "won" and E.now - start < (tonumber(process.args[4] 
 	if pose.s > Config.ROUTE - 400 and not State.get("Gate") then throttle = if pose.v > 12 then -1 else 0.3 end
 	C.move = V(steer, 0, -throttle)
 	step()
+	if process.env.TRACE and E.now % 5 < 0.05 then
+		local o = {}
+		for _, p in ps do local r = root(p); table.insert(o, string.format("%s alive=%s w=%s hp=%d z=%.0f guns=%s", p.Name, tostring(p:GetAttribute("Alive")), tostring(p:GetAttribute("Wound")), hum(p) and hum(p).Health or -1, r and r.Position.Z or 0, tostring(p:GetAttribute("Guns")))) end
+		print(string.format("%.1f s=%d v=%.0f %s mode=%s t=%.0f boss=%s/%s ammo=%d | %s", E.now - start, World.pose.s, World.pose.v, tostring(State.get("Phase")), Skin.mode, Skin.t, tostring(Skin.hp), tostring(Skin.maxHp), State.num("Ammo"), table.concat(o, " ; ")))
+	end
 	if pose.v > 1 then moving += 0.05 end
 	if math.abs(pose.lat) > 9 then offroad += 0.05 end
 	if E.now - lastPrint > 1200 then lastPrint = E.now; print(string.format("  t=%5.1f min  s=%6d  fuel=%3d scrap=%3d ammo=%3d errors=%d", (E.now - start) / 60, pose.s, State.num("Fuel"), State.num("Scrap"), State.num("Ammo"), #E.errors)) end

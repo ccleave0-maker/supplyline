@@ -93,6 +93,16 @@ function on.fuel(p) Audio.play("refuel", Spec.fuelPoint); Hud.note(if p == me th
 function on.craft(p, id)
 	Audio.play("craft", Spec.benchPoint)
 	if p ~= me and Config.RecipeById[id].once then Hud.note(p.DisplayName .. " built " .. Config.RecipeById[id].name) end
+	if p == me and Config.RecipeById[id].gun then -- straight into your hands
+		task.spawn(function()
+			for _ = 1, 20 do
+				local slot = table.find(Guns.owned(), id)
+				if slot then return Guns.select(slot) end
+				task.wait(0.05) -- the gun list can arrive a moment after this message
+			end
+		end)
+		Hud.note(Config.RecipeById[id].name .. (if Hud.touch then "" else ": keys 1 to 5 switch guns"))
+	end
 	if id == "flashlight" and p == me then Hud.note(if Hud.touch then "Flashlight: tap Light" else "Flashlight: F") end
 	if id == "turret" then Hud.note("The gun is on the open trailer") end
 end
@@ -134,6 +144,7 @@ function on.boss()
 	View.kick(2.5)
 	Hud.line("It has stopped being afraid.", 4, 30)
 end
+function on.bleeding() Hud.line("It is bleeding out. Hold on.", 4, 30) end
 function on.bossdead() Audio.play("sw_scream", Creatures.voice(), 0.6); Audio.play("music_dawn"); View.kick(3); Hud.line("The gate is open. Drive.", 5, 30) end
 function on.mobdead(id, kind) Audio.play(if kind == 4 then "crawler_die" else "eye_die") end
 function on.died(p) if p ~= me then Hud.note(p.DisplayName .. " is dead") end end

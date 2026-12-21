@@ -1,5 +1,5 @@
 --!strict
--- Paste an uploaded asset id next to each name (tools/upload.py fills this in). 0 = silent, never an error.
+-- Paste an uploaded asset id next to each name (tools/upload_audio.py fills this in). 0 = silent, never an error.
 return {
 	engine_idle = { id = 0, vol = 0.45, loop = true }, engine_drive = { id = 0, vol = 0.5, loop = true }, road_rumble = { id = 0, vol = 0.4, loop = true },
 	air_brake = { id = 0, vol = 0.5 }, horn = { id = 0, vol = 0.9, min = 60 },

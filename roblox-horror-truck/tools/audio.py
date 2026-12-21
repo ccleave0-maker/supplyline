@@ -1,7 +1,7 @@
 """Clean raw takes: mono effects, trim leading silence, crossfade loops, level, encode ogg. usage: audio.py raw_dir out_dir"""
 import subprocess, sys, numpy as np, os
 raw, out = sys.argv[1:3]; SR = 44100
-LOOP = {"engine_idle", "engine_drive", "road_rumble", "sw_breath", "heartbeat", "night_amb", "house_amb", "radio", "music_chase", "music_boss", "music_lobby"}
+LOOP = {"engine_idle", "engine_drive", "road_rumble", "sw_steps", "sw_breath", "heartbeat", "night_amb", "house_amb", "radio", "music_chase", "music_boss", "music_lobby"}
 for f in sorted(os.listdir(raw)):
     n = f[:-4]; mus = n.startswith("music"); ch = 2 if mus else 1
     p = subprocess.run(["ffmpeg", "-v", "error", "-i", f"{raw}/{f}", "-f", "f32le", "-ac", str(ch), "-ar", str(SR), "-"], capture_output=True).stdout

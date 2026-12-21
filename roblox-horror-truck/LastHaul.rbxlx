@@ -105,6 +105,8 @@ C.Skin = {
 	chaseGain = 26, footSpeed = 25, fleeSpeed = 95, scareDamage = 45, -- damage that makes it run while hunting
 	doorDps = 9, glassDps = 7, grabTime = 7, rescueHits = 4, reach = 15, footReach = 9,
 	bossHealth = 16_000, bossPerPlayer = 4_500, bossStagger = 0.12, bossStaggerTime = 5,
+	bossGateBleed = 0.0035, -- share of its health it loses per second once you hold out at the gate
+	bossWipe = 0.05, -- it also loses this much each time it wipes the whole team, and never heals
 }
 C.Eye = { health = 90, damage = 16, speed = 11, bite = 1.3, wake = 24 }
 C.Crawler = { health = 34, damage = 11, speed = 19, bite = 0.9 }
@@ -1514,7 +1516,7 @@ return SkinRig
         <Properties>
           <string name="Name">Sounds</string>
           <string name="Source"><![CDATA[--!strict
--- Paste an uploaded asset id next to each name (tools/upload.py fills this in). 0 = silent, never an error.
+-- Paste an uploaded asset id next to each name (tools/upload_audio.py fills this in). 0 = silent, never an error.
 return {
 	engine_idle = { id = 0, vol = 0.45, loop = true }, engine_drive = { id = 0, vol = 0.5, loop = true }, road_rumble = { id = 0, vol = 0.4, loop = true },
 	air_brake = { id = 0, vol = 0.5 }, horn = { id = 0, vol = 0.9, min = 60 },
@@ -2704,14 +2706,14 @@ local S = {
 	mode = "away", t = 0, timer = K.firstDelay, ground = true,
 	s = 0, lat = 0, yaw = 0, cf = CFrame.identity, -- cf: truck space
 	scare = 0, boss = false, bossDead = false, hp = 0, maxHp = 0, nextStagger = 0,
-	victim = nil :: Player?, saves = 0, grabs = 0, struggle = 0, spot = "rear", glimpsed = false, clock = 0, keepHp = 1,
+	victim = nil :: Player?, saves = 0, grabs = 0, struggle = 0, spot = "rear", glimpsed = false, clock = 0, keepHp = 1, bleeding = false,
 }
 local host: Host
 local rng = Random.new()
 
 function S.start(h: Host, again: boolean?)
 	host = h
-	S.keepHp = if again and S.boss and not S.bossDead then math.max(0.3, S.hp / math.max(1, S.maxHp)) else 1
+	S.keepHp = if again and S.boss and not S.bossDead then math.max(0.04, S.hp / math.max(1, S.maxHp) - K.bossWipe) else 1
 	S.mode, S.t, S.timer, S.scare, S.victim, S.boss, S.glimpsed, S.grabs = "away", 0, K.firstDelay, 0, nil, false, false, 0
 	S.bossDead = again == true and S.bossDead
 	if S.bossDead then S.mode = "dead" end
@@ -2810,6 +2812,14 @@ local function moveGround(ts: number, tl: number, speed: number, dt: number): nu
 	return d
 end
 
+local function bossDies()
+	letGo()
+	toGround()
+	S.bossDead = true
+	go("dead")
+	fx("bossdead")
+end
+
 -- called for every accepted bullet. returns true when it counted
 function S.hit(player: Player, damage: number): boolean
 	if S.mode == "away" or S.mode == "dead" or S.mode == "eat" or S.mode == "scream" or S.mode == "flee" then return false end
@@ -2827,11 +2837,7 @@ function S.hit(player: Player, damage: number): boolean
 	end
 	if S.boss then
 		if S.hp <= 0 then
-			letGo()
-			toGround()
-			S.bossDead = true
-			go("dead")
-			fx("bossdead")
+			bossDies()
 		elseif S.hp <= S.nextStagger and S.mode ~= "stagger" then
 			S.nextStagger = S.hp - S.maxHp * K.bossStagger
 			toGround()
@@ -2896,6 +2902,14 @@ function S.update(dt: number)
 		State.set("Phase", "boss")
 		fx("boss")
 		if S.mode == "away" then S.timer = 3 end
+		S.bleeding = false
+	end
+	-- backed against the gate the fight always ends: its wounds catch up with it, unless it has someone in its hands
+	if S.boss and not S.bossDead and pose.s > Config.ROUTE - 400 and #host.prey() > 0 then
+		if not S.bleeding then S.bleeding = true; fx("bleeding") end
+		S.hp = math.max(0, S.hp - S.maxHp * K.bossGateBleed * dt)
+		State.set("BossHP", S.hp / S.maxHp)
+		if S.hp <= 0 and S.mode ~= "grab" and S.mode ~= "eat" then return bossDies() end
 	end
 	if S.victim and not S.victim.Parent then S.victim = nil; if S.mode == "grab" or S.mode == "eat" then toGround(); go("flee") end end
 
@@ -4866,6 +4880,16 @@ function on.fuel(p) Audio.play("refuel", Spec.fuelPoint); Hud.note(if p == me th
 function on.craft(p, id)
 	Audio.play("craft", Spec.benchPoint)
 	if p ~= me and Config.RecipeById[id].once then Hud.note(p.DisplayName .. " built " .. Config.RecipeById[id].name) end
+	if p == me and Config.RecipeById[id].gun then -- straight into your hands
+		task.spawn(function()
+			for _ = 1, 20 do
+				local slot = table.find(Guns.owned(), id)
+				if slot then return Guns.select(slot) end
+				task.wait(0.05) -- the gun list can arrive a moment after this message
+			end
+		end)
+		Hud.note(Config.RecipeById[id].name .. (if Hud.touch then "" else ": keys 1 to 5 switch guns"))
+	end
 	if id == "flashlight" and p == me then Hud.note(if Hud.touch then "Flashlight: tap Light" else "Flashlight: F") end
 	if id == "turret" then Hud.note("The gun is on the open trailer") end
 end
@@ -4907,6 +4931,7 @@ function on.boss()
 	View.kick(2.5)
 	Hud.line("It has stopped being afraid.", 4, 30)
 end
+function on.bleeding() Hud.line("It is bleeding out. Hold on.", 4, 30) end
 function on.bossdead() Audio.play("sw_scream", Creatures.voice(), 0.6); Audio.play("music_dawn"); View.kick(3); Hud.line("The gate is open. Drive.", 5, 30) end
 function on.mobdead(id, kind) Audio.play(if kind == 4 then "crawler_die" else "eye_die") end
 function on.died(p) if p ~= me then Hud.note(p.DisplayName .. " is dead") end end

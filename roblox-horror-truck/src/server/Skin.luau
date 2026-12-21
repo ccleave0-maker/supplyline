@@ -17,14 +17,14 @@ local S = {
 	mode = "away", t = 0, timer = K.firstDelay, ground = true,
 	s = 0, lat = 0, yaw = 0, cf = CFrame.identity, -- cf: truck space
 	scare = 0, boss = false, bossDead = false, hp = 0, maxHp = 0, nextStagger = 0,
-	victim = nil :: Player?, saves = 0, grabs = 0, struggle = 0, spot = "rear", glimpsed = false, clock = 0, keepHp = 1,
+	victim = nil :: Player?, saves = 0, grabs = 0, struggle = 0, spot = "rear", glimpsed = false, clock = 0, keepHp = 1, bleeding = false,
 }
 local host: Host
 local rng = Random.new()
 
 function S.start(h: Host, again: boolean?)
 	host = h
-	S.keepHp = if again and S.boss and not S.bossDead then math.max(0.3, S.hp / math.max(1, S.maxHp)) else 1
+	S.keepHp = if again and S.boss and not S.bossDead then math.max(0.04, S.hp / math.max(1, S.maxHp) - K.bossWipe) else 1
 	S.mode, S.t, S.timer, S.scare, S.victim, S.boss, S.glimpsed, S.grabs = "away", 0, K.firstDelay, 0, nil, false, false, 0
 	S.bossDead = again == true and S.bossDead
 	if S.bossDead then S.mode = "dead" end
@@ -123,6 +123,14 @@ local function moveGround(ts: number, tl: number, speed: number, dt: number): nu
 	return d
 end
 
+local function bossDies()
+	letGo()
+	toGround()
+	S.bossDead = true
+	go("dead")
+	fx("bossdead")
+end
+
 -- called for every accepted bullet. returns true when it counted
 function S.hit(player: Player, damage: number): boolean
 	if S.mode == "away" or S.mode == "dead" or S.mode == "eat" or S.mode == "scream" or S.mode == "flee" then return false end
@@ -140,11 +148,7 @@ function S.hit(player: Player, damage: number): boolean
 	end
 	if S.boss then
 		if S.hp <= 0 then
-			letGo()
-			toGround()
-			S.bossDead = true
-			go("dead")
-			fx("bossdead")
+			bossDies()
 		elseif S.hp <= S.nextStagger and S.mode ~= "stagger" then
 			S.nextStagger = S.hp - S.maxHp * K.bossStagger
 			toGround()
@@ -209,6 +213,14 @@ function S.update(dt: number)
 		State.set("Phase", "boss")
 		fx("boss")
 		if S.mode == "away" then S.timer = 3 end
+		S.bleeding = false
+	end
+	-- backed against the gate the fight always ends: its wounds catch up with it, unless it has someone in its hands
+	if S.boss and not S.bossDead and pose.s > Config.ROUTE - 400 and #host.prey() > 0 then
+		if not S.bleeding then S.bleeding = true; fx("bleeding") end
+		S.hp = math.max(0, S.hp - S.maxHp * K.bossGateBleed * dt)
+		State.set("BossHP", S.hp / S.maxHp)
+		if S.hp <= 0 and S.mode ~= "grab" and S.mode ~= "eat" then return bossDies() end
 	end
 	if S.victim and not S.victim.Parent then S.victim = nil; if S.mode == "grab" or S.mode == "eat" then toGround(); go("flee") end end
 
