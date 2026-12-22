@@ -1,8 +1,8 @@
 # Last Haul
 
-A Roblox horror game for 1 to 5 players. One truck, 210 km of black, snowed-in highway, and something that runs faster than you drive.
+A Roblox horror game for 1 to 5 players. One truck, 180 km of snowed-in highway, a night that keeps coming back, and something waiting in the mountain at the end.
 
-Every model was built from scratch in Blender (`blender/`), and every line of code is new. No toolbox items, free models or kits.
+Every model was built from scratch in Blender (`blender/`), except the survivors, who are plain Roblox noobs drawn with blocks. Every line of code is new. No toolbox items, free models or kits.
 
 ## Open it
 
@@ -16,22 +16,37 @@ Set the server size to about 30 in Experience Settings > Places. Each run takes 
 
 Six lanes under packed snow, with a buried median, bridges, overhead signs and traffic nobody drove out of. In a jam one lane is always open. Two red flares burning on the shoulder mark a house: pull over, get out, loot it, get back in. Most are on your side, some are across the median.
 
-It is always night and always snowing. The sun never comes up: only headlights, lamps, flashlights, flares and muzzle flashes show you anything.
+It never stops snowing. The road ends in a mountain. Drive in, the way out caves in behind you, and you fight the Skinwalker in its own nest. Kill it and the last wall falls open.
+
+## Day and night
+
+One day is 12 minutes: 6.5 minutes of daylight, a short dusk, 4 minutes of night and a sunrise. The counter at the top shows the day and how long until dark. In daylight only eyeballs and crawlers are out. The Skinwalker hunts on the road at night only and runs at sunrise. The numbers are in `Config.Day`.
+
+## Towns and survivors
+
+Three abandoned towns stand along the road: Pinehollow, Graywick and Saint Orla. In each one somebody is locked in room 6 of the hotel, and the key is in one of the houses. Let them out and they ride with you and shoot: Walter, June and Theo, Nadia.
+
+## Bandages
+
+When somebody dies the body stays where it fell. Hold Use on it for 3 seconds with a bandage and they get up. You start with 2, find more in houses, and make them at the workbench for 4 scrap. Riding alone, you patch yourself up after 5 seconds. If everybody is down with nothing left, the run goes back to the last checkpoint, one every 10% of the road.
 
 ## What hunts you
 
-- **The Skinwalker** chases the truck, screams and runs when you shoot it, and comes back. The first grab costs half your health, the second kills. In the last stretch it stops being afraid.
+- **The Skinwalker** chases the truck at night, screams and runs when you shoot it, and comes back. The first grab costs half your health, the second kills. In the cave it stops being afraid.
 - **Eyeball packs** come up behind the moving truck every 2 to 4.5 minutes. The minigun on the open trailer is made for them. Every one you shoot drops 2 to 4 scrap (more with the magnet), which flies into the truck by itself. Ignore them and they chew through the back door and come in.
 - **Houses** have crawlers outside and sometimes three eyeballs inside.
 
 ## The workbench
 
-35 things in five tabs: Supplies, You, Guns, Truck and Trailer. The big ones:
+37 things in five tabs: Supplies, You, Guns, Truck and Trailer. The big ones:
 
 - **Ram plow, 25 scrap.** Cars fly, spin, roll and shed parts, you barely slow down, the windshield is safe, and each car pays 1 scrap. Without it a hit costs a third of your speed and cracks the glass.
 - **Open gun trailer, 14**, then **minigun, 14**, then belt, heavy rounds, gunner's armor and deck lights for it.
 - **Flare gun, 10.** One hit sends the Skinwalker running.
+- **Roof hatch, 8**: a ladder and a way up from the inside. **Camp stove, 12**: slowly heals everyone in the trailer.
 - **Electric rear door, 16**, **blast horn, 9**, **windshield cage, 10**, **snow chains, 8**, **engine rebuild, 18**.
+
+The inside of the truck is lit from the start. A short guide pops up the first time somebody joins the lobby, and the How to play button opens it again.
 
 ## Controls
 

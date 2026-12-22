@@ -7,7 +7,11 @@ return {
 	eyes = { Driver = V(-2.2, 10.1, -8.5), Passenger = V(2.4, 10.1, -8.5) }, -- same view for every avatar
 	hub = CFrame.new(-2.2, 8.2, -10.7) * CFrame.Angles(-0.5, 0, 0),
 	bench = CFrame.new(4.05, 4.5, 11) * CFrame.Angles(0, math.pi, 0), benchPoint = V(2, 7, 11),
-	lamps = { V(0, 13.8, 11), V(0, 13.8, 31) },
+	lamps = { V(0, 13.8, 9), V(0, 13.8, 20), V(0, 13.8, 32) },
+	dome = V(0, 12.4, -6), hatch = CFrame.new(-5.05, 4.5, 17), hatchTop = CFrame.new(-3.4, 17.4, 19), hatchFoot = CFrame.new(-2.4, 7.6, 17), stove = CFrame.new(-4.1, 4.5, 5),
+	-- where the rescued stand guard: on the open deck, or on the roof while there is no deck
+	deckPosts = { CFrame.new(-3.7, 4.5, 65) * CFrame.Angles(0, math.pi, 0), CFrame.new(3.7, 4.5, 65) * CFrame.Angles(0, math.pi, 0), CFrame.new(-3.7, 4.5, 50) * CFrame.Angles(0, math.pi, 0), CFrame.new(3.7, 4.5, 50) * CFrame.Angles(0, math.pi, 0) },
+	roofPosts = { CFrame.new(-3, 14.3, 37) * CFrame.Angles(0, math.pi, 0), CFrame.new(3, 14.3, 37) * CFrame.Angles(0, math.pi, 0), CFrame.new(-3, 14.3, 29) * CFrame.Angles(0, math.pi, 0), CFrame.new(3, 14.3, 29) * CFrame.Angles(0, math.pi, 0) },
 	rearDoor = CFrame.new(0, 8.5, 40), rearDoorOpen = CFrame.new(0, 13.2, 36.2) * CFrame.Angles(math.rad(90), 0, 0),
 	sideDoor = CFrame.new(5.35, 8.5, 22), sideDoorOpen = CFrame.new(5.6, 8.5, 26), sideStep = CFrame.new(5.35, 4.5, 22),
 	sideRamp = CFrame.new(7.9, 2.2, 22) * CFrame.Angles(0, 0, math.rad(-41)), sideRampSize = V(6.6, 0.3, 3.6),

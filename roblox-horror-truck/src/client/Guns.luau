@@ -121,6 +121,7 @@ local function tracer(from: Vector3, to: Vector3)
 	p.Parent = folder
 	table.insert(tracers, { p = p, t = 0.045 })
 end
+Guns.tracer = tracer
 local function splat(at: Vector3)
 	local a = Instance.new("Attachment")
 	a.WorldPosition = at

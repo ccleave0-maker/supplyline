@@ -103,8 +103,27 @@ do
 	local by = E.now + 14; while State.get("Door") > 0 and E.now < by do E.step(0.05) end; check("a neglected pack breaks the door", State.get("Door") == 0, State.get("Door"))
 	local h = b.Character:FindFirstChildOfClass("Humanoid"); local soon = E.now + 6; while h.Health == 100 and E.now < soon do E.step(0.05) end; check("and comes inside", h.Health < 100, h.Health)
 	h.Health = 100; Swarm.list = {}; State.set("Door", 100); State.set("Up_shock", true); run(0.3)
-	local L = E.server.svc("Lighting")
-	check("always night", L.ClockTime == 0 and L.Brightness == 0)
+	-- the clock: day 1 starts in the sun, then dusk, a black night and the next sunrise
+	local Day, D = E.server.require(RS.Shared.Day), Config.Day
+	check("starts on day 1", Day.now().n == 1 and Day.now().light == 1 and not Day.now().night)
+	local was, order = Day.read(0), ""
+	for t = 0, 2 * D.length do
+		local q = Day.read(t)
+		if q.night ~= was.night or q.n ~= was.n then order ..= (if q.night then "N" else "D") .. q.n .. " " end
+		if math.abs(q.light - was.light) > 0.05 then order ..= "jump@" .. t end
+		was = q
+	end
+	check("day, night, day", order == "N1 D1 D2 N2 D2 D3 " or order == "N1 D2 N2 D3 ", order)
+	check("twelve minutes", D.length == 720 and D.day + D.dusk + D.night + D.dawn == D.length)
+	local L = A.svc("Lighting")
+	Day.start(100); run(0.3); check("daylight", L.Brightness > 1.5 and L.ClockTime > 7 and L.ClockTime < 17, L.ClockTime)
+	Day.start(D.day + D.dusk + 60); run(0.3); check("the night is black", L.Brightness == 0 and L.FogColor.R == 0, L.Brightness)
+	-- the big one owns the night only
+	Skin.away(); run(0.2); Skin.timer = 0; run(1); check("hunts at night", Skin.mode ~= "away", Skin.mode)
+	Day.start(100); run(9); check("runs from the sun", Skin.mode == "away", Skin.mode)
+	Skin.timer = 0; run(4); check("sleeps by day", Skin.mode == "away", Skin.mode)
+	local Snowless = 0; for _, q in E.workspace:GetChildren() do if q.Name == "Night" then Snowless += 1 end end
+	check("sky shell", Snowless > 5, Snowless)
 end
 hrp(b).CFrame = CF(1, 7.6, 14)
 E.key(a, "V", true); run(1); E.key(a, "V", true); E.key(a, "H", true); E.key(a, "L", true); E.key(a, "C", true); run(0.5); E.key(a, "C", false)
@@ -143,11 +162,11 @@ do
 	local ok, seen = true, ""
 	for _, lat in { -40, -10, 40 } do
 		local pose = { s = Config.ROUTE - 900, lat = lat, h = 0, v = 60, steer = 0 }
-		for _ = 1, 3000 do road.drive(pose, 1, 0, 1 / 60, true, false, Config.ROUTE + 200) end
-		if math.abs(pose.lat - Config.Truck.lane) > 8.1 or pose.s < Config.ROUTE + 100 then ok = false end
+		for _ = 1, 3000 do road.drive(pose, 1, 0, 1 / 60, true, false, Config.ROUTE + 545) end
+		if math.abs(pose.lat) > 24.1 or pose.s < Config.ROUTE + 100 then ok = false end
 		seen ..= string.format(" %d->%.1f@%d", lat, pose.lat, pose.s - Config.ROUTE)
 	end
-	check("barriers lead every lane to the gate", ok, seen)
+	check("barriers lead every lane into the tunnel", ok, seen)
 end
 E.key(a, "E", true); run(0.6); E.key(a, "E", false); run(0.5)
 check("left the seat", not View.driving)
@@ -192,11 +211,11 @@ end end
 print(string.format("smoke: %d passed, %d failed, script errors %d, warnings %d, biggest unreliable packet %d bytes, parts moved per frame %d", pass, fail, #E.errors, #E.warns, E.stats.unreliable or 0, E.stats.moved or 0))
 -- the Skinwalker ------------------------------------------------------------------
 hrp(a).CFrame = CF(2, 7.6, 11); run(0.2)
-for p in { [a] = 1, [b] = 1 } do if not p:GetAttribute("Alive") then act(a, "craft", "revive"); run(0.6); check("crafted revive", p:GetAttribute("Alive") == true) end; p.Character:FindFirstChildOfClass("Humanoid").Health = 100; p:SetAttribute("Wound", 0) end
+for p in { [a] = 1, [b] = 1 } do if not p:GetAttribute("Alive") then local q = if p == a then b else a; State.set("Bandages", 1); run(0.8); local k = string.split(p:GetAttribute("Body"), ","); hrp(q).CFrame = if k[1] == "t" then CF(tonumber(k[2]), 7.6, tonumber(k[4])) else World.ground(tonumber(k[2]), tonumber(k[3])) * CF(0, 3.5, 0); run(0.1); act(q, "bandage", p.UserId); run(0.6); check("bandaged where they fell", p:GetAttribute("Alive") == true) end; p.Character:FindFirstChildOfClass("Humanoid").Health = 100; p:SetAttribute("Wound", 0) end
 hrp(a).CFrame = CF(0, 7.6, 34); hrp(b).CFrame = CF(0, 7.6, 12)
 State.set("Up_trailer", nil); State.set("Up_armor", nil); State.set("RearOpen", false); State.set("Door", 20)
 local function goto_(mode, limit) local t = E.now + limit; while Skin.mode ~= mode and E.now < t do E.step(0.05) end; return Skin.mode == mode end
-Skin.away(); Skin.timer = 0; World.pose.v = 30
+E.server.require(RS.Shared.Day).start(500); run(0.2); Swarm.list = {}; Swarm.timer = 900; Skin.away(); Skin.timer = 0; World.pose.v = 30
 check("chase", goto_("chase", 3) or Skin.mode == "hunt", Skin.mode)
 Skin.spot = "rear"; Skin.ground = false; Skin.cf = CF(0, 1, 46); Skin.mode = "rear"; Skin.t = 0
 check("door torn, grabs", goto_("grab", 25), Skin.mode)
@@ -229,5 +248,90 @@ local other = if v == a then b else a
 other.Character:FindFirstChildOfClass("Humanoid").Health = 0
 run(14)
 check("restart at checkpoint", a:GetAttribute("Alive") == true and b:GetAttribute("Alive") == true)
+-- a bandage: the friend lies where they fell, and gets up right there -------------
+Skin.away(); Skin.timer = 900; E.server.require(RS.Shared.Day).start(60); Swarm.reset(); Swarm.timer = 900
+hrp(a).CFrame = CF(1, 7.6, 11); hrp(b).CFrame = CF(-1, 7.6, 30); State.set("Bandages", 0); run(0.5)
+act(a, "craft", "bandage"); run(0.3); check("made a bandage", State.get("Bandages") == 1, State.get("Bandages"))
+b.Character:FindFirstChildOfClass("Humanoid").Health = 0; run(1.5)
+local PA = A.require(a.PlayerScripts.Client.People)
+check("body on the trailer floor", PA.fallen()[b] and (PA.fallen()[b] - V(-1, 4.5, 30)).Magnitude < 1.5, PA.fallen()[b])
+act(a, "bandage", b.UserId); run(0.4); check("too far away to help", b:GetAttribute("Alive") == false)
+hrp(a).CFrame = CF(0, 7.6, 27); A.cam.CFrame = rbx.CFrame.lookAt(V(0, 9, 27), V(-1, 5, 30)); run(0.3)
+local IA = A.require(a.PlayerScripts.Client.Interact)
+check("bandage prompt", IA.text == "Bandage Ben", IA.text)
+E.key(a, "E", true); run(3.4); E.key(a, "E", false); run(0.6)
+check("back up where they fell", b:GetAttribute("Alive") == true and (hrp(b).Position - V(-1, 7, 30)).Magnitude < 4 and State.get("Bandages") == 0, hrp(b) and hrp(b).Position)
+check("body gone", next(PA.fallen()) == nil)
+do -- driving off without a body: it ends up in the trailer
+	local was = World.pose.s
+	hrp(b).CFrame = CF(40, 4, 5); run(0.2); b.Character:FindFirstChildOfClass("Humanoid").Health = 0; run(0.6)
+	check("body by the road", string.sub(b:GetAttribute("Body") or "", 1, 1) == "g", b:GetAttribute("Body"))
+	World.pose.s += 520; run(0.4)
+	check("left behind, found in the trailer", string.sub(b:GetAttribute("Body") or "", 1, 1) == "t", b:GetAttribute("Body"))
+	State.set("Bandages", 1); hrp(a).CFrame = CF(0, 7.6, 14); run(0.2); act(a, "bandage", b.UserId); run(0.6)
+	check("and patched up there", b:GetAttribute("Alive") == true)
+	State.set("Bandages", 0); World.pose.s = was; run(0.4)
+end
+-- a town: locked room, key in a house, somebody who shoots back ---------------------
+do
+	local gen = E.server.require(RS.Shared.WorldGen)
+	for seed = 1, 25 do
+		local all = gen.stops(seed, 3)
+		local hotels, keys, names = 0, {}, 0
+		for _, q in all do
+			if q.kind == "hotel" then hotels += 1; names += #q.people end
+			for _, l in q.loot do if l.item == "key" then keys[q.town] = (keys[q.town] or 0) + 1; if q.kind == "hotel" then keys.bad = 1 end end end
+		end
+		if hotels ~= 3 or names ~= 4 or keys[1] ~= 1 or keys[2] ~= 1 or keys[3] ~= 1 or keys.bad or all[#all].kind ~= "cave" then check("towns, seed " .. seed, false, hotels) end
+	end
+	local hotel, home, key
+	for _, q in World.stops do if q.town == 2 then if q.kind == "hotel" then hotel = q end; for k, l in q.loot do if l.item == "key" then home, key = q, k end end end end
+	World.pose.s = hotel.s; World.pose.v = 0; View.pose.s = hotel.s; View.pose.v = 0; Mobs.list = {}; run(2); for i = #Mobs.list, 1, -1 do Mobs.list[i] = nil end
+	if State.get("SideOpen") ~= true then act(a, "side"); run(0.2) end
+	local g = Geo.houses.hotel
+	hrp(a).CFrame = CF(World.stopCF(hotel) * V(g.lock[1], 3.7, g.lock[3] + 3)); run(0.3)
+	act(a, "unlock", hotel.id); run(0.3); check("locked without the key", State.get("F_June") == nil)
+	local at = Geo.houses[home.kind].loot[home.loot[key].at]
+	hrp(a).CFrame = CF(World.stopCF(home) * V(at[1], at[2] + 2, at[3])); run(0.2); act(a, "loot", home.id, key); run(0.3)
+	check("found the key", State.get("Key2") == true)
+	hrp(a).CFrame = CF(World.stopCF(hotel) * V(g.lock[1], 3.7, g.lock[3] + 3)); run(0.3)
+	act(a, "unlock", hotel.id); run(0.5); check("freed", string.sub(State.get("F_June") or "", 1, 2) == "w:" and State.get("F_Theo") ~= nil, State.get("F_June"))
+	run(14); check("on the truck", State.get("F_June") == "aboard" and State.get("F_Theo") == "aboard", State.get("F_June"))
+	hrp(a).CFrame = CF(1, 7.6, 11); if State.get("SideOpen") then act(a, "side") end; run(0.3)
+	Swarm.list = {}; Swarm.spawn(2); for i, e in Swarm.list do e.p = V(i * 6, 12, 90) end
+	local n = #Swarm.list; run(14); check("survivors shoot the eyes", #Swarm.list < n, #Swarm.list); Swarm.list = {}
+end
+-- the cave ---------------------------------------------------------------------------
+do
+	local C = Config.Cave
+	State.set("Up_trailer", true); State.set("Up_turret", nil); State.set("Ammo", 200); State.set("Door", 100)
+	for p in { [a] = 1, [b] = 1 } do p:SetAttribute("Wound", 0); p.Character:FindFirstChildOfClass("Humanoid").Health = 100 end
+	hrp(a).CFrame = CF(1, 7.6, 11); hrp(b).CFrame = CF(-1, 7.6, 20)
+	local function put(past) World.pose.s = Config.ROUTE + past; World.pose.lat = 0; World.pose.v = 0; for p in { [a] = 1, [b] = 1 } do local v = E.clients[p].require(p.PlayerScripts.Client.View); v.pose.s = World.pose.s; v.pose.lat = 0; v.pose.v = 0 end; run(1) end
+	E.server.require(RS.Shared.Day).start(100); put(140); run(2)
+	local L = A.svc("Lighting")
+	check("dark inside the mountain", L.Brightness == 0, L.Brightness)
+	check("not awake yet", Skin.mode == "away" and not State.get("Sealed"))
+	put(C.wake + 5); run(1)
+	check("sealed in with it", State.get("Sealed") == true and Skin.boss and Skin.mode == "rise", Skin.mode)
+	run(4); check("it hunts in the hall, by day", Skin.mode ~= "away" and Skin.mode ~= "rise", Skin.mode)
+	local R = E.server.require(RS.Shared.Road); local lo, hi = R.range(true, false)
+	check("no way back, no way on", lo == Config.ROUTE + C.nearest and hi == Config.ROUTE + C.farthest)
+	Skin.hp = Skin.maxHp * 0.67; local calls = #Mobs.list
+	local by = E.now + 90
+	while not State.get("Gate") and E.now < by do for p in { [a] = 1, [b] = 1 } do local h = p.Character and p.Character:FindFirstChildOfClass("Humanoid"); if h then h.Health = 100 end; p:SetAttribute("Wound", 0) end; Skin.hit(a, 120); run(0.4); calls = math.max(calls, #Mobs.list) end
+	check("it dies in the cave", State.get("Gate") == true and Skin.bossDead, Skin.hp)
+	check("it called for crawlers", calls >= 2, calls)
+	check("morning outside", E.server.require(RS.Shared.Day).now().light == 1)
+	put(C.win + 20); run(2); check("out the other side", State.get("Phase") == "won", State.get("Phase"))
+	check("sun on the far side", L.Brightness > 1.5, L.Brightness)
+end
+-- the guide in the lobby
+do
+	local G = A.require(a.PlayerScripts.Client.Tutorial)
+	check("guide opened by itself", G.page ~= nil and string.find(a:GetAttribute("Owned") or "", "tutorial") == nil and G.open == true, G.open)
+	E.realm = a; for _ = 1, #G.PAGES do G.next() end; E.realm = nil; run(0.5)
+	check("guide closes at the end and is remembered", G.open == false and string.find(a:GetAttribute("Owned") or "", "tutorial") ~= nil, a:GetAttribute("Owned"))
+end
 print(string.format("smoke+skin: %d passed, %d failed, script errors %d, warnings %d", pass, fail, #E.errors, #E.warns))
 for i = 1, math.min(3, #E.warns) do print("WARN", E.warns[i]) end

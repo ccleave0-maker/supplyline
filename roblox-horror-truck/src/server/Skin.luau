@@ -3,21 +3,21 @@
 -- Ground states use road coordinates (s, lat); truck states use truck space, which is also workspace.
 local RS = game:GetService("ReplicatedStorage")
 local Shared = RS:WaitForChild("Shared")
-local Config, State, Net, Spec, Road = require(Shared.Config), require(Shared.State), require(Shared.Net), require(Shared.TruckSpec), require(Shared.Road)
+local Config, State, Net, Spec, Geo = require(Shared.Config), require(Shared.State), require(Shared.Net), require(Shared.TruckSpec), require(Shared.Geo)
 local World = require(script.Parent.World)
 local K = Config.Skin
 
 export type Prey = { player: Player, root: BasePart, hum: Humanoid, pos: Vector3, aboard: boolean, seat: string?, wound: number }
 export type Host = {
 	prey: () -> { Prey }, party: () -> number,
-	hurt: (Player, number, string) -> (), free: (Player) -> (), kill: (Player) -> (), hold: (Player, boolean) -> (),
+	hurt: (Player, number, string) -> (), free: (Player) -> (), kill: (Player) -> (), hold: (Player, boolean) -> (), call: (number) -> (),
 }
 
 local S = {
-	mode = "away", t = 0, timer = K.firstDelay, ground = true,
+	mode = "away", t = 0, timer = 30, ground = true,
 	s = 0, lat = 0, yaw = 0, cf = CFrame.identity, -- cf: truck space
 	scare = 0, boss = false, bossDead = false, hp = 0, maxHp = 0, nextStagger = 0,
-	victim = nil :: Player?, saves = 0, grabs = 0, struggle = 0, spot = "rear", glimpsed = false, clock = 0, keepHp = 1, bleeding = false, hold = false, zap = 0,
+	victim = nil :: Player?, saves = 0, grabs = 0, struggle = 0, spot = "rear", glimpsed = false, clock = 0, keepHp = 1, fight = 0, calls = 0, bleeding = false, hold = false, zap = 0, night = false,
 }
 local host: Host
 local rng = Random.new()
@@ -25,7 +25,8 @@ local rng = Random.new()
 function S.start(h: Host, again: boolean?)
 	host = h
 	S.keepHp = if again and S.boss and not S.bossDead then math.max(0.04, S.hp / math.max(1, S.maxHp) - K.bossWipe) else 1
-	S.mode, S.t, S.timer, S.scare, S.victim, S.boss, S.glimpsed, S.grabs = "away", 0, K.firstDelay, 0, nil, false, false, 0
+	S.mode, S.t, S.timer, S.scare, S.victim, S.boss, S.glimpsed, S.grabs = "away", 0, 30, 0, nil, false, false, 0
+	S.night, S.fight, S.calls = false, 0, 0
 	S.bossDead = again == true and S.bossDead
 	if S.bossDead then S.mode = "dead" end
 	State.set("BossHP", nil)
@@ -59,7 +60,7 @@ end
 local function away(min: number?, max: number?)
 	letGo()
 	S.ground, S.scare, S.glimpsed = true, 0, false
-	S.timer = if S.boss then K.bossGap else rng:NextNumber(min or K.minAway, max or K.maxAway) * (if host.party() == 1 then 1.45 else 1) -- it plays longer with someone alone
+	S.timer = rng:NextNumber(min or K.minAway, max or K.maxAway) * (if host.party() == 1 then 1.45 else 1) -- it plays longer with someone alone
 	go("away")
 end
 S.away = away
@@ -103,7 +104,7 @@ local function grab(p: Prey)
 end
 
 local function beginChase()
-	S.ground, S.s, S.lat = true, math.max(-600, World.pose.s - truckZ() - (if S.boss then 130 else 250)), World.pose.lat + rng:NextNumber(-8, 8)
+	S.ground, S.s, S.lat = true, math.max(-600, World.pose.s - truckZ() - 250), World.pose.lat + rng:NextNumber(-8, 8)
 	S.scare = 0
 	fx("chase")
 	go("chase")
@@ -121,14 +122,9 @@ local function moveGround(ts: number, tl: number, speed: number, dt: number): nu
 		S.yaw += diff * math.min(1, dt * 7)
 	end
 	-- too big for doorways: slides around houses
-	local st = World.nearStop(160)
-	if st then
-		local cf = World.stopCF(st)
-		local here = World.ground(S.s, S.lat).Position
-		local l = cf:PointToObjectSpace(here)
-		local out = World.push(st.kind, Vector3.new(l.X, 6, l.Z), 3.4, 6)
-		if math.abs(out.X - l.X) + math.abs(out.Z - l.Z) > 0.01 then S.s, S.lat = World.toRoad(cf * Vector3.new(out.X, l.Y, out.Z)) end
-	end
+	local here = World.ground(S.s, S.lat).Position
+	local out = World.slide(here, 3.4, 6)
+	if (out - here).Magnitude > 0.01 then S.s, S.lat = World.toRoad(out) end
 	return d
 end
 
@@ -142,7 +138,7 @@ end
 
 -- called for every accepted bullet. returns true when it counted
 function S.hit(player: Player?, damage: number): boolean
-	if S.mode == "away" or S.mode == "dead" or S.mode == "eat" or S.mode == "scream" or S.mode == "flee" then return false end
+	if S.mode == "away" or S.mode == "dead" or S.mode == "eat" or S.mode == "scream" or S.mode == "flee" or S.mode == "rise" then return false end
 	if S.boss then
 		S.hp = math.max(0, S.hp - damage)
 		State.set("BossHP", S.hp / S.maxHp)
@@ -163,6 +159,8 @@ function S.hit(player: Player?, damage: number): boolean
 			toGround()
 			fx("stagger")
 			go("stagger")
+			S.calls += 1
+			if S.calls % 2 == 1 then host.call(2 + host.party()); fx("called") end -- it screams for help
 		end
 		return true
 	end
@@ -208,11 +206,11 @@ local spots: { [string]: (number) -> CFrame } = {
 	deck = function(t) return CFrame.new(0, 4.5, 60 - math.min(t * 7, 11)) end,
 }
 
-function S.update(dt: number)
+function S.update(dt: number, night: boolean)
 	S.t += dt
 	S.clock += dt
 	local pose = World.pose
-	local boss = not S.bossDead and pose.s >= Config.ROUTE - Config.BOSS_LENGTH
+	local boss = not S.bossDead and pose.s >= Config.ROUTE + Config.Cave.wake
 	if boss and not S.boss then
 		S.boss = true
 		S.maxHp = K.bossHealth + K.bossPerPlayer * (host.party() - 1)
@@ -221,20 +219,34 @@ function S.update(dt: number)
 		State.set("BossHP", S.keepHp)
 		State.set("Phase", "boss")
 		fx("boss")
-		if S.mode == "away" then S.timer = 3 end
-		S.bleeding = false
+		letGo()
+		local nest = Config.Cave.nest
+		S.ground, S.s, S.lat = true, Config.ROUTE + Config.Cave.tunnel + Config.Cave.hall / 2 - nest.Z - 14, nest.X - 10
+		S.yaw, S.scare, S.bleeding, S.fight, S.calls = 2.5, 0, false, 0, 0
+		go("rise")
 	end
-	-- backed against the gate the fight always ends: its wounds catch up with it, unless it has someone in its hands
-	if S.boss and not S.bossDead and pose.s > Config.ROUTE - 400 and #host.prey() > 0 then
+	-- the fight always ends: hold out long enough and its wounds catch up with it, unless it has someone in its hands
+	if S.boss and not S.bossDead and #host.prey() > 0 then S.fight += dt end
+	if S.boss and not S.bossDead and S.fight > K.bossBleedAfter and #host.prey() > 0 then
 		if not S.bleeding then S.bleeding = true; fx("bleeding") end
-		S.hp = math.max(0, S.hp - S.maxHp * K.bossGateBleed * dt)
+		S.hp = math.max(0, S.hp - S.maxHp * K.bossBleed * dt)
 		State.set("BossHP", S.hp / S.maxHp)
 		if S.hp <= 0 and S.mode ~= "grab" and S.mode ~= "eat" then return bossDies() end
 	end
 	if S.victim and not S.victim.Parent then S.victim = nil; if S.mode == "grab" or S.mode == "eat" then toGround(); go("flee") end end
 
-	if S.mode == "away" then
-		if S.bossDead or #host.prey() == 0 then return end
+	-- it owns the night and only the night. Near the mountain it is already waiting inside
+	night = night and pose.s < Config.ROUTE - 2500
+	if night and not S.night then S.timer = rng:NextNumber(K.firstNight[1], K.firstNight[2]) end
+	S.night = night
+	if not night and not S.boss and S.mode ~= "away" and S.mode ~= "dead" and S.mode ~= "scream" and S.mode ~= "flee" and S.mode ~= "grab" and S.mode ~= "eat" then
+		fx("sunrise")
+		flee()
+	end
+	if S.mode == "rise" then
+		if S.t > 3.4 then go("hunt") end
+	elseif S.mode == "away" then
+		if S.bossDead or not night or #host.prey() == 0 then return end
 		S.timer -= dt
 		if S.hold and S.timer < 25 then S.timer = 25 end -- one horror at a time: it lets the eyeballs finish
 		if not S.boss and not S.glimpsed and S.timer < 40 and pose.v > 30 and S.timer > 18 then
@@ -269,7 +281,6 @@ function S.update(dt: number)
 		local rear = pose.s - truckZ() - 9
 		local gap = rear - S.s
 		local speed = pose.v + K.chaseGain * math.clamp(gap / 130, 0.38, 1.4)
-		if S.boss then speed += 6 end
 		moveGround(math.max(rear, S.s + 1), pose.lat, math.max(speed, 42), dt)
 		if pose.v < 4 and nearest(Vector3.zero, function(p) return not p.aboard end) then go("hunt")
 		elseif rear - S.s < 3 then
@@ -345,22 +356,23 @@ function S.update(dt: number)
 
 	elseif S.mode == "hunt" then
 		local here = World.ground(S.s, S.lat).Position
-		local st = World.nearStop(160)
+		local st = World.nearStop(200)
 		local scf = st and World.stopCF(st)
 		local p, d = nearest(here, function(q)
 			if q.aboard then return false end
-			return not (st and scf and World.inside(st.kind, scf:PointToObjectSpace(q.pos)) and (q.pos - scf * Vector3.new(table.unpack((require(Shared.Geo).houses :: any)[st.kind].door))).Magnitude > 13)
+			local h = World.house(q.pos) -- out of reach indoors, except right behind the door
+			return not h or (q.pos - World.stopCF(h) * Vector3.new(table.unpack((Geo.houses :: any)[h.kind].door))).Magnitude <= 13
 		end)
 		if p then
 			local ts, tl = World.toRoad(p.pos)
 			moveGround(ts, tl, K.footSpeed * (if S.boss then 1.15 else 1), dt)
 			if d < K.footReach + 3 then grab(p) end
-		elseif pose.v > 8 then
+		elseif pose.v > 8 and not S.boss then
 			go("chase")
 		elseif nearest(here, function(q) return q.aboard end) then
 			-- everyone is locked in the truck: come to the back door
 			if moveGround(pose.s - truckZ() - 9, pose.lat, 34, dt) < 3 then
-				S.ground, S.spot, S.cf = false, (if State.has("trailer") then "deck" else "rear"), CFrame.new(0, 0, truckZ() + 9)
+				S.ground, S.spot, S.cf = false, (if S.boss and rng:NextNumber() < 0.45 then "roof" elseif State.has("trailer") then "deck" else "rear"), CFrame.new(0, 0, truckZ() + 9)
 				fx("leap", S.spot)
 				go("leap")
 			end
@@ -394,7 +406,7 @@ function S.update(dt: number)
 		moveGround(S.s - 60, if S.lat >= 0 then S.lat + 80 else S.lat - 80, K.fleeSpeed, dt)
 		if S.t > 2.6 then away() end
 	elseif S.mode == "stagger" then
-		if S.t > K.bossStaggerTime then if pose.v < 8 then go("hunt") else beginChase() end end
+		if S.t > K.bossStaggerTime then if S.boss or pose.v < 8 then go("hunt") else beginChase() end end
 	end
 end
 

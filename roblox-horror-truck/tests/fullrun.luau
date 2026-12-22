@@ -15,6 +15,7 @@ local log = { grabs = 0, saves = 0, mauls = 0, kills = 0, deaths = 0, wipes = 0,
 E.realm = ps[1]
 Net.Fx.OnClientEvent:Connect(function(n) local k = ({ grab = "grabs", saved = "saves", maul = "mauls", execute = "kills", died = "deaths", wiped = "wipes", chase = "chases", swarm = "packs", wreck = "rams", mobdead = "mobs", land = "doors", broke = "broke", scream = "fleeing" })[n]; if k then log[k] += 1 end; if n == "boss" then log.bossAt = E.now elseif n == "bossdead" then log.deadAt = E.now elseif n == "won" then log.wonAt = E.now end end)
 E.realm = nil
+local bandaged = 0
 local pain, killer, last = {}, {}, "?" -- what hurts them, and what finished them
 for i = 1, N do E.realm = ps[i]; Net.Fx.OnClientEvent:Connect(function(n, a, why)
 	if n == "hurt" then pain[why or "?"] = (pain[why or "?"] or 0) + a; last = why or "?"
@@ -51,6 +52,15 @@ tick = function()
 			if Skin.active() and Skin.mode ~= "scream" and Skin.mode ~= "flee" and Skin.mode ~= "stagger" or Skin.mode == "stagger" then
 				local at = Skin.position(); if (at - root(p).Position).Magnitude < 45 then target = at end -- it has to come out of the dark first
 			end
+			-- somebody on the floor: patch them up
+			for _, q in ps do
+				local b = q:GetAttribute("Body")
+				if b and q ~= p and State.num("Bandages") > 0 and not Skin.active() and math.random() < 0.02 then
+					local k = string.split(b, ","); local was = root(p).CFrame
+					root(p).CFrame = if k[1] == "t" then CF(tonumber(k[2]), 7.6, tonumber(k[4])) else World.ground(tonumber(k[2]), tonumber(k[3])) * CF(0, 3.5, 0)
+					act(p, "bandage", q.UserId); bandaged += 1; root(p).CFrame = was
+				end
+			end
 			if not target then for _, m in Mobs.list do local at = Mobs.position(m.id); if m.awake and at and (at - root(p).Position).Magnitude < 40 then target = at; break end end end
 			-- packs behind the truck: man the minigun if there is one
 			if not target and #Swarm.list > 0 then
@@ -71,7 +81,7 @@ tick = function()
 		elseif p:GetAttribute("Grabbed") and math.random() < 0.2 then act(p, "struggle") end
 	end
 end
-local wish = { "flashlight", "shotgun", "lamps", "rearlight", "armor", "trailer", "turret", "plow", "flaregun", "rifle", "lightbar", "magnet", "cage", "belt", "decklight", "Vest", "shield", "smg", "rounds", "bigtank", "shock", "engine", "airhorn", "chains", "halogen", "Boots", "Beam", "sidelight" }
+local wish = { "flashlight", "shotgun", "rearlight", "armor", "trailer", "turret", "plow", "flaregun", "rifle", "lightbar", "magnet", "cage", "belt", "decklight", "stove", "Vest", "shield", "smg", "rounds", "bigtank", "shock", "engine", "airhorn", "chains", "halogen", "Boots", "Beam", "sidelight" }
 local bought = {}
 local function shop()
 	for _, p in ps do if ok(p) and Spec.aboard(root(p).Position, true) then
@@ -82,6 +92,7 @@ local function shop()
 		if (p:GetAttribute("Wound") == 1 or h.Health < 45) and State.num("Scrap") >= 5 then act(p, "craft", "medkit"); run(0.4) end
 		if State.num("Fuel") < 30 and State.num("Scrap") >= 5 then act(p, "craft", "distill"); run(0.4) end
 		if State.num("Ammo") < 20 then act(p, "craft", "ammo"); run(0.4) end
+		if State.num("Bandages") < 2 and State.num("Scrap") >= 4 then act(p, "craft", "bandage"); run(0.4) end
 		if p == ps[1] or p == ps[2] then for _, id in wish do
 			local r = Config.RecipeById[id]
 			local have = r.once and State.has(id) or r.gun and table.find(string.split(p:GetAttribute("Guns"), ","), id) or r.personal and p:GetAttribute(id) or id == "flashlight" and p:GetAttribute("Light") ~= nil
@@ -105,6 +116,19 @@ local function visit(st)
 			act(p, "loot", st.id, k); run(0.4)
 			if st.loot[k].item == "fuel" and ok(p) then run(7); if ok(p) then root(p).CFrame = CF(7, 3, -8); run(1.8); act(p, "pour"); run(0.3) end end
 		end
+	end
+	if st.town and st.kind ~= "cave" then
+		-- find the key, open room 6
+		for _, q in World.stops do if q.town == st.town and q.annex then for k, l in q.loot do
+			local p = walkers[1]
+			if p and ok(p) and not WV.looted[q.id .. ":" .. k] then
+				local at = Geo.houses[q.kind].loot[l.at]
+				root(p).CFrame = CF(World.stopCF(q) * V(at[1], at[2] + 2, at[3])); run(5); act(p, "loot", q.id, k); run(0.4)
+				if l.item == "fuel" and ok(p) then run(7); if ok(p) then root(p).CFrame = CF(7, 3, -8); run(1.8); act(p, "pour"); run(0.3) end end
+			end
+		end end end
+		local p = walkers[1]
+		if p and ok(p) then root(p).CFrame = CF(World.stopCF(st) * V(house.lock[1], 3.7, house.lock[3] + 3)); run(2); act(p, "unlock", st.id); run(14) end
 	end
 	if st.kind == "station" and walkers[1] and ok(walkers[1]) then local at = house.pumps[1]; root(walkers[1]).CFrame = CF(World.stopCF(st) * V(at[1], 3, at[3] + 3)); run(4); act(walkers[1], "pump", st.id); run(0.5) end
 	run(5)
@@ -135,16 +159,15 @@ while State.get("Phase") ~= "won" and E.now - start < (tonumber(process.args[4] 
 	for _, w in WV.wrecks do if not WV.gone[w.id] and w.s > pose.s - 30 and w.s < pose.s + 330 then for i, x in Config.LANES do if math.abs(w.lat - x) < 8 then bad[i] = math.min(bad[i] or 1e9, w.s) end end end end
 	for i, x in Config.LANES do if not bad[i] and (not lane or math.abs(x - pose.lat) < math.abs(lane - pose.lat)) then lane = x end end
 	if not lane then local far = 0; for i, x in Config.LANES do if bad[i] > far then far = bad[i]; lane = x end end end
-	if pose.s > Config.ROUTE - 900 then lane = Config.Truck.lane end
+	if pose.s > Config.ROUTE - 900 then lane = 0 end
 	local ahead = math.max(14, math.abs(pose.v) * 0.95)
 	local Road = E.server.require(RS.Shared.Road)
 	local lim = Config.Truck.maxSteer / (1 + (math.abs(pose.v) / 17) ^ 1.55)
 	local steer = math.clamp(((lane - pose.lat) / ahead + pose.h) * 5 - Road.curvature(pose.s + 20) * 22 / lim, -1, 1)
 	local throttle = 1
 	local stop
-	for _, st in World.stops do if not visited[st.id] and st.s > pose.s - 20 then stop = st; break end end
-	local lateGame = pose.s > Config.ROUTE - Config.BOSS_LENGTH
-	if stop and not lateGame then
+	for _, st in World.stops do if not st.annex and not visited[st.id] and st.s > pose.s - 20 then stop = st; break end end
+	if stop and stop.kind ~= "cave" then
 		local d = stop.s - pose.s
 		if d < pose.v * pose.v / 44 + 5 then throttle = if d < 6 or pose.v > 6 then -1 else 0.4 end
 		if math.abs(d) < 22 and pose.v < 2 then
@@ -154,7 +177,10 @@ while State.get("Phase") ~= "won" and E.now - start < (tonumber(process.args[4] 
 			visit(stop); shop(); continue
 		end
 	end
-	if pose.s > Config.ROUTE - 400 and not State.get("Gate") then throttle = if pose.v > 12 then -1 else 0.3 end
+	if pose.s > Config.ROUTE + Config.Cave.wake + 60 and not State.get("Gate") then
+		throttle = if pose.v > 3 then -1 else 0
+		if pose.v < 3 then C.move = V(0, 0, 0); pose.v = 0; hum(driver).Sit = false; run(0.3); if ok(driver) then root(driver).CFrame = CF(0, 7.6, 8); while not State.get("Gate") and ok(driver) do step() end end; continue end
+	end
 	if State.num("Fuel") < 4 and State.num("Scrap") >= 5 and pose.v < 40 and not Skin.active() and #Swarm.list == 0 then
 		C.move = V(0, 0, 0); hum(driver).Sit = false; run(0.3); if ok(driver) then shop() end; continue -- cook some fuel at the bench
 	end
@@ -173,4 +199,4 @@ local boss = if log.bossAt > 0 then ((log.wonAt > 0 and log.wonAt or E.now) - lo
 print(string.format("players=%d seed=%d skill=%.2f  %s  total %.1f min (rolling %.1f)  boss stretch %.1f min, boss dead after %.1f  offroad %.0fs", N, seed, skill, tostring(State.get("Phase")), (E.now - start) / 60, moving / 60, boss, (log.deadAt - log.bossAt) / 60, offroad))
 local function show(t) local o = {}; for k, v in t do table.insert(o, k .. "=" .. math.floor(v)) end; table.sort(o); return table.concat(o, " ") end; print("  hurt by " .. show(pain) .. " | killed by " .. show(killer))
 local got = {}; for _, id in wish do if bought[id] then table.insert(got, string.format("%s@%d", id, bought[id])) end end; print("  bought " .. table.concat(got, " ") .. " | left: scrap " .. State.num("Scrap") .. " ammo " .. State.num("Ammo"))
-local s = {}; for k, v in log do if not string.find(k, "At") then table.insert(s, k .. "=" .. v) end end; table.sort(s); print("  " .. table.concat(s, " ") .. " errors=" .. #E.errors .. " packet=" .. (E.stats.unreliable or 0))
+local s = {}; for k, v in log do if not string.find(k, "At") then table.insert(s, k .. "=" .. v) end end; table.sort(s); print("  " .. table.concat(s, " ") .. " bandaged=" .. bandaged .. " errors=" .. #E.errors .. " packet=" .. (E.stats.unreliable or 0))

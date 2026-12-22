@@ -2,7 +2,7 @@
 -- Falling snow. Real little meshes, so only a lamp makes them visible, and they stay out of the truck and the houses.
 local RS, UIS = game:GetService("ReplicatedStorage"), game:GetService("UserInputService")
 local Shared = RS:WaitForChild("Shared")
-local State, Spec, WorldGen, LobbySpec = require(Shared.State), require(Shared.TruckSpec), require(Shared.WorldGen), require(Shared.LobbySpec)
+local State, Spec, WorldGen, LobbySpec, Config, Road = require(Shared.State), require(Shared.TruckSpec), require(Shared.WorldGen), require(Shared.LobbySpec), require(Shared.Config), require(Shared.Road)
 local MeshLib, View, WorldView = require(script.Parent.MeshLib), require(script.Parent.View), require(script.Parent.WorldView)
 local Snow = { amount = 1 }
 local SIZE = Vector3.new(84, 44, 84)
@@ -42,8 +42,11 @@ function Snow.step(dt: number, driving: boolean)
 	if driving then
 		keepDry(CFrame.new(0, 8.5, 13.5), Vector3.new(9.4, 11, 53))
 		keepDry(CFrame.new(0, 6, -19.5), Vector3.new(7, 5, 11))
-		local st = WorldView.near(260)
-		if st then house(st.kind, WorldView.stopCF(st)) end
+		for _, st in WorldView.nearAll(260) do if st.kind ~= "cave" then house(st.kind, WorldView.stopCF(st)) end end
+		local past = View.pose.s - Config.ROUTE
+		if past > -400 and past < Config.Cave.exit + 400 then -- nor under the mountain
+			keepDry(Road.place(View.frame, Config.ROUTE + Config.Cave.exit / 2, 0), Vector3.new(260, 200, Config.Cave.exit))
+		end
 	else
 		house("station", LobbySpec.station)
 	end

@@ -96,6 +96,7 @@ function Lobby.start(onLaunch: ({ Player }) -> ())
 	launch = onLaunch
 	on = true
 	Shop.lobby = tag
+	State.set("Dawn", nil) -- the lobby is always at night
 	State.set("Phase", "lobby")
 	if not workspace:FindFirstChild("LobbyBase") then
 		local f = Instance.new("Folder")

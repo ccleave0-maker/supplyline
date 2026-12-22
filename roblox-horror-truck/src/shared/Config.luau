@@ -6,11 +6,23 @@ C.MAX_PARTY = 5
 C.GORE = true -- false: the second-grab scene cuts to black before the kill (needed for a lower maturity rating)
 C.LOBBY_COUNTDOWN = 25 -- seconds after a host opens a square
 
--- route: about 95 minutes of road and scavenging, then a 10 minute hunt
+-- route: about 80 minutes of road, houses and towns, then the cave at the end
 C.SEG = 64
-C.ROUTE = 290_000 -- studs
-C.BOSS_LENGTH = 45_000 -- the last stretch, ~10 min at cruising speed
-C.MILESTONES = 16 -- dead players come back at each one
+C.ROUTE = 3904 * 64 -- studs to the mouth of the cave
+C.KM = 180 -- what the signs call that
+C.MILESTONES = 10 -- anyone still on the ground gets back up at each one
+-- the cave, in studs past its mouth: tunnel, hall with the nest, tunnel, daylight
+C.Cave = { tunnel = 256, hall = 320, seal = 232, wake = 330, nearest = 325, farthest = 545, block = 592, exit = 832, win = 960, nest = Vector3.new(46, 0, -110) }
+-- one day, in seconds: 6.5 minutes of sun, dusk, 4 minutes of night, dawn. 12 minutes in all
+C.Day = { length = 720, day = 390, dusk = 45, night = 240, dawn = 45 }
+C.Towns = {
+	{ at = 0.2, name = "Pinehollow", people = { "Walter" } },
+	{ at = 0.48, name = "Graywick", people = { "June", "Theo" } },
+	{ at = 0.76, name = "Saint Orla", people = { "Nadia" } },
+}
+C.Friend = { damage = 16, rate = 1.1, range = 150, skin = 7, boss = 20, mend = 0.7, heal = 0.8 } -- rescued survivors on the truck. Theo mends the door, Nadia heals
+C.Bandage = { start = 2, hold = 3, health = 60, solo = 5, leash = 500 } -- solo: seconds until you patch yourself up
+C.Stove = 1.6 -- health per second for everyone in the trailer
 C.CHECKPOINT = 6_000 -- when everyone dies the truck restarts at the last multiple of this
 C.FIRST_STOP = 1_100
 C.STOP_SPACING = 8_000
@@ -22,7 +34,7 @@ C.Truck = {
 	maxSpeed = 86, reverse = -16, accel = 10.5, brake = 30, drag = 1.6, engineBrake = 5,
 	wheelbase = 22, maxSteer = 0.62, steerRate = 1.5, returnRate = 2.2,
 	offroadDrag = 13, laneHalf = 35, wall = 40, lane = 18.25, -- lane: centre of the middle lane on our side
-	tank = 100, burnPerStud = 100 / 21_000, startFuel = 62, fumes = 13, bossBurn = 0.36, bigTank = 60, canFuel = 50,
+	tank = 100, burnPerStud = 100 / 21_000, startFuel = 62, fumes = 13, bigTank = 60, canFuel = 50,
 	door = 100, glass = 60,
 }
 
@@ -48,9 +60,9 @@ C.Recipes = {
 	{ id = "door", cat = "Supplies", name = "Weld the rear door", cost = 3, desc = "Repairs what they tore open" },
 	{ id = "glass", cat = "Supplies", name = "New windshield", cost = 3, desc = "Repairs the windshield" },
 	{ id = "distill", cat = "Supplies", name = "Distill fuel", cost = 5, desc = "+25 fuel, straight into the tank" },
-	{ id = "revive", cat = "Supplies", name = "Radio for help", cost = 10, desc = "Brings back everyone who died" },
+	{ id = "bandage", cat = "Supplies", name = "Bandage", cost = 4, desc = "Gets one fallen friend back up, right where they lie" },
 
-	{ id = "flashlight", cat = "You", name = "Flashlight", cost = 2, personal = true, desc = "The dark is total. Get this first" },
+	{ id = "flashlight", cat = "You", name = "Flashlight", cost = 2, personal = true, desc = "The nights are pitch black. Get this first" },
 	{ id = "Boots", cat = "You", name = "Ice cleats", cost = 6, personal = true, desc = "Sprint faster and much longer in the snow" },
 	{ id = "Beam", cat = "You", name = "Search beam", cost = 8, personal = true, desc = "Your flashlight reaches much further" },
 	{ id = "Vest", cat = "You", name = "Scrap vest", cost = 12, personal = true, desc = "Bites hurt 40% less" },
@@ -60,7 +72,9 @@ C.Recipes = {
 	{ id = "rifle", cat = "Guns", name = "Hunting Rifle", cost = 12, gun = true, desc = "One heavy, exact shot" },
 	{ id = "smg", cat = "Guns", name = "Scrap SMG", cost = 20, gun = true, desc = "Fully automatic" },
 
-	{ id = "lamps", cat = "Truck", name = "Trailer lights", cost = 4, once = true, desc = "Light over the bench and the bunks" },
+	{ id = "lamps", cat = "Truck", name = "Work lights", cost = 4, once = true, desc = "Twice the light in the trailer" },
+	{ id = "hatch", cat = "Truck", name = "Roof hatch", cost = 8, once = true, desc = "A ladder to the roof. Shoot from up there" },
+	{ id = "stove", cat = "Truck", name = "Camp stove", cost = 12, once = true, desc = "Slowly heals everyone in the trailer" },
 	{ id = "rearlight", cat = "Truck", name = "Rear flood lights", cost = 6, once = true, desc = "See what is behind you" },
 	{ id = "chains", cat = "Truck", name = "Snow chains", cost = 8, once = true, desc = "Shorter braking, no bogging down off the road" },
 	{ id = "sidelight", cat = "Truck", name = "Side flood lights", cost = 8, once = true, desc = "Lights the tree line" },
@@ -86,11 +100,11 @@ C.RecipeById = {} :: { [string]: any }
 for _, r in C.Recipes do C.RecipeById[r.id] = r end
 
 C.Skin = {
-	firstDelay = 75, minAway = 55, maxAway = 125, bossGap = 4,
+	firstNight = { 12, 30 }, minAway = 40, maxAway = 95,
 	chaseGain = 26, footSpeed = 25, fleeSpeed = 95, scareDamage = 45, -- damage that makes it run while hunting
 	doorDps = 9, glassDps = 7, grabTime = 7, rescueHits = 4, reach = 15, footReach = 9,
-	bossHealth = 16_000, bossPerPlayer = 4_500, bossStagger = 0.12, bossStaggerTime = 5,
-	bossGateBleed = 0.0035, -- share of its health it loses per second once you hold out at the gate
+	bossHealth = 13_000, bossPerPlayer = 5_000, bossStagger = 0.12, bossStaggerTime = 5,
+	bossBleedAfter = 240, bossBleed = 0.0035, -- after this long in the cave its wounds catch up: share of its health per second
 	bossWipe = 0.05, -- it also loses this much each time it wipes the whole team, and never heals
 }
 C.Eye = { health = 90, damage = 16, speed = 11, bite = 1.3, wake = 24 }

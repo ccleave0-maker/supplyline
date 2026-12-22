@@ -3,7 +3,7 @@
 local RS = game:GetService("ReplicatedStorage")
 local Shared = RS:WaitForChild("Shared")
 local State, Spec, Config = require(Shared.State), require(Shared.TruckSpec), require(Shared.Config)
-local MeshLib, View, Audio = require(script.Parent.MeshLib), require(script.Parent.View), require(script.Parent.Audio)
+local MeshLib, View, Audio, Mood = require(script.Parent.MeshLib), require(script.Parent.View), require(script.Parent.Audio), require(script.Parent.Mood)
 local TruckView = {}
 
 local folder: Folder
@@ -63,16 +63,35 @@ local function wheelsAt(zs: { number }, front: number?)
 	end
 end
 
+-- a ceiling lamp and the light it gives
+local function ceiling(at: Vector3): (BasePart, BasePart)
+	local bulb = anchor(CFrame.new(at - Vector3.new(0, 1.7, 0)))
+	local l = Instance.new("PointLight")
+	l.Range, l.Brightness, l.Color, l.Shadows = 26, 1.9, Color3.fromRGB(255, 200, 136), true
+	l.Parent = bulb
+	return MeshLib.new("lamp", CFrame.new(at), folder), bulb
+end
+local fire: PointLight? = nil
+
 local build: { [string]: (add: (Instance) -> ()) -> () } = {
 	lamps = function(add)
-		for _, at in Spec.lamps do
-			add(MeshLib.new("lamp", CFrame.new(at), folder))
-			local bulb = anchor(CFrame.new(at - Vector3.new(0, 1.7, 0)))
-			local l = Instance.new("PointLight")
-			l.Range, l.Brightness, l.Color, l.Shadows = 21, 1.15, Color3.fromRGB(255, 190, 118), true
-			l.Parent = bulb
+		for _, z in { 3, 25 } do
+			local lamp, bulb = ceiling(Vector3.new(0, 13.8, z))
+			add(lamp)
 			add(bulb)
 		end
+	end,
+	hatch = function(add) add(MeshLib.new("hatch", Spec.hatch, folder)) end,
+	stove = function(add)
+		local at = Spec.stove
+		add(MeshLib.new("stove", at, folder))
+		add(MeshLib.new("stove_fire", at, folder))
+		local glow = anchor(CFrame.new(Spec.stove.Position + Vector3.new(1.6, 1.8, 0)))
+		local l = Instance.new("PointLight")
+		l.Color, l.Range, l.Brightness = Color3.fromRGB(255, 130, 54), 12, 1
+		l.Parent = glow
+		fire = l
+		add(glow)
 	end,
 	lightbar = function(add)
 		add(MeshLib.new("lightbar", Spec.lightbar, folder))
@@ -186,6 +205,12 @@ function TruckView.start()
 		l.Name, l.Color, l.Range, l.Brightness = "Tail", Color3.fromRGB(255, 20, 10), 11, 0.9
 		l.Parent = t
 	end
+	-- the inside is lit from the first metre: a dome lamp in the cab, two in the trailer
+	for _, at in Spec.lamps do ceiling(at) end
+	local dome = anchor(CFrame.new(Spec.dome))
+	local d = Instance.new("PointLight")
+	d.Color, d.Range, d.Brightness = Color3.fromRGB(255, 214, 160), 13, 1
+	d.Parent = dome
 	local dash = anchor(CFrame.new(-1.8, 9.2, -10.2))
 	local l = Instance.new("PointLight")
 	l.Color, l.Range, l.Brightness = Color3.fromRGB(120, 210, 160), 6, 0.35
@@ -211,7 +236,7 @@ function TruckView.stop()
 	table.clear(beams)
 	table.clear(extras)
 	table.clear(rearLights)
-	TruckView.turret, barrels, shield, arc, cab = nil, nil, nil, nil, nil
+	TruckView.turret, barrels, shield, arc, cab, fire = nil, nil, nil, nil, nil, nil
 end
 function TruckView.zap()
 	if arc then arc.Brightness, arc.Range = 9, 40 end
@@ -252,13 +277,14 @@ function TruckView.step(dt: number)
 		h.Brightness = (if not on then 0 elseif i < 3 then HEAD else POOL) * flick * (if hot then 1.55 else 1)
 		h.Color = if hot then WHITE else WARM
 	end
+	if fire then fire.Brightness = 1 + math.noise(clock * 6, 2.2) * 0.7 end
 	if arc then
 		arc.Brightness += (0.25 + math.noise(clock * 14) * 0.2 - arc.Brightness) * math.min(1, dt * 7)
 		arc.Range += (10 - arc.Range) * math.min(1, dt * 7)
 	end
 	high.Brightness = if on and State.get("High") then 1.6 * flick else 0
 	lens.Material = if on then Enum.Material.Neon else Enum.Material.SmoothPlastic
-	for _, b in beams do b.Enabled = on and flick == 1 end
+	for _, b in beams do b.Enabled = on and flick == 1 and Mood.light < 0.6 end
 	-- turret follows its gunner
 	local g = TruckView.turret
 	if g then

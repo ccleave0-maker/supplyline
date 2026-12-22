@@ -251,7 +251,7 @@ function Creatures.step(dt: number)
 	cur.phase += cur.speed * dt / (9 + math.clamp((cur.speed - 8) / 26, 0, 1) * 9)
 
 	local m, want = net.mode, nil
-	if m == "scream" then want = Rig.roar(math.clamp(cur.t * 5, 0, 1), clock)
+	if m == "scream" or m == "rise" then want = Rig.roar(math.clamp(cur.t * 5, 0, 1), clock)
 	elseif m == "stagger" then
 		want = Rig.gait(cur.phase, 0, clock)
 		want.hipY -= 3.2; want.chestPitch = -0.5 + math.sin(clock * 13) * 0.06; want.headPitch = 0.5; want.jaw = 0.7

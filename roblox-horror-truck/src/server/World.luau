@@ -23,9 +23,19 @@ function World.refresh() World.frame = Road.frame(World.pose) end
 
 function World.stopCF(st: WorldGen.Stop): CFrame return Road.segment(World.frame, st.seg) * st.cf end
 
+-- the nearest stop, and everything in range: a town is several buildings side by side
 function World.nearStop(range: number): WorldGen.Stop?
-	for _, st in World.stops do if math.abs(st.s - World.pose.s) < range then return st end end
-	return nil
+	local best, bd = nil, range
+	for _, st in World.stops do
+		local d = math.abs(st.s - World.pose.s)
+		if not st.annex and d < bd then best, bd = st, d end
+	end
+	return best
+end
+function World.nearStops(range: number): { WorldGen.Stop }
+	local out = {}
+	for _, st in World.stops do if math.abs(st.s - World.pose.s) < range then table.insert(out, st) end end
+	return out
 end
 
 -- workspace point <-> road coordinates
@@ -76,6 +86,24 @@ end
 function World.inside(kind: string, p: Vector3): boolean
 	local h = (WorldGen.HALF :: any)[kind] :: Vector3
 	return math.abs(p.X) < h.X and math.abs(p.Z) < h.Z and p.Y > -2 and p.Y < 24
+end
+
+-- the building a workspace point is in, if any
+function World.house(p: Vector3): WorldGen.Stop?
+	for _, st in World.nearStops(230) do if World.inside(st.kind, World.stopCF(st):PointToObjectSpace(p)) then return st end end
+	return nil
+end
+-- slides a circle at workspace point p out of every wall nearby. y: height above that building's ground
+function World.slide(p: Vector3, r: number, y: number): Vector3
+	for _, st in World.nearStops(230) do
+		local cf = World.stopCF(st)
+		local l = cf:PointToObjectSpace(p)
+		if st.kind == "cave" or math.abs(l.X) < 36 and math.abs(l.Z) < 28 then
+			local q = World.push(st.kind, l, r, y)
+			if q ~= l then p = cf * q end
+		end
+	end
+	return p
 end
 
 -- true when no wall stands between two points (house space)

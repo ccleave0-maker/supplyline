@@ -3,14 +3,14 @@
 local Players, RS = game:GetService("Players"), game:GetService("ReplicatedStorage")
 local Shared = RS:WaitForChild("Shared")
 local Config, State, Net, Spec, Geo = require(Shared.Config), require(Shared.State), require(Shared.Net), require(Shared.TruckSpec), require(Shared.Geo)
-local View, WorldView, Audio = require(script.Parent.View), require(script.Parent.WorldView), require(script.Parent.Audio)
+local View, WorldView, Audio, People = require(script.Parent.View), require(script.Parent.WorldView), require(script.Parent.Audio), require(script.Parent.People)
 local Interact = { text = nil :: string?, hold = 0, progress = 0, down = false, onBench = nil :: (() -> ())?, quiet = false }
 local me = Players.LocalPlayer
 type Option = { text: string, hold: number, act: () -> () }
 local current: Option? = nil
 local used = false
 local seated = 0
-local NAMES = { fuel = "Take the fuel can", scrap = "Take scrap", ammo = "Take ammo", medkit = "Use the med kit" }
+local NAMES = { fuel = "Take the fuel can", scrap = "Take scrap", ammo = "Take ammo", medkit = "Use the med kit", bandage = "Take bandages", key = "Take the hotel key" }
 
 local function act(...: any) Net.Action:FireServer(...) end
 
@@ -39,7 +39,15 @@ local function find(): Option?
 	end
 	local parked = math.abs(View.pose.v) < 1.5
 	local aboard = Spec.aboard(r.Position, State.has("trailer"))
-	if aboard then
+	for p, at in People.fallen() do -- a friend on the floor
+		if p ~= me then add(at + Vector3.new(0, 1, 0), 9, if State.num("Bandages") > 0 then "Bandage " .. p.DisplayName else "No bandages. Make one at the bench", Config.Bandage.hold, function() act("bandage", p.UserId) end) end
+	end
+	local onRoof = r.Position.Y > 13 and aboard
+	if State.has("hatch") and aboard then
+		if onRoof then add(Spec.hatchTop.Position - Vector3.new(0, 2, 0), 11, "Climb down", 0, function() c:PivotTo(Spec.hatchFoot) end)
+		else add(Spec.hatch.Position + Vector3.new(0.5, 4, 0), 7, "Climb to the roof", 0, function() c:PivotTo(Spec.hatchTop) end) end
+	end
+	if aboard and not onRoof then
 		if r.Position.Z < 9 then
 			local taken = false
 			local truck = workspace:FindFirstChild("Truck")
@@ -60,18 +68,22 @@ local function find(): Option?
 	if me:GetAttribute("Can") or State.num("Cans") > 0 then
 		add(Spec.fuelPoint + Vector3.new(1, 1, 0), 11, "Pour the fuel in", 1.6, function() act("pour") end)
 	end
-	local st = WorldView.near(200)
-	if st and not aboard then
+	if aboard then return best end
+	for _, st in WorldView.nearAll(230) do
 		local cf = WorldView.stopCF(st)
 		local house = (Geo.houses :: any)[st.kind]
 		for k, item in st.loot do
 			if not WorldView.looted[st.id .. ":" .. k] then
 				local at = house.loot[item.at]
-				add(cf * Vector3.new(at[1], at[2] + 0.6, at[3]), Config.Player.reach, (NAMES :: any)[item.item] .. (if item.item == "scrap" then " x" .. item.n else ""), 0, function() act("loot", st.id, k) end)
+				add(cf * Vector3.new(at[1], at[2] + 0.6, at[3]), Config.Player.reach, (NAMES :: any)[item.item] .. (if item.item == "scrap" and item.n > 1 then " x" .. item.n else ""), 0, function() act("loot", st.id, k) end)
 			end
 		end
 		if st.chest and not WorldView.looted["chest" .. st.id] then
 			add(cf * (st.chest.cf.Position + Vector3.new(0, 1, 0)), Config.Player.reach, if st.chest.gold then "Open the golden chest" else "Open the old chest", 1.4, function() act("chest", st.id) end)
+		end
+		if house.lock and State.get("F_" .. (st.people :: { string })[1]) == nil then
+			local at = house.lock
+			add(cf * Vector3.new(at[1], at[2], at[3]), 9, if State.get("Key" .. (st.town or 0)) then "Unlock room 6" else "Room 6 is locked. Find the key", if State.get("Key" .. (st.town or 0)) then 1.2 else 0, function() act("unlock", st.id) end)
 		end
 		if house.pumps and not WorldView.looted["pump" .. st.id] then
 			for _, at in house.pumps do add(cf * Vector3.new(at[1], at[2] + 1, at[3]), 10, "Fill the tank", 3, function() act("pump", st.id) end) end

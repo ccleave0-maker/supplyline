@@ -49,8 +49,8 @@ function Drive.step(dt: number)
 		-- keyboard steering ramps in and out, so taps nudge and holds turn
 		steerIn += math.clamp(m.X - steerIn, -dt * 3.4, dt * 3.4)
 		View.throttle = throttle
-		local cap = if State.get("Gate") then Config.ROUTE + 700 else Config.ROUTE - 70
-		Road.drive(pose, throttle, steerIn, dt, State.num("Fuel") > 0, hand, cap, State.has("engine"), State.has("chains"))
+		local back, cap = Road.range(State.get("Sealed") == true, State.get("Gate") == true)
+		Road.drive(pose, throttle, steerIn, dt, State.num("Fuel") > 0, hand, cap, State.has("engine"), State.has("chains"), back)
 		local stopping = (hand or throttle < -0.1) and pose.v > 12
 		if braking and not stopping and pose.v < 14 then Audio.play("air_brake") end
 		braking = stopping

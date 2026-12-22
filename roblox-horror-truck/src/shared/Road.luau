@@ -98,16 +98,23 @@ function Road.unplace(f: Frame, p: Vector3, hint: number): (number, number)
 	return s, lat
 end
 
--- how far left and right the truck can go at s. The last stretch funnels our side into the gate
+-- how far left and right the truck can go at s. The road narrows into the cave and opens again behind it
 function Road.walls(s: number): (number, number)
 	local T = Config.Truck
-	local k = math.clamp((s - (Config.ROUTE - 520)) / 400, 0, 1)
-	local mid, half = T.lane * k, T.wall + (8 - T.wall) * k
-	return mid - half, mid + half
+	local past = s - Config.ROUTE
+	local k = math.clamp((past + 520) / 400, 0, 1) * (1 - math.clamp((past - Config.Cave.exit - 40) / 200, 0, 1))
+	local half = T.wall + (24 - T.wall) * k
+	return -half, half
+end
+
+-- how far back and forward it can go: rock blocks the far side of the cave until the boss is dead, and the way in while it lives
+function Road.range(sealed: boolean, open: boolean): (number, number)
+	local C = Config.Cave
+	return if sealed and not open then Config.ROUTE + C.nearest else 0, Config.ROUTE + (if open then C.exit + 700 else C.farthest)
 end
 
 -- one step of truck motion in road coordinates. throttle -1..1, steer -1..1 (right +)
-function Road.drive(p: Pose, throttle: number, steer: number, dt: number, fuel: boolean, handbrake: boolean, maxS: number, engine: boolean?, chains: boolean?)
+function Road.drive(p: Pose, throttle: number, steer: number, dt: number, fuel: boolean, handbrake: boolean, maxS: number, engine: boolean?, chains: boolean?, minS: number?)
 	local top = Config.Truck.maxSpeed * (if engine then Config.TunedSpeed else 1)
 	local grip = if chains then 1.3 else 1
 	local T = Config.Truck
@@ -147,7 +154,8 @@ function Road.drive(p: Pose, throttle: number, steer: number, dt: number, fuel: 
 	local ds = p.v * math.cos(p.h) / (1 + k * p.lat) * dt
 	p.h += -p.v / T.wheelbase * math.tan(p.steer) * dt - k * ds
 	p.h = math.clamp(p.h, -0.85, 0.85)
-	p.s = math.clamp(p.s + ds, 0, maxS)
+	p.s = math.clamp(p.s + ds, minS or 0, maxS)
+	if minS and p.s <= minS and p.v < 0 then p.v = 0 end
 	if p.s >= maxS and p.v > 0 then p.v = 0 end
 	p.lat -= p.v * math.sin(p.h) * dt
 	local lo, hi = Road.walls(p.s)

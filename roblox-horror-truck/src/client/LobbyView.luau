@@ -4,7 +4,7 @@ local Players, RS, HttpService = game:GetService("Players"), game:GetService("Re
 local Shared = RS:WaitForChild("Shared")
 local State, Net, Spec, Config = require(Shared.State), require(Shared.Net), require(Shared.LobbySpec), require(Shared.Config)
 local MeshLib, Hud, Audio = require(script.Parent.MeshLib), require(script.Parent.Hud), require(script.Parent.Audio)
-local LobbyView = { on = false }
+local LobbyView = { on = false, busy = false }
 local me = Players.LocalPlayer
 local folder: Folder?
 local panel: Frame, title: TextLabel, count: TextLabel, goBtn: TextButton, setup: Frame, info: TextLabel
@@ -140,6 +140,7 @@ function LobbyView.step()
 		end
 	end
 	panel.Visible = mine ~= nil
+	LobbyView.busy = mine ~= nil
 	if mine then
 		local host = mine.host == me.UserId
 		setup.Visible = host and not mine.open

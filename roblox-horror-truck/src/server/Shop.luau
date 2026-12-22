@@ -150,6 +150,7 @@ end
 
 local asks: { [string]: (Player, string) -> () } = {
 	robux = prompt, buy = buy, wear = wear,
+	seen = function(p) if not table.find(string.split(p:GetAttribute("Owned") or "", ","), "tutorial") then Save.apply(p, { id = Save.id(), own = "tutorial" }) end end, -- the lobby guide opens by itself only once
 	revive = function(p) if not use(p, "Revives") and Shop.run and Shop.run.member(p) and Shop.run.down(p) and not using[p] then prompt(p, "revive") end end,
 	rescue = function(p) if not use(p, "Rescues") and Shop.run and Shop.run.member(p) and Shop.run.anyDown() and not using[p] then prompt(p, "rescue") end end,
 }

@@ -89,8 +89,6 @@ function Swarm.update(dt: number, prey: { Prey }, party: number, skinBusy: boole
 	local rear, doorHp = tail(), State.num("Door")
 	local shocked = false
 	zap -= dt
-	local st = World.nearStop(160)
-	local scf = st and World.stopCF(st)
 	for i = #Swarm.list, 1, -1 do
 		local e = Swarm.list[i]
 		e.cool = math.max(0, e.cool - dt)
@@ -100,7 +98,7 @@ function Swarm.update(dt: number, prey: { Prey }, party: number, skinBusy: boole
 		for _, q in prey do
 			local z = q.pos.Z
 			local open = not q.aboard or z > 41 or (z > 4 and (doorHp <= 0 or State.get("RearOpen") == true))
-			if open and not q.aboard and st and scf and World.inside(st.kind, scf:PointToObjectSpace(q.pos)) then open = false end
+			if open and not q.aboard and World.house(q.pos) then open = false end
 			if open then
 				local d = (q.pos - e.p).Magnitude
 				if d < bd then target, bd = q, d end

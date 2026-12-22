@@ -30,7 +30,7 @@ do
 	for seed = 1, 400 do
 		local since = 0
 		for _, st in WorldGen.stops(seed, 2) do
-			if st.kind == "station" then check("no chest in a station", st.chest == nil); continue end
+			if st.kind == "station" or st.town or st.kind == "cave" then check("no chest in a station, a town or the cave", st.chest == nil); continue end
 			since += 1; houses += 1
 			if st.chest then
 				chests += 1; gaps[since] = (gaps[since] or 0) + 1; since = 0

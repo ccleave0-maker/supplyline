@@ -13,9 +13,9 @@ do
 end
 
 local Shared = RS:WaitForChild("Shared")
-local Config, State, Net, Spec, List = require(Shared.Config), require(Shared.State), require(Shared.Net), require(Shared.TruckSpec), require(Shared.ShopList)
-local View, WorldView, TruckView, Drive, Creatures, Guns, Interact, LobbyView, Cine, Audio, Mood, Snow, Crash, Store =
-	require(Client.View), require(Client.WorldView), require(Client.TruckView), require(Client.Drive), require(Client.Creatures), require(Client.Guns), require(Client.Interact), require(Client.LobbyView), require(Client.Cine), require(Client.Audio), require(Client.Mood), require(Client.Snow), require(Client.Crash), require(Client.Store)
+local Config, State, Net, Spec, List, Day = require(Shared.Config), require(Shared.State), require(Shared.Net), require(Shared.TruckSpec), require(Shared.ShopList), require(Shared.Day)
+local View, WorldView, TruckView, Drive, Creatures, Guns, Interact, LobbyView, Cine, Audio, Mood, Snow, Crash, Store, People, Tutorial =
+	require(Client.View), require(Client.WorldView), require(Client.TruckView), require(Client.Drive), require(Client.Creatures), require(Client.Guns), require(Client.Interact), require(Client.LobbyView), require(Client.Cine), require(Client.Audio), require(Client.Mood), require(Client.Snow), require(Client.Crash), require(Client.Store), require(Client.People), require(Client.Tutorial)
 
 for _, t in { Enum.CoreGuiType.Backpack, Enum.CoreGuiType.Health, Enum.CoreGuiType.EmotesMenu } do pcall(function() StarterGui:SetCoreGuiEnabled(t, false) end) end
 Mood.start()
@@ -27,13 +27,15 @@ local inMatch = false
 local stamina = 1
 local introDone = false
 local hinted = 0
+local town = 0
+local today: Day.Now? = nil
 
 -- phases ---------------------------------------------------------------------------
 local function enterLobby()
 	inMatch = false
 	Cine.stop()
 	Audio.silence()
-	Crash.clear(); WorldView.stop(); TruckView.stop(); Creatures.stop(); Guns.stop()
+	Crash.clear(); WorldView.stop(); TruckView.stop(); Creatures.stop(); Guns.stop(); People.stop()
 	Mood.danger = 0
 	Mood.start()
 	Hud.show(false)
@@ -56,7 +58,9 @@ local function enterMatch()
 	WorldView.start(State.num("Seed"), math.max(1, State.num("Party")))
 	TruckView.start()
 	Creatures.start()
+	People.start()
 	Guns.start()
+	today = nil
 	me.CameraMode = Enum.CameraMode.LockFirstPerson
 	for _ = 1, Config.VIEW_AHEAD + 2 do WorldView.update(0.016) end
 	if State.num("Seed") ~= 0 and not introDone then
@@ -69,7 +73,7 @@ local function enterMatch()
 	end
 end
 local function phase(p: any)
-	if p == "lobby" then introDone, hinted = false, 0; enterLobby() elseif p ~= nil then enterMatch() end
+	if p == "lobby" then introDone, hinted, town = false, 0, 0; enterLobby() elseif p ~= nil then enterMatch() end
 end
 State.changed("Phase", phase)
 State.changed("Paint", function() if inMatch then TruckView.repaint() end end)
@@ -94,8 +98,34 @@ function on.shot(p, gun, dir) Guns.remoteShot(p, gun, dir) end
 function on.loot(stop, index, p, item, n)
 	WorldView.setLooted(stop .. ":" .. index)
 	Audio.play("pickup", p.Character and p.Character:FindFirstChild("Head"))
-	if p == me then Hud.note(if item == "fuel" then "Fuel can. Carry it to the truck." elseif item == "medkit" then "Patched up" else "+" .. n .. " " .. item) end
+	if p == me then Hud.note(if item == "fuel" then "Fuel can. Carry it to the truck." elseif item == "medkit" then "Patched up" elseif item == "bandage" then "+1 bandage" elseif item == "key" then "You found the hotel key. Room 6." else "+" .. n .. " " .. item) end
 end
+function on.freed(stop, p)
+	local st = WorldView.stops()[stop]
+	Audio.play("door_creak", p.Character and p.Character:FindFirstChild("Head"))
+	Audio.play("upgrade")
+	local names = st.people :: { string }
+	for k, n in names do People.say(n, if k == 1 then "Thank you! I can shoot. Take me with you!" else "Right behind you!", 6) end
+	Hud.note(table.concat(names, " and ") .. (if #names > 1 then " are" else " is") .. " coming with you")
+end
+function on.joined(name)
+	Hud.note(name .. " is on the truck and keeping watch")
+	People.say(name, "Go, go, go!", 4)
+end
+function on.friendshot(name, id, at)
+	local from = People.shot(name, at)
+	if from then
+		Guns.tracer(from, at)
+		Audio.play("rifle", from, 1.1, 0.5)
+	end
+end
+function on.bandaged(p, by)
+	Audio.play("craft", People.bodyPart(p))
+	if p == me then Mood.hurt = 0; Hud.fade(0, 0.5); Hud.line(if by == me then "Not yet." else by.DisplayName .. " got you back up.", 2, 28)
+	else Hud.note(p.DisplayName .. " is back up") end
+end
+function on.called() Hud.note("It is calling the crawlers"); Audio.play("crawler_screech", Creatures.voice(), 0.8) end
+function on.sunrise() Hud.note("The sun is up. It runs from the light") end
 function on.chest(stop, p, n)
 	WorldView.openChest(stop)
 	if me:GetAttribute("Pass_double") then n *= 2 end
@@ -184,20 +214,22 @@ end
 function on.execute(p) Creatures.victim, Hud.grabbed = nil, nil; Cine.execute(p) end
 function on.stagger() Audio.play("sw_scream", Creatures.voice(), 0.8); Hud.note("It fell. Move.") end
 function on.boss()
-	Audio.play("sw_roar", Vector3.new(0, 10, 90), 0.8)
-	View.kick(2.5)
-	Hud.line("It has stopped being afraid.", 4, 30)
+	Audio.play("roof_slam", Vector3.new(0, 10, 90), 0.6)
+	Audio.play("sw_roar", Vector3.new(0, 10, -70), 0.8)
+	View.kick(3)
+	Hud.line("The way out is gone. This is where it lives.", 4, 30)
 end
 function on.bleeding() Hud.line("It is bleeding out. Hold on.", 4, 30) end
-function on.bossdead() Audio.play("sw_scream", Creatures.voice(), 0.6); Audio.play("music_dawn"); View.kick(3); Hud.line("The gate is open. Drive.", 5, 30) end
+function on.bossdead() Audio.play("sw_scream", Creatures.voice(), 0.6); Audio.play("music_dawn"); View.kick(3); Hud.line("It is dead. There is daylight ahead. Drive.", 5, 30) end
 function on.mobdead(id, kind, n)
 	Audio.play(if kind == 4 then "crawler_die" else "eye_die")
 	Creatures.kill(id, n)
 	if n > 0 then Hud.note("+" .. n .. " scrap"); Audio.play("pickup", nil, 1.1, 0.7) end
 end
-function on.died(p) if p ~= me then Hud.note(p.DisplayName .. " is dead") end end
-function on.taken(p) if p == me then Mood.hurt = 1; Hud.line("The dark took you.", 3) end end
-function on.milestone(m, n) Hud.note(math.floor(m / Config.MILESTONES * 100) .. "% of the road" .. (if n > 0 then ". The dead are back." else "")) end
+function on.carried(p) if p ~= me then Hud.note(p.DisplayName .. " is on the floor of the trailer. Use a bandage") end end
+function on.died(p) if p ~= me then Hud.note(p.DisplayName .. " is down. Get to them with a bandage") end end
+function on.taken(p) if p == me then Mood.hurt = 1; Hud.line("You got left behind.", 3) end end
+function on.milestone(m, n) Hud.note(math.floor(m / Config.MILESTONES * 100) .. "% of the road" .. (if n > 0 then ". Everyone is back up." else "")) end
 function on.wiped() Hud.fade(1, 3); Hud.line("The road keeps what it takes.", 6, 30) end
 function on.restart(s)
 	Drive.snap(s)
@@ -257,12 +289,14 @@ end
 RunService:BindToRenderStep("World", Enum.RenderPriority.Input.Value + 5, function(dt)
 	dt = math.min(dt, 0.1)
 	Store.step(inMatch)
+	Tutorial.step(not inMatch, LobbyView.busy)
 	if not inMatch then Snow.step(dt, false); return LobbyView.step() end
 	Drive.step(dt)
 	WorldView.update(dt)
 	Crash.step(dt)
 	TruckView.step(dt)
 	Creatures.step(dt)
+	People.step(dt)
 	Snow.step(dt, true)
 	-- legs
 	local c = me.Character
@@ -286,7 +320,7 @@ RunService:BindToRenderStep("Hands", Enum.RenderPriority.Camera.Value + 2, funct
 	local out = r0 ~= nil and not (inMatch and Spec.aboard(r0.Position, State.has("trailer")))
 	local pace = if h0 and h0.SeatPart == nil then h0.MoveDirection.Magnitude * h0.WalkSpeed else 0
 	Audio.loop("snow_steps", if out and pace > 1 and h0 and h0.FloorMaterial ~= Enum.Material.Air then 1 else 0, 0.75 + pace / 60)
-	Audio.loop("wind", if out then 1 else 0.35, if out then 1 else 0.8)
+	Audio.loop("wind", (if out then 1 else 0.35) * (1 - Mood.cave * 0.8), if out then 1 else 0.8)
 	Mood.step(dt)
 	if not inMatch then
 		Audio.loop("music_lobby", 1)
@@ -343,9 +377,21 @@ RunService:BindToRenderStep("Hands", Enum.RenderPriority.Camera.Value + 2, funct
 	Audio.loop("heartbeat", math.max(if active then math.clamp(close * 1.4, 0, 1) else 0, low), 0.9 + math.max(close, low) * 0.35)
 	local fl = WorldView.flare
 	Audio.loop("flare", if fl then math.clamp(1.1 - (fl - cam.CFrame.Position).Magnitude / 45, 0, 1) else 0)
-	Audio.loop("night_amb", 1)
+	Audio.loop("night_amb", 1 - Mood.light * 0.7)
+	-- a new day, and a warning when the light goes
+	local now = Day.now()
+	if today and not View.cinematic then
+		if now.n > today.n then Hud.line("DAY " .. now.n, 3.5, 44)
+		elseif now.night and not today.night then Hud.line("Night. It is awake.", 3.5, 32); Audio.play("sw_distant", nil)
+		elseif not now.night and now.left < 60 and today.left >= 60 then Hud.note("The sun is going down") end
+	end
+	today = now
 	local ahead = WorldView.near(420)
-	if ahead and ahead.id <= 3 and ahead.id > hinted and View.started and View.pose.v > 5 and ahead.s > View.pose.s then
+	if ahead and ahead.town and ahead.town > town and View.started and not View.cinematic then
+		town = ahead.town
+		Hud.line(Config.Towns[town].name, 3, 40)
+		Hud.note("Somebody is locked in the hotel. The key is in one of the houses")
+	elseif ahead and ahead.kind ~= "cave" and ahead.id <= 3 and ahead.id > hinted and View.started and View.pose.v > 5 and ahead.s > View.pose.s then
 		hinted = ahead.id
 		Hud.note(if ahead.side > 0 then "Red flares ahead: pull over, get out and loot the house" else "Red flares on the far side: cross over, get out and loot the house")
 	end

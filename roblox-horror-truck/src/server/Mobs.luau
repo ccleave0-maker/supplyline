@@ -28,8 +28,39 @@ local function spawn(st: WorldGen.Stop)
 	for i = 1, math.min(st.eyes, #house.spots) do add(i, i, Vector3.new(house.spots[i][1], house.spots[i][2], house.spots[i][3]), Config.Eye.health) end
 	for i = 1, st.crawlers do
 		local a = rng:NextNumber(0, math.pi) -- front half, between the house and the road
-		add(10 + i, 4, Vector3.new(math.cos(a) * rng:NextNumber(17, 26), 0, 12 + math.sin(a) * rng:NextNumber(3, 14)), Config.Crawler.health)
+		-- a town's crawlers are spread over the whole street
+		add(10 + i, 4, if st.town then Vector3.new(rng:NextNumber(-85, 85), 0, rng:NextNumber(24, 44)) else Vector3.new(math.cos(a) * rng:NextNumber(17, 26), 0, 12 + math.sin(a) * rng:NextNumber(3, 14)), Config.Crawler.health)
 	end
+end
+
+-- the Skinwalker calls them out of the cracks: n crawlers around the hall, wide awake
+function Mobs.call(n: number)
+	local st = Mobs.stop
+	if not st then return end
+	for id = 11, 24 do
+		if n < 1 then break end
+		local used = false
+		for _, m in Mobs.list do if m.id == id then used = true end end
+		if used then continue end
+		n -= 1
+		local p = Vector3.new((if rng:NextNumber() < 0.5 then -1 else 1) * rng:NextNumber(38, 60), 0, rng:NextNumber(-90, 90))
+		table.insert(Mobs.list, { id = id, kind = 4, p = p, yaw = 0, hp = Config.Crawler.health, max = Config.Crawler.health, awake = true, bite = 0, cool = 1, home = p, wander = 0, dir = 0, seen = 0 })
+	end
+end
+-- the closest one a guard on the truck can see: nothing that is still inside a house
+function Mobs.nearest(from: Vector3, range: number): (number?, Vector3?)
+	local st = Mobs.stop
+	local id, at, bd = nil, nil, range
+	if not st then return nil, nil end
+	local cf = World.stopCF(st)
+	for _, m in Mobs.list do
+		if m.awake and not World.inside(st.kind, m.p) then
+			local p = cf * (m.p + Vector3.new(0, 1, 0))
+			local d = (p - from).Magnitude
+			if d < bd then id, at, bd = m.id, p, d end
+		end
+	end
+	return id, at
 end
 
 function Mobs.hit(id: number, damage: number): (Mob?, boolean)
@@ -67,11 +98,17 @@ function Mobs.update(dt: number, prey: { Prey }, bite: (Player, number, string) 
 	end
 	local cf = World.stopCF(st :: any)
 	local kind = (st :: any).kind
-	local d = (Geo.houses :: any)[kind].door
-	local doorOut, doorIn = Vector3.new(d[1], 0, d[3] + 1), Vector3.new(d[1], 0, math.max(0, d[3] - 11))
+	local hall = kind == "cave"
 	local locals = {}
 	for _, p in prey do
-		if not p.aboard then table.insert(locals, { player = p.player, p = cf:PointToObjectSpace(p.pos) }) end
+		if not p.aboard then table.insert(locals, { player = p.player, p = cf:PointToObjectSpace(p.pos), house = World.house(p.pos) }) end
+	end
+	-- both sides of a building's front door, in the space these monsters live in
+	local function door(h: WorldGen.Stop): (Vector3, Vector3)
+		local d = (Geo.houses :: any)[h.kind].door
+		local rel = cf:ToObjectSpace(World.stopCF(h))
+		local a, b = rel * Vector3.new(d[1], 0, d[3] + 1), rel * Vector3.new(d[1], 0, math.max(0, d[3] - 11))
+		return a * Vector3.new(1, 0, 1), b * Vector3.new(1, 0, 1)
 	end
 	for _, m in Mobs.list do
 		local eye = m.kind < 4
@@ -85,17 +122,20 @@ function Mobs.update(dt: number, prey: { Prey }, bite: (Player, number, string) 
 		end
 		local goal = m.home
 		local speed = spec.speed * 0.3
-		if best and (m.awake or bd < (if eye then Config.Eye.wake else 42)) and bd < 95 then
-			local inA, inB = World.inside(kind, m.p), World.inside(kind, best.p)
+		if best and (m.awake or bd < (if eye then Config.Eye.wake else 42)) and bd < (if hall then 400 else 95) then
+			local inA, inB = World.house(cf * (m.p + Vector3.yAxis)), best.house
 			if not m.awake and (not eye or World.clear(kind, m.p, best.p)) then m.awake = true end
 			if m.awake then
 				speed = spec.speed
 				goal = best.p
 				if inA ~= inB then
+					local h = (inA or inB) :: WorldGen.Stop
+					local doorOut, doorIn = door(h)
 					local gate = if inA then doorOut else doorIn
 					local gateNear = if inA then doorIn else doorOut
 					local flat = Vector3.new(m.p.X, 0, m.p.Z)
-					goal = if (flat - gateNear).Magnitude > 3 and math.abs(m.p.X - d[1]) > 1.6 then gateNear else gate
+					local side = (gate - gateNear).Unit:Cross(Vector3.yAxis) -- how far off the line through the door
+					goal = if (flat - gateNear).Magnitude > 3 and math.abs((flat - gateNear):Dot(side)) > 1.6 then gateNear else gate
 				end
 				if bd < (if eye then 4.6 else 3.4) and m.cool <= 0 then
 					m.cool, m.bite = (spec :: any).bite, 1
@@ -113,7 +153,9 @@ function Mobs.update(dt: number, prey: { Prey }, bite: (Player, number, string) 
 		local before = m.p
 		if to.Magnitude > (if m.awake then 1.8 else 0.5) then
 			local step = to.Unit * math.min(to.Magnitude, speed * dt)
-			m.p = World.push(kind, m.p + step, if eye then 1.5 else 1.0, m.p.Y + 1.5)
+			local y0 = m.p.Y
+			m.p = if (st :: any).town and not eye then cf:PointToObjectSpace(World.slide(cf * (m.p + step), 1, y0 + 1.5)) else World.push(kind, m.p + step, if eye then 1.5 else 1.0, y0 + 1.5)
+			m.p = Vector3.new(m.p.X, y0, m.p.Z)
 			local want = math.atan2(-to.X, -to.Z)
 			m.yaw += ((want - m.yaw + math.pi) % (2 * math.pi) - math.pi) * math.min(1, dt * 8)
 			if m.awake and m.wander <= 0 then
@@ -122,7 +164,7 @@ function Mobs.update(dt: number, prey: { Prey }, bite: (Player, number, string) 
 			end
 		end
 		-- height: eyeballs float at face level, crawlers follow the floor
-		local floor = if World.inside(kind, m.p) then 0.7 else 0
+		local floor = if not eye and World.house(cf * (m.p + Vector3.yAxis)) then 0.7 else 0
 		local y = if eye then (if m.awake and best then math.clamp(best.p.Y + 0.6, 3.2, 17) else m.home.Y) else floor
 		m.p += Vector3.new(0, (y - m.p.Y) * math.min(1, dt * 3), 0)
 	end

@@ -2,8 +2,8 @@
 -- Everything drawn on the glass. Built in code, sized for phones first.
 local Players, RS, UIS = game:GetService("Players"), game:GetService("ReplicatedStorage"), game:GetService("UserInputService")
 local Shared = RS:WaitForChild("Shared")
-local Config, State, Net = require(Shared.Config), require(Shared.State), require(Shared.Net)
-local View, Interact, Guns, Creatures = require(script.Parent.View), require(script.Parent.Interact), require(script.Parent.Guns), require(script.Parent.Creatures)
+local Config, State, Net, Day = require(Shared.Config), require(Shared.State), require(Shared.Net), require(Shared.Day)
+local View, Interact, Guns, Creatures, Mood = require(script.Parent.View), require(script.Parent.Interact), require(script.Parent.Guns), require(script.Parent.Creatures), require(script.Parent.Mood)
 local me = Players.LocalPlayer
 local Hud = { grabbed = nil :: Player?, benchOpen = false, onScrap = nil :: (() -> ())?, sellsScrap = nil :: (() -> boolean)? }
 
@@ -35,7 +35,7 @@ local vign: { Frame } = {}
 local black: Frame, line: TextLabel, dead: TextLabel, bench: Frame, benchList: ScrollingFrame, benchScrap: TextLabel
 local touchBar: Frame, status: Frame, hit: Frame
 local buttons: { [string]: TextButton } = {}
-Hud.speed = nil :: TextLabel?
+local dayText: TextLabel, dayLeft: TextLabel, sun: Frame, shade: Frame
 
 local function bar(parent: Instance, pos: UDim2, size: UDim2, color: Color3): (Frame, Frame)
 	local back = make("Frame", parent, { Position = pos, Size = size, BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.45 })
@@ -94,7 +94,16 @@ function Hud.build()
 	notes = make("Frame", gui, { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0.72, 0), Size = UDim2.fromOffset(420, 80), BackgroundTransparency = 1 })
 	make("UIListLayout", notes, { HorizontalAlignment = Enum.HorizontalAlignment.Center, Padding = UDim.new(0, 2) })
 
-	boss = make("Frame", gui, { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 18), Size = UDim2.new(0.6, 0, 0, 40), BackgroundTransparency = 1, Visible = false })
+	-- the day: a small sun or moon, the number, and how long the light lasts
+	local day = make("Frame", gui, { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 6), Size = UDim2.fromOffset(150, 46), BackgroundTransparency = 1 })
+	sun = make("Frame", day, { Position = UDim2.fromOffset(18, 5), Size = UDim2.fromOffset(18, 18), BackgroundColor3 = Color3.fromRGB(246, 196, 84), ClipsDescendants = true })
+	make("UICorner", sun, { CornerRadius = UDim.new(1, 0) })
+	shade = make("Frame", sun, { Position = UDim2.fromOffset(6, -3), Size = UDim2.fromOffset(18, 18), BackgroundColor3 = Color3.fromRGB(20, 22, 30), Visible = false })
+	make("UICorner", shade, { CornerRadius = UDim.new(1, 0) })
+	dayText = label(day, "", 24, { Position = UDim2.fromOffset(44, 0), FontFace = HEAD })
+	dayLeft = label(day, "", 14, { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 28), TextXAlignment = Enum.TextXAlignment.Center })
+	for _, l in { dayText, dayLeft, road, stock, gunName, fuelText } do make("UIStroke", l, { Color = Color3.new(0, 0, 0), Transparency = 0.25, Thickness = 1.5 }) end -- readable against snow in the sun
+	boss = make("Frame", gui, { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 60), Size = UDim2.new(0.6, 0, 0, 40), BackgroundTransparency = 1, Visible = false })
 	label(boss, "THE SKINWALKER", 18, { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromScale(0.5, 0), FontFace = HEAD, TextXAlignment = Enum.TextXAlignment.Center })
 	local _, bf = bar(boss, UDim2.fromOffset(0, 24), UDim2.new(1, 0, 0, 12), BLOOD)
 	bossFill = bf
@@ -105,7 +114,7 @@ function Hud.build()
 	local _, gf = bar(grab, UDim2.fromOffset(0, 66), UDim2.new(1, 0, 0, 6), BLOOD)
 	grabFill = gf
 
-	dead = label(gui, "", 20, { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromScale(0.5, 0.12), FontFace = HEAD, TextXAlignment = Enum.TextXAlignment.Center, Visible = false })
+	dead = label(gui, "", 20, { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromScale(0.5, 0.22), FontFace = HEAD, TextXAlignment = Enum.TextXAlignment.Center, Visible = false })
 
 	-- bench
 	bench = make("Frame", gui, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(0.92, 0, 0.86, 0), BackgroundColor3 = Color3.fromRGB(17, 15, 14), BackgroundTransparency = 0.06, Visible = false })
@@ -246,10 +255,17 @@ function Hud.step(dt: number, stamina: number)
 	local free = Guns.free()
 	gunName.Text = if me:GetAttribute("Can") then "Fuel can" else d.name
 	ammo.Text = if me:GetAttribute("Can") then "" elseif Guns.reloading() then "reloading" else Guns.mag() .. (if d.ammo == 0 then " / ∞" else " / " .. math.floor(State.num("Ammo") / d.ammo))
-	stock.Text = (if State.num("Cans") > 0 then "Fuel cans " .. State.num("Cans") .. "    " else "") .. "Scrap " .. State.num("Scrap") .. "    Ammo " .. State.num("Ammo")
-	local left = math.max(0, Config.ROUTE - View.pose.s) / Config.ROUTE * 210
+	stock.Text = (if State.num("Cans") > 0 then "Fuel cans " .. State.num("Cans") .. "    " else "") .. "Bandages " .. State.num("Bandages") .. "    Scrap " .. State.num("Scrap") .. "    Ammo " .. State.num("Ammo")
+	local left = math.max(0, Config.ROUTE - View.pose.s) / Config.ROUTE * Config.KM
 	local v = math.abs(View.pose.v)
-	road.Text = (if v > 1 then math.floor(v * 1.45) .. " km/h   " else "") .. string.format("%.0f km to the last gate", left)
+	road.Text = (if v > 1 then math.floor(v * 1.45) .. " km/h   " else "") .. (if left >= 1 then string.format("%.0f km to the tunnel", left) elseif left > 0 then "The tunnel is ahead" elseif View.pose.s < Config.ROUTE + Config.Cave.exit then "In the mountain" else "Out the other side")
+	local now = Day.now()
+	dayText.Text = "DAY " .. now.n
+	dayLeft.Text = string.format(if now.night then "Sunrise in %d:%02d" else "Night in %d:%02d", now.left // 60, now.left % 60)
+	dayLeft.TextColor3 = if now.night or now.left < 60 then Color3.fromRGB(224, 104, 82) else BONE
+	sun.BackgroundColor3 = if now.night then Color3.fromRGB(198, 208, 226) else Color3.fromRGB(246, 196, 84)
+	shade.Visible = now.night
+	for i, f in vign do f.BackgroundTransparency = Mood.light * (if i == 4 then 0.3 else 0.92) end -- the bottom stays shaded: the numbers sit there, over snow
 	local fuel = State.num("Fuel") / math.max(1, State.num("Tank"))
 	fuelFill.Size = UDim2.fromScale(math.clamp(fuel, 0, 1), 1)
 	fuelText.TextColor3 = if fuel < 0.2 and os.clock() % 1 < 0.5 then BLOOD else DIM
@@ -281,7 +297,7 @@ function Hud.step(dt: number, stamina: number)
 		grabFill.Size = UDim2.fromScale(math.clamp(State.num("GrabT") / Config.Skin.grabTime, 0, 1), 1)
 	end
 	dead.Visible = me:GetAttribute("Alive") == false
-	if dead.Visible then dead.Text = "You are dead. The next milestone brings you back." end
+	if dead.Visible then dead.Text = if State.num("Party") <= 1 then (if State.num("Bandages") > 0 then "Patching yourself up..." else "No bandages left.") elseif State.num("Bandages") > 0 then "You are down. A friend can bandage you." else "You are down. Your friends need a bandage from the bench." end
 	if Hud.benchOpen then
 		refreshBench()
 		local r = c and c:FindFirstChild("HumanoidRootPart") :: BasePart?

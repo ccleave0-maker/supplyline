@@ -3,7 +3,7 @@
 local Players, RS, RunService = game:GetService("Players"), game:GetService("ReplicatedStorage"), game:GetService("RunService")
 local Shared = RS:WaitForChild("Shared")
 local Config, Rig, Spec = require(Shared.Config), require(Shared.SkinRig), require(Shared.TruckSpec)
-local MeshLib, View, Creatures, Hud, Audio, Mood, Drive = require(script.Parent.MeshLib), require(script.Parent.View), require(script.Parent.Creatures), require(script.Parent.Hud), require(script.Parent.Audio), require(script.Parent.Mood), require(script.Parent.Drive)
+local MeshLib, View, Creatures, Hud, Audio, People = require(script.Parent.MeshLib), require(script.Parent.View), require(script.Parent.Creatures), require(script.Parent.Hud), require(script.Parent.Audio), require(script.Parent.People)
 local Cine = {}
 local me = Players.LocalPlayer
 local token = 0
@@ -41,7 +41,7 @@ function Cine.intro()
 	Hud.show(false)
 	View.started = false
 	Hud.fade(1, 0)
-	Hud.line("Two hundred and ten kilometres to the last gate.", 3.4, 28)
+	Hud.line(Config.KM .. " kilometres to the tunnel. Day 1.", 3.4, 28)
 	task.wait(1.2)
 	local lit, said, inside = false, false, false
 	local cold: Part? = rim(Vector3.new(-30, 17, -34), 1.5)
@@ -64,36 +64,13 @@ function Cine.intro()
 			View.kick(0.9)
 			Audio.play("air_brake")
 		end
-		if t > 7.4 and not said then said = true; Hud.line("Fuel in the houses. Scrap for the bench. Do not stop for anything that calls your name.", 4, 21) end
+		if t > 7.4 and not said then said = true; Hud.line("Fuel in the houses. Scrap for the bench. It hunts when the sun is gone.", 4, 21) end
 	end)
 	if cold then cold:Destroy() end
 	View.started = true
 	View.cinematic = false
 	Hud.fade(0, 0.3)
 	Hud.show(true)
-end
-
--- a frozen copy of the victim that the scene can take apart
-type Doll = { folder: Folder, body: { { p: BasePart, rel: CFrame } }, head: { { p: BasePart, rel: CFrame } }, neck: Vector3 }
-local function doll(c: Model, parent: Instance): Doll?
-	local root = c:FindFirstChild("HumanoidRootPart") :: BasePart?
-	local head = c:FindFirstChild("Head") :: BasePart?
-	if not root or not head then return nil end
-	local d: Doll = { folder = parent :: Folder, body = {}, head = {}, neck = root.CFrame:PointToObjectSpace(head.Position - head.CFrame.UpVector * head.Size.Y * 0.5) }
-	for _, p in c:GetDescendants() do
-		if p:IsA("BasePart") and p ~= root and p.Transparency < 1 then
-			local acc = p:FindFirstAncestorOfClass("Accessory")
-			local onHead = p == head or (acc ~= nil and (p.Position - head.Position).Magnitude < 2.2)
-			local q = p:Clone()
-			for _, k in q:GetDescendants() do
-				if k:IsA("JointInstance") or k:IsA("Constraint") or k:IsA("LuaSourceContainer") or k:IsA("WeldConstraint") or k:IsA("Attachment") or k:IsA("BillboardGui") then k:Destroy() end
-			end
-			q.Anchored, q.CanCollide, q.CanQuery, q.CanTouch, q.LocalTransparencyModifier = true, false, false, false, 0
-			q.Parent = parent
-			if onHead then table.insert(d.head, { p = q, rel = head.CFrame:ToObjectSpace(p.CFrame) }) else table.insert(d.body, { p = q, rel = root.CFrame:ToObjectSpace(p.CFrame) }) end
-		end
-	end
-	return d
 end
 
 local function drip(at: Attachment, rate: number): ParticleEmitter
@@ -110,7 +87,7 @@ function Cine.execute(victim: Player)
 	local folder = Instance.new("Folder")
 	folder.Name = "Scene"
 	folder.Parent = workspace
-	local d = doll(c, folder)
+	local d = People.doll(c, folder)
 	if not d then folder:Destroy(); return end
 	local take = victim == me or me:GetAttribute("Alive") ~= true
 	local at = Creatures.root

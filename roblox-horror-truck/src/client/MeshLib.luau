@@ -9,9 +9,10 @@ local lib: { [string]: Mesh } = {}
 local keep: { Instance } = {} -- editable meshes that must outlive their parts
 local store = Instance.new("Folder")
 
-local GLOW = { truck_lens = 0, lightbar_lens = 0, flood_lens = 0, sw_eyes = 1, cr_eyes = 1, flare_tip = 1 }
+local GLOW = { truck_lens = 0, lightbar_lens = 0, flood_lens = 0, sw_eyes = 1, cr_eyes = 1, flare_tip = 1, stove_fire = 1 }
 local GLASS = { truck_glass = 0.82 }
-local ROUGH = { road = Enum.Material.Snow, road_b = Enum.Material.Snow, lot = Enum.Material.Snow, ground_0 = Enum.Material.Snow, ground_1 = Enum.Material.Snow }
+local ROUGH = { road = Enum.Material.Snow, road_b = Enum.Material.Snow, lot = Enum.Material.Snow, ground_0 = Enum.Material.Snow, ground_1 = Enum.Material.Snow,
+	cave_hall = Enum.Material.Slate, cave_stone = Enum.Material.Slate, cave_tunnel = Enum.Material.Slate, cave_floor = Enum.Material.Slate, cave_mouth = Enum.Material.Slate, cave_rubble = Enum.Material.Slate }
 
 export type Raw = { nv: number, nt: number, pos: { Vector3 }, col: { Color3 }, faces: { { number } } }
 -- layout after inflate: x,y,z u16[nv] | r,g,b u8[nv] | i0,i1,i2 u16[nt]
