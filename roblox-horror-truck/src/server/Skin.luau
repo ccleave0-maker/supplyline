@@ -72,6 +72,15 @@ local function flee()
 	go("scream")
 end
 
+-- somebody got back up in a burst of light: it lets go of the truck and runs, unless it is past being scared
+function S.scareOff()
+	if S.boss then
+		if S.mode == "rear" or S.mode == "hood" or S.mode == "roof" or S.mode == "deck" or S.mode == "inside" then toGround(); go("stagger") end
+	elseif S.mode ~= "away" and S.mode ~= "dead" and S.mode ~= "scream" and S.mode ~= "flee" and S.mode ~= "grab" and S.mode ~= "eat" then
+		flee()
+	end
+end
+
 -- the nearest prey that satisfies `ok`
 local function nearest(from: Vector3, ok: (Prey) -> boolean): (Prey?, number)
 	local best, bd = nil, math.huge

@@ -1,6 +1,6 @@
 --!strict
 -- The world on a treadmill: road tiles, forest and houses slide past a truck that never moves.
-local Players, RS, UIS = game:GetService("Players"), game:GetService("ReplicatedStorage"), game:GetService("UserInputService")
+local Players, RS, UIS, TweenService = game:GetService("Players"), game:GetService("ReplicatedStorage"), game:GetService("UserInputService"), game:GetService("TweenService")
 local Shared = RS:WaitForChild("Shared")
 local Config, Road, WorldGen, Geo, State, Spec = require(Shared.Config), require(Shared.Road), require(Shared.WorldGen), require(Shared.Geo), require(Shared.State), require(Shared.TruckSpec)
 local MeshLib, View = require(script.Parent.MeshLib), require(script.Parent.View)
@@ -121,6 +121,21 @@ local function make(i: number): Seg
 			add(st.kind .. "_int", st.cf)
 			local house = (Geo.houses :: any)[st.kind]
 			for _, c in house.col do box(st.cf * CFrame.new(c[1], c[2], c[3], c[7], c[8], c[9], c[10]), Vector3.new(c[4], c[5], c[6])) end
+			if st.chest then
+				local at, kind = st.cf * st.chest.cf, if st.chest.gold then "chest_gold" else "chest"
+				local shut = not WorldView.looted["chest" .. st.id]
+				local lidded = add(kind .. (if shut then "_shut" else "_open"), at)
+				if shut then g.props["chest" .. st.id] = lidded end
+				local l = lidded:FindFirstChildOfClass("PointLight") -- a faint glint is all that gives it away
+				if not l then
+					local n = Instance.new("PointLight")
+					n.Color, n.Range, n.Shadows = Color3.fromRGB(255, 196, 92), 9, true
+					n.Parent = lidded
+					l = n
+				end
+				(l :: PointLight).Brightness = if shut then 0.35 else 1.1
+				box(at * CFrame.new(0, 0.8, 0), Vector3.new(2.4, 1.6, 1.5))
+			end
 			for k, item in st.loot do
 				local key = st.id .. ":" .. k
 				if not WorldView.looted[key] then
@@ -209,6 +224,24 @@ end
 function WorldView.setLooted(key: string)
 	WorldView.looted[key] = true
 	pull(key)
+end
+-- the lid goes up and a handful of coins jumps out
+function WorldView.openChest(id: number)
+	WorldView.looted["chest" .. id] = true
+	for _, st in stops do
+		if st.id ~= id or not st.chest or not segs[st.seg] then continue end
+		drop(segs[st.seg])
+		segs[st.seg] = make(st.seg)
+		shownFrame = nil
+		local at = WorldView.stopCF(st) * st.chest.cf
+		for k = 1, 9 do
+			local c = MeshLib.new("coin", at * CFrame.new(math.random(-8, 8) / 10, 1.1, math.random(-4, 4) / 10) * CFrame.Angles(k, k * 2, 0), folder)
+			local up = c.CFrame * CFrame.Angles(4, 3, 0) + Vector3.new(math.random(-14, 14) / 10, 2.4 + math.random() * 1.6, math.random(-14, 14) / 10)
+			TweenService:Create(c, TweenInfo.new(0.55, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { CFrame = up }):Play()
+			task.delay(0.55, function() TweenService:Create(c, TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { CFrame = up - Vector3.new(0, 3.2, 0), Size = c.Size * 0.2 }):Play() end)
+			task.delay(1.05, function() c:Destroy() end)
+		end
+	end
 end
 -- hand a car over to the crash solver, and take the spot back once it is done
 function WorldView.detach(id: number)

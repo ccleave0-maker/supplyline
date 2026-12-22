@@ -11,6 +11,7 @@ local panel: Frame, title: TextLabel, count: TextLabel, goBtn: TextButton, setup
 local modeBtns: { [string]: TextButton } = {}
 local sizeBtns: { TextButton } = {}
 local mode, size = "friends", Config.MAX_PARTY
+local cab: BasePart?, cabPaint = nil, ""
 local signs: { { title: TextLabel, sub: TextLabel, light: PointLight } } = {}
 local lamps: { PointLight } = {}
 local MODES = { friends = "Friends only", anyone = "Anyone", solo = "Ride alone" }
@@ -37,7 +38,8 @@ function LobbyView.build()
 	end
 	MeshLib.new("station_ext", Spec.station, f)
 	MeshLib.new("station_int", Spec.station, f)
-	for _, n in { "truck_cab", "truck_glass", "truck_lens", "trailer_box" } do MeshLib.new(n, Spec.truck, f) end
+	cab, cabPaint = nil, ""
+	for _, n in { "truck_glass", "truck_lens", "trailer_box" } do MeshLib.new(n, Spec.truck, f) end
 	MeshLib.new("door_rear", Spec.truck * CFrame.new(0, 8.5, 40), f)
 	for _, z in { -20.4, -1.4, 3.0, 31.5, 35.8 } do
 		for side = -1, 1, 2 do MeshLib.new("truck_wheel", Spec.truck * CFrame.new(side * 3.95, 1.95, z) * CFrame.Angles(0, if side < 0 then math.pi else 0, 0), f) end
@@ -51,6 +53,17 @@ function LobbyView.build()
 	for _, x in { -25.5, 25.5 } do
 		MeshLib.new("streetlamp", CFrame.new(x, 0, Spec.Z0 + 18) * CFrame.Angles(0, 0, 0), f)
 		table.insert(lamps, light(CFrame.new(x, 20, Spec.Z0 + 12), 60, 1.8, Color3.fromRGB(255, 176, 96)))
+	end
+	-- the shop: a golden chest on the step, a lamp over it, a sign
+	MeshLib.new("chest_gold_open", CFrame.new(Spec.shop + Vector3.new(0, 0.1, -3)), f)
+	light(CFrame.new(Spec.shop + Vector3.new(0, 8, 0)), 22, 1.6, Color3.fromRGB(255, 196, 100))
+	do
+		local post = Instance.new("Part")
+		post.Anchored, post.CanCollide, post.CanQuery, post.Transparency, post.Size, post.CFrame = true, false, false, 1, Vector3.one, CFrame.new(Spec.shop + Vector3.new(0, 6.4, -2))
+		post.Parent = f
+		local bb = Hud.make("BillboardGui", post, { Size = UDim2.new(9, 0, 3.2, 0), LightInfluence = 0, MaxDistance = 130 })
+		Hud.make("TextLabel", bb, { Size = UDim2.fromScale(1, 0.62), BackgroundTransparency = 1, TextScaled = true, TextColor3 = Color3.fromRGB(232, 184, 72), FontFace = Hud.HEAD, Text = "SHOP" })
+		Hud.make("TextLabel", bb, { Position = UDim2.fromScale(0, 0.64), Size = UDim2.fromScale(1, 0.34), BackgroundTransparency = 1, TextScaled = true, TextColor3 = Hud.DIM, FontFace = Hud.BODY, Text = "Spend your coins" })
 	end
 	light(Spec.station * CFrame.new(0, 7, 2), 30, 0.8, Color3.fromRGB(150, 190, 170))
 	for i, at in Spec.pads do
@@ -104,6 +117,14 @@ end
 
 function LobbyView.step()
 	if not LobbyView.on or not folder then return end
+	-- the parked truck shows your own paint
+	local want = me:GetAttribute("Paint") or "red"
+	if want ~= cabPaint then
+		cabPaint = want
+		if cab then cab:Destroy() end
+		local s = Config.StyleById[want]
+		cab = MeshLib.paint("truck_cab", want, s and s.color, Spec.truck, folder)
+	end
 	local t = os.clock()
 	for i, l in lamps do l.Brightness = if math.noise(t * 6, i * 9.7) > 0.32 then 0.15 else 1.8 end
 	local mine: any = nil

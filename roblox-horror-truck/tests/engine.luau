@@ -118,6 +118,7 @@ Inst.__newindex = function(s, k, v)
 	local d = data[s]
 	if d.destroyed and k == "Parent" then error("parent locked: " .. d.Name, 2) end
 	if k == "Name" then if type(v) ~= "string" then error("Name must be string", 2) end; d.Name = v; return end
+	if k == "ProcessReceipt" then if d.receipt then error("ProcessReceipt set twice", 2) end; d.receipt = v; return end
 	if k == "Parent" then
 		if v ~= nil and typeOf(v) ~= "Instance" then error("Parent must be Instance", 2) end
 		if d.parent then local ch = data[d.parent].ch; local i = table.find(ch, s); if i then ch[i] = ch[#ch]; ch[#ch] = nil end end
@@ -194,7 +195,31 @@ function methods.Create(s, inst, info, goal) for k, v in goal do local m = membe
 function methods.AddItem(s, inst, t) at(E.now + (t or 10), function() if data[inst].parent then methods.Destroy(inst) end end) end
 function methods.JSONEncode(s, v) return serde.encode("json", v) end
 function methods.JSONDecode(s, v) return serde.decode("json", v) end
-function methods.GenerateGUID() return "guid" end
+local guids = 0
+function methods.GenerateGUID() guids += 1; return "guid" .. guids end
+function methods.IsDescendantOf(s, of) local p = data[s].parent; while p do if p == of then return true end; p = data[p].parent end; return false end
+-- purchases and saves. E.sale[id] = price, E.owned[userId .. ":" .. id] = pass, E.save = what the data store holds
+E.sale, E.owned, E.save, E.prompts, E.fail = {}, {}, {}, {}, { read = 0, write = 0, lost = 0 }
+local market
+function methods.UserOwnsGamePassAsync(s, user, id) if E.fail.pass then error("HTTP 500", 2) end; return E.owned[user .. ":" .. id] == true end
+function methods.GetProductInfoAsync(s, id, kind) if kind.EnumType ~= "InfoType" then error("InfoType", 2) end; return { IsForSale = E.sale[id] ~= nil, PriceInRobux = E.sale[id] } end
+function methods.PromptGamePassPurchase(s, p, id) table.insert(E.prompts, { p = p, id = id, pass = true }) end
+function methods.PromptProductPurchase(s, p, id) table.insert(E.prompts, { p = p, id = id }) end
+function E.receipt(p, id, purchase) local old = E.realm; E.realm = nil; local out; resume(function() out = data[market].receipt({ PlayerId = p.UserId, ProductId = id, PurchaseId = purchase, CurrencySpent = 1 }) end); local by = E.now + 30; while not out and E.now < by do E.step(0.05) end; E.realm = old; return out and out.Name end
+function E.closePrompt(p, id, pass, bought) if pass then if bought then E.owned[p.UserId .. ":" .. id] = true end; fire(market.PromptGamePassPurchaseFinished, p, id, bought) else fire(market.PromptProductPurchaseFinished, p.UserId, id, bought) end end
+function methods.GetPlayerByUserId(s, id) for _, p in data[s].ch do if data[p].p.UserId == id then return p end end; return nil end
+function methods.GetDataStore(s, name) local d = create("DataStore", name); return d end
+local function stored(s, k) local v = E.save[data[s].Name .. "/" .. k]; return if v then serde.decode("json", v) else nil end
+function methods.GetAsync(s, k) task_.wait(0.05); if E.fail.read > 0 then E.fail.read -= 1; error("502: API Services rejected request", 2) end; return stored(s, k) end
+function methods.UpdateAsync(s, k, f)
+	task_.wait(0.1)
+	if E.fail.write > 0 then E.fail.write -= 1; error("502: API Services rejected request", 2) end
+	f(stored(s, k)) -- the real one may run the function again when another server was faster
+	local v = f(stored(s, k))
+	if v ~= nil then E.save[data[s].Name .. "/" .. k] = serde.encode("json", v) end
+	if E.fail.lost > 0 then E.fail.lost -= 1; error("504: no answer", 2) end
+	return v
+end
 function methods.SetStateEnabled(s, st, on) if st.EnumType ~= "HumanoidStateType" then error("state", 2) end end
 function methods.SetCoreGuiEnabled() end
 function methods.IsStudio() return true end
@@ -266,7 +291,8 @@ function methods.DecompressBuffer(s, b, algo) if algo ~= ENUM.CompressionAlgorit
 
 -- the shared tree ------------------------------------------------------------------
 local shared_ = {}
-for _, n in { "Workspace", "ReplicatedStorage", "ServerScriptService", "Players", "HttpService", "TeleportService", "AssetService", "EncodingService", "Debris", "TweenService" } do shared_[n] = create(n) end
+for _, n in { "Workspace", "ReplicatedStorage", "ServerScriptService", "Players", "HttpService", "TeleportService", "AssetService", "EncodingService", "Debris", "TweenService", "MarketplaceService", "DataStoreService" } do shared_[n] = create(n) end
+market = shared_.MarketplaceService
 E.workspace, E.players = shared_.Workspace, shared_.Players
 local terrain = create("Terrain"); terrain.Parent = E.workspace
 
@@ -286,6 +312,7 @@ local function mount(dir, parent, realm)
 	end
 end
 E.mount = mount
+function E.patch(file, f) code[ROOT .. "/" .. file] = luau.compile(f(fs.readFile(ROOT .. "/" .. file)), { debugLevel = 2 }) end -- before startServer
 local sharedFolder = create("Folder", "Shared"); sharedFolder.Parent = shared_.ReplicatedStorage; mount(ROOT .. "/shared", sharedFolder)
 
 -- remotes: calls hop between realms with a small delay, like a network -------------

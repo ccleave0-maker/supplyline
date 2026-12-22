@@ -100,5 +100,35 @@ C.FlareFear = 3 -- a flare scares the Skinwalker this many times more than its d
 function C.magOf(id: string, belt: boolean): number return if id == "turret" and belt then 300 else C.Guns[id].mag end
 C.Crawler = { health = 34, damage = 11, speed = 19, bite = 0.9 }
 
+-- secret chests: one in every second or third house, always somewhere you would not look. Everyone in the truck gets the coins
+C.Chest = { every = { 2, 3 }, coins = 25, gold = 100, goldOdds = 1 / 6 }
+-- the lobby shop. Coins buy exactly what the line says
+C.Supplies = { -- packed for your next run, one of each
+	{ id = "flashlight", name = "Flashlight", cost = 20, desc = "Start the run with a flashlight" },
+	{ id = "scrap", name = "Sack of scrap", cost = 30, desc = "Start the run with 8 more scrap" },
+	{ id = "ammo", name = "Ammo crate", cost = 30, desc = "Start the run with 60 more ammo" },
+	{ id = "can", name = "Spare fuel can", cost = 35, desc = "One full can on the rack" },
+	{ id = "Boots", name = "Ice cleats", cost = 50, desc = "Sprint faster and longer from the start" },
+	{ id = "Vest", name = "Scrap vest", cost = 75, desc = "Bites hurt 40% less from the start" },
+	{ id = "shotgun", name = "Pump Shotgun", cost = 90, desc = "In your hands from the first metre" },
+	{ id = "revive", name = "Instant revive", cost = 120, desc = "Kept until you use it. Buy as many as you like", keep = true },
+}
+C.Styles = { -- yours forever. The truck wears the paint of the player who opened it
+	{ id = "red", slot = "Paint", name = "Rust red", cost = 0, desc = "The truck as you found it" },
+	{ id = "midnight", slot = "Paint", name = "Midnight blue", cost = 150, desc = "Truck paint", color = Color3.fromRGB(22, 38, 92) },
+	{ id = "forest", slot = "Paint", name = "Forest green", cost = 150, desc = "Truck paint", color = Color3.fromRGB(26, 70, 38) },
+	{ id = "bone", slot = "Paint", name = "Bone white", cost = 200, desc = "Truck paint", color = Color3.fromRGB(186, 180, 164) },
+	{ id = "hazard", slot = "Paint", name = "Hazard orange", cost = 250, desc = "Truck paint", color = Color3.fromRGB(196, 84, 14) },
+	{ id = "gold", slot = "Paint", name = "Gold", cost = 0, pass = "vip", desc = "Truck paint for VIPs", color = Color3.fromRGB(206, 150, 34) },
+	{ id = "white", slot = "Torch", name = "Plain bulb", cost = 0, desc = "Flashlight beam", color = Color3.fromRGB(255, 240, 214) },
+	{ id = "amber", slot = "Torch", name = "Amber bulb", cost = 60, desc = "Flashlight beam", color = Color3.fromRGB(255, 176, 84) },
+	{ id = "green", slot = "Torch", name = "Green bulb", cost = 90, desc = "Flashlight beam", color = Color3.fromRGB(140, 255, 150) },
+	{ id = "violet", slot = "Torch", name = "Violet bulb", cost = 120, desc = "Flashlight beam", color = Color3.fromRGB(190, 140, 255) },
+	{ id = "sun", slot = "Torch", name = "Gold bulb", cost = 0, pass = "vip", desc = "Flashlight beam for VIPs", color = Color3.fromRGB(255, 208, 70) },
+}
+C.StyleById = {} :: { [string]: any }
+for _, s in C.Styles do C.StyleById[s.id] = s end
+C.ReviveSafe = 5 -- seconds nothing can touch you after an instant revive
+
 C.Tags = { "Truck", "World" }
 return C

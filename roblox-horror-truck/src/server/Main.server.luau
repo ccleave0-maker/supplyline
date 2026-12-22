@@ -7,7 +7,8 @@ Players.CharacterAutoLoads = false
 workspace.FallenPartsDestroyHeight = -400
 Lighting.ClockTime, Lighting.Brightness = 0, 0
 
-local Lobby, Match = require(script.Parent.Lobby), require(script.Parent.Match)
+local Lobby, Match, Shop = require(script.Parent.Lobby), require(script.Parent.Match), require(script.Parent.Shop)
+Shop.start()
 local reserved = game.PrivateServerId ~= "" and game.PrivateServerOwnerId == 0 and not RunService:IsStudio()
 
 local function home()

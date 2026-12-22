@@ -2,7 +2,7 @@
 -- One table of remotes, created by the server before anything else runs.
 local RS, RunService = game:GetService("ReplicatedStorage"), game:GetService("RunService")
 local names = {
-	RemoteEvent = { "Fx", "Action", "Shoot", "Party", "Drive" }, -- Fx: server -> client events. The rest: client requests
+	RemoteEvent = { "Fx", "Action", "Shoot", "Party", "Drive", "Shop" }, -- Fx: server -> client events. The rest: client requests
 	UnreliableRemoteEvent = { "Pose", "Ents", "Look" },
 }
 local folder: Instance
@@ -22,6 +22,6 @@ else
 end
 return {
 	Fx = folder:WaitForChild("Fx") :: RemoteEvent, Action = folder:WaitForChild("Action") :: RemoteEvent, Shoot = folder:WaitForChild("Shoot") :: RemoteEvent,
-	Party = folder:WaitForChild("Party") :: RemoteEvent, Drive = folder:WaitForChild("Drive") :: RemoteEvent,
+	Party = folder:WaitForChild("Party") :: RemoteEvent, Drive = folder:WaitForChild("Drive") :: RemoteEvent, Shop = folder:WaitForChild("Shop") :: RemoteEvent,
 	Pose = folder:WaitForChild("Pose") :: UnreliableRemoteEvent, Ents = folder:WaitForChild("Ents") :: UnreliableRemoteEvent, Look = folder:WaitForChild("Look") :: UnreliableRemoteEvent,
 }

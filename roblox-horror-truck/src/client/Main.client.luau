@@ -13,12 +13,15 @@ do
 end
 
 local Shared = RS:WaitForChild("Shared")
-local Config, State, Net, Spec = require(Shared.Config), require(Shared.State), require(Shared.Net), require(Shared.TruckSpec)
-local View, WorldView, TruckView, Drive, Creatures, Guns, Interact, LobbyView, Cine, Audio, Mood, Snow, Crash =
-	require(Client.View), require(Client.WorldView), require(Client.TruckView), require(Client.Drive), require(Client.Creatures), require(Client.Guns), require(Client.Interact), require(Client.LobbyView), require(Client.Cine), require(Client.Audio), require(Client.Mood), require(Client.Snow), require(Client.Crash)
+local Config, State, Net, Spec, List = require(Shared.Config), require(Shared.State), require(Shared.Net), require(Shared.TruckSpec), require(Shared.ShopList)
+local View, WorldView, TruckView, Drive, Creatures, Guns, Interact, LobbyView, Cine, Audio, Mood, Snow, Crash, Store =
+	require(Client.View), require(Client.WorldView), require(Client.TruckView), require(Client.Drive), require(Client.Creatures), require(Client.Guns), require(Client.Interact), require(Client.LobbyView), require(Client.Cine), require(Client.Audio), require(Client.Mood), require(Client.Snow), require(Client.Crash), require(Client.Store)
 
 for _, t in { Enum.CoreGuiType.Backpack, Enum.CoreGuiType.Health, Enum.CoreGuiType.EmotesMenu } do pcall(function() StarterGui:SetCoreGuiEnabled(t, false) end) end
 Mood.start()
+Store.build()
+Hud.onScrap = function() Store.show(true, "Scrap") end
+Hud.sellsScrap = function() return Store.sells("scrap20") or Store.sells("scrap60") or Store.sells("scrap150") end
 
 local inMatch = false
 local stamina = 1
@@ -46,6 +49,7 @@ end
 local function enterMatch()
 	if inMatch then return end
 	inMatch = true
+	Store.show(false)
 	LobbyView.set(false)
 	Mood.start()
 	Drive.snap(40)
@@ -68,10 +72,11 @@ local function phase(p: any)
 	if p == "lobby" then introDone, hinted = false, 0; enterLobby() elseif p ~= nil then enterMatch() end
 end
 State.changed("Phase", phase)
+State.changed("Paint", function() if inMatch then TruckView.repaint() end end)
 
 -- events ---------------------------------------------------------------------------
 local on: { [string]: (...any) -> () } = {}
-function on.note(t) Hud.note(t) end
+function on.note(t) if inMatch then Hud.note(t) else Hud.toast(t) end end
 function on.launch() Hud.fade(1, 1.2) end
 function on.launchfailed() Hud.fade(0, 0.6) end
 function on.begin() end
@@ -91,6 +96,30 @@ function on.loot(stop, index, p, item, n)
 	Audio.play("pickup", p.Character and p.Character:FindFirstChild("Head"))
 	if p == me then Hud.note(if item == "fuel" then "Fuel can. Carry it to the truck." elseif item == "medkit" then "Patched up" else "+" .. n .. " " .. item) end
 end
+function on.chest(stop, p, n)
+	WorldView.openChest(stop)
+	if me:GetAttribute("Pass_double") then n *= 2 end
+	Audio.play("door_creak", p.Character and p.Character:FindFirstChild("Head"), 1.3)
+	Audio.play("upgrade")
+	Hud.toast((if p == me then "Secret chest!  +" else p.DisplayName .. " found a secret chest!  +") .. n .. " coins")
+end
+function on.coins(id)
+	Audio.play("pickup")
+	for _, s in Config.Supplies do if s.id == id then Hud.toast(s.name .. (if s.keep then ": yours until you use it" else " packed for your next run")) end end
+	local style = Config.StyleById[id]
+	if style then Hud.toast(style.name .. " is yours") end
+end
+function on.wear() Audio.play("click") end
+function on.bought(key)
+	Audio.play("upgrade")
+	for _, l in { List.products :: any, List.passes :: any } do for _, it in l do if it.key == key then Hud.toast("Thank you!  " .. it.name) end end end
+end
+function on.gift(p, n) Audio.play("pickup"); Hud.note((if p == me then "+" else p.DisplayName .. " bought ") .. n .. " scrap" .. (if p == me then "" else " for the truck")) end
+function on.revived(p)
+	if p == me then Hud.fade(0, 0.8); Hud.line("Not yet.", 1.6, 30); Mood.hurt = 0 else Hud.note(p.DisplayName .. " is back up") end
+	Audio.play("riser")
+end
+function on.back() Hud.fade(0, 1); Hud.line("", 0.1) end
 function on.fuel(p) Audio.play("refuel", Spec.fuelPoint); Hud.note(if p == me then "Tank topped up" else p.DisplayName .. " filled the tank") end
 function on.craft(p, id)
 	local big = Config.RecipeById[id].once and Config.RecipeById[id].cat ~= "You"
@@ -179,7 +208,7 @@ end
 function on.won() task.spawn(Cine.won) end
 Net.Fx.OnClientEvent:Connect(function(name, ...)
 	local f = on[name]
-	if f and (inMatch or name == "note" or string.find(name, "launch")) then f(...) end
+	if f and (inMatch or name == "note" or name == "coins" or name == "wear" or name == "bought" or string.find(name, "launch")) then f(...) end
 end)
 
 -- input ----------------------------------------------------------------------------
@@ -196,7 +225,7 @@ UIS.InputBegan:Connect(function(i, gp)
 	if t == Enum.UserInputType.MouseButton1 and not gp then trigger(true) end
 	if gp and t == Enum.UserInputType.Keyboard and UIS:GetFocusedTextBox() then return end
 	if k == K.E or k == K.ButtonX then
-		if me:GetAttribute("Grabbed") then Net.Action:FireServer("struggle") elseif Hud.benchOpen then Hud.bench(false) else Interact.press(true) end
+		if me:GetAttribute("Grabbed") then Net.Action:FireServer("struggle") elseif Store.open then Store.show(false) elseif Hud.benchOpen then Hud.bench(false) else Interact.press(true) end
 	elseif k == K.ButtonR2 and not View.driving then trigger(true)
 	elseif k == K.R or k == K.ButtonB then if not View.driving then Guns.reload() end
 	elseif k == K.F or k == K.DPadUp then Guns.torch()
@@ -227,6 +256,7 @@ end
 -- frame ----------------------------------------------------------------------------
 RunService:BindToRenderStep("World", Enum.RenderPriority.Input.Value + 5, function(dt)
 	dt = math.min(dt, 0.1)
+	Store.step(inMatch)
 	if not inMatch then Snow.step(dt, false); return LobbyView.step() end
 	Drive.step(dt)
 	WorldView.update(dt)

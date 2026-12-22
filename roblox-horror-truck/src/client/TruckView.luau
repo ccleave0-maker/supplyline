@@ -147,12 +147,21 @@ local build: { [string]: (add: (Instance) -> ()) -> () } = {
 	end,
 }
 
+local cab: BasePart? = nil
+function TruckView.repaint()
+	if not folder then return end
+	if cab then cab:Destroy() end
+	local id = State.get("Paint") or "red"
+	local s = Config.StyleById[id]
+	cab = MeshLib.paint("truck_cab", id, s and s.color, CFrame.identity, folder)
+end
 function TruckView.start()
 	TruckView.stop()
 	folder = Instance.new("Folder")
 	folder.Name = "TruckMeshes"
 	folder.Parent = workspace
-	for _, n in { "truck_cab", "trailer_box", "trailer_int" } do MeshLib.new(n, CFrame.identity, folder) end
+	TruckView.repaint()
+	for _, n in { "trailer_box", "trailer_int" } do MeshLib.new(n, CFrame.identity, folder) end
 	glass = MeshLib.new("truck_glass", CFrame.identity, folder)
 	lens = MeshLib.new("truck_lens", CFrame.identity, folder)
 	hub = MeshLib.new("truck_wheelhub", Spec.hub, folder)
@@ -202,7 +211,7 @@ function TruckView.stop()
 	table.clear(beams)
 	table.clear(extras)
 	table.clear(rearLights)
-	TruckView.turret, barrels, shield, arc = nil, nil, nil, nil
+	TruckView.turret, barrels, shield, arc, cab = nil, nil, nil, nil, nil
 end
 function TruckView.zap()
 	if arc then arc.Brightness, arc.Range = 9, 40 end

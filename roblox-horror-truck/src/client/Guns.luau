@@ -18,6 +18,11 @@ local lastCam = CFrame.identity
 local tracers: { { p: BasePart, t: number } } = {}
 local others: { [Player]: { gun: BasePart?, name: string?, light: BasePart?, pitch: number } } = {}
 
+local function beam(p: Player): Color3
+	local s = Config.StyleById[p:GetAttribute("TorchOn") or "white"]
+	return s and s.color or Color3.fromRGB(255, 240, 214)
+end
+
 function Guns.start()
 	Guns.stop()
 	folder = Instance.new("Folder")
@@ -249,6 +254,8 @@ local function showOthers()
 			l.Parent = folder
 			o.light = l
 		end
+		local bulb = o.light:FindFirstChildOfClass("SpotLight")
+		if bulb then bulb.Color = beam(p) end
 		local gun, light = o.gun :: BasePart, o.light :: BasePart
 		if alive and head and hand then
 			local aim = CFrame.new(hand.Position) * (head.CFrame - head.Position) * CFrame.Angles(o.pitch, 0, 0)
@@ -312,6 +319,7 @@ function Guns.step(dt: number)
 	aimLag = aimLag:Lerp(cam, math.min(1, dt * 16))
 	torch.CFrame = if lit then CFrame.new((cam * CFrame.new(0.45, -0.35, -0.6)).Position) * (aimLag - aimLag.Position) else HIDE
 	torchLight.Enabled = lit
+	torchLight.Color = beam(me)
 	local strong = me:GetAttribute("Beam") == true
 	torchLight.Range = if strong then 120 else 75
 	torchLight.Brightness = if Creatures.near < 60 and math.noise(os.clock() * 11, 2.2) > 0.2 then 1.1 elseif strong then 7.5 else 4.5

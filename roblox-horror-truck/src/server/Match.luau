@@ -3,7 +3,7 @@
 local Players, RS, RunService = game:GetService("Players"), game:GetService("ReplicatedStorage"), game:GetService("RunService")
 local Shared = RS:WaitForChild("Shared")
 local Config, State, Net, Spec, Geo, Road = require(Shared.Config), require(Shared.State), require(Shared.Net), require(Shared.TruckSpec), require(Shared.Geo), require(Shared.Road)
-local World, Skin, Mobs, Swarm = require(script.Parent.World), require(script.Parent.Skin), require(script.Parent.Mobs), require(script.Parent.Swarm)
+local World, Skin, Mobs, Swarm, Save, Shop = require(script.Parent.World), require(script.Parent.Skin), require(script.Parent.Mobs), require(script.Parent.Swarm), require(script.Parent.Save), require(script.Parent.Shop)
 local T = Config.Truck
 local Match = {}
 
@@ -18,6 +18,9 @@ local milestone, onFinish = 0, nil :: ((boolean) -> ())?
 local turretUser: Player? = nil
 local poseAt, wipeAt, hornAt = 0, 0, 0
 local looted: { [string]: boolean } = {}
+local safe: { [Player]: number } = {} -- until when nothing can touch someone who just got back up
+local given: { [string]: boolean } = {} -- what each player already got this run, so leaving and coming back pays nothing twice
+local bought = 0 -- paid scrap still unspent: a wipe never takes it
 
 local function fx(name: string, ...: any) Net.Fx:FireAllClients(name, ...) end
 local function tell(p: Player, name: string, ...: any) Net.Fx:FireClient(p, name, ...) end
@@ -87,7 +90,7 @@ local function prey(): { Skin.Prey }
 	local out = {}
 	for p in party do
 		local _, h, r = parts(p)
-		if alive(p) and h and r and h.Health > 0 then
+		if alive(p) and h and r and h.Health > 0 and os.clock() > (safe[p] or 0) then
 			local seat = if driverSeat.Occupant == h then "drive" elseif passengerSeat.Occupant == h then "ride" else nil
 			table.insert(out, { player = p, root = r, hum = h, pos = r.Position, aboard = Spec.aboard(r.Position, State.has("trailer")), seat = seat, wound = p:GetAttribute("Wound") or 0 })
 		end
@@ -138,6 +141,7 @@ local function setup(p: Player)
 	p:SetAttribute("Wound", 0)
 	for _, r in Config.Recipes do if r.personal then p:SetAttribute(r.id, nil) end end
 	p:SetAttribute("Light", nil)
+	p:SetAttribute("FreeRevive", nil)
 	p:SetAttribute("Guns", "pistol")
 	for id, g in Config.Guns do p:SetAttribute("Mag_" .. id, g.mag) end
 end
@@ -155,11 +159,73 @@ local function reviveAll(health: number): number
 	return n
 end
 
+-- paid or free, straight back into the trailer. Whatever was on the truck runs from it
+local function comeback(who: { Player })
+	local slot = 0
+	for p in party do
+		slot += 1
+		if table.find(who, p) and not alive(p) then
+			p:SetAttribute("Wound", 0)
+			safe[p] = os.clock() + Config.ReviveSafe + 2
+			task.spawn(function()
+				spawnPlayer(p, slot, Config.Player.health)
+				safe[p] = os.clock() + Config.ReviveSafe
+			end)
+			fx("revived", p)
+		end
+	end
+	Skin.scareOff()
+	Swarm.blast()
+end
+
+local function addGun(p: Player, id: string)
+	if table.find(string.split(p:GetAttribute("Guns") or "", ","), id) then return end
+	p:SetAttribute("Guns", (p:GetAttribute("Guns") or "pistol") .. "," .. id)
+	p:SetAttribute("Gun", id)
+end
+local PACKED: { [string]: (Player) -> () } = {
+	flashlight = function(p) if p:GetAttribute("Light") == nil then p:SetAttribute("Light", true) end end,
+	scrap = function() State.set("Scrap", State.num("Scrap") + 8) end,
+	ammo = function() State.set("Ammo", State.num("Ammo") + 60) end,
+	can = function() State.set("Cans", State.num("Cans") + 1) end,
+	Boots = function(p) p:SetAttribute("Boots", true) end,
+	Vest = function(p) p:SetAttribute("Vest", true) end,
+	shotgun = function(p) addGun(p, "shotgun") end,
+}
+-- passes, packed supplies, bought scrap and paint, as soon as the save is here. Safe to call again
+local function perks(p: Player)
+	local function first(what: string): boolean
+		local k = p.UserId .. what
+		if given[k] then return false end
+		given[k] = true
+		return true
+	end
+	if Shop.has(p, "starter") then
+		PACKED.flashlight(p)
+		if first("starter") then State.set("Scrap", State.num("Scrap") + 6) end
+	end
+	if Shop.has(p, "second") and first("second") then p:SetAttribute("FreeRevive", true) end
+	local doc = Save.wait(p, 20)
+	if not doc or not running or not party[p] then return end
+	if #doc.packed > 0 and first("packed") then
+		local list = table.clone(doc.packed)
+		if Save.apply(p, { id = Save.id(), unpack = list }) and running and party[p] then
+			for _, id in list do if PACKED[id] then PACKED[id](p) end end
+			tell(p, "note", "Your packed supplies are on board")
+		else
+			given[p.UserId .. "packed"] = nil
+		end
+	end
+	Shop.deliver(p)
+	if (State.get("Paint") or "red") == "red" then State.set("Paint", Shop.style(p, "Paint")) end
+	p:SetAttribute("TorchOn", Shop.style(p, "Torch"))
+end
+
 local host = {
 	prey = prey, party = count,
 	hurt = function(p: Player, n: number, why: string)
 		local _, h = parts(p)
-		if h then
+		if h and os.clock() > (safe[p] or 0) then
 			if why ~= "maul" then n *= (if p:GetAttribute("Vest") then 0.6 else 1) * (if turretUser == p and State.has("shield") then 0.5 else 1) end
 			h.Health = if why == "maul" then math.max(8, h.Health - n) else h.Health - n
 			tell(p, "hurt", n, why)
@@ -260,14 +326,27 @@ function actions.loot(p, _, stopId, index)
 	if item.item == "fuel" then
 		if p:GetAttribute("Can") then return tell(p, "note", "You can only carry one fuel can") end
 		p:SetAttribute("Can", true)
-	elseif item.item == "scrap" then State.set("Scrap", State.num("Scrap") + item.n)
+	elseif item.item == "scrap" then State.set("Scrap", State.num("Scrap") + item.n + (if Shop.has(p, "scavenger") then 1 else 0))
 	elseif item.item == "ammo" then State.set("Ammo", State.num("Ammo") + item.n)
 	elseif item.item == "medkit" then
 		local _, h = parts(p)
 		if h then h.Health = math.min(h.MaxHealth, h.Health + 60) end
 	end
 	looted[key] = true
-	fx("loot", stopId, index, p, item.item, item.n)
+	fx("loot", stopId, index, p, item.item, item.n + (if item.item == "scrap" and Shop.has(p, "scavenger") then 1 else 0))
+end
+-- a secret chest: once per run, and everyone riding in this truck gets the coins
+function actions.chest(p, _, stopId)
+	local st = type(stopId) == "number" and World.stops[stopId]
+	local c = st and st.chest
+	if not st or not c or looted["chest" .. st.id] or not alive(p) or not near(p, World.stopCF(st) * c.cf.Position, 13) then return end
+	looted["chest" .. st.id] = true
+	fx("chest", st.id, p, c.coins)
+	for q in party do
+		task.spawn(function()
+			if not Save.apply(q, { id = Save.id(), add = { Coins = c.coins * (if Shop.has(q, "double") then 2 else 1) } }) then tell(q, "note", "Your coins could not be saved") end
+		end)
+	end
 end
 function actions.drop(p) if p:GetAttribute("Can") then p:SetAttribute("Can", nil) end end
 function actions.pour(p)
@@ -301,8 +380,7 @@ function actions.craft(p, _, id)
 	local _, h = parts(p)
 	if r.gun then
 		if owns(p, id) then return end
-		p:SetAttribute("Guns", (p:GetAttribute("Guns") or "pistol") .. "," .. id)
-		p:SetAttribute("Gun", id)
+		addGun(p, id)
 	elseif id == "flashlight" then
 		if p:GetAttribute("Light") ~= nil then return end
 		p:SetAttribute("Light", true)
@@ -334,6 +412,7 @@ function actions.craft(p, _, id)
 		if id == "bigtank" then State.set("Tank", T.tank + T.bigTank) end
 	end
 	State.set("Scrap", scrap - r.cost)
+	bought = math.min(bought, scrap - r.cost) -- found scrap is spent first
 	doors()
 	fx("craft", p, id)
 end
@@ -462,7 +541,7 @@ local function restart()
 	State.set("RearOpen", false)
 	State.set("SideOpen", false)
 	State.set("Fuel", math.max(State.num("Fuel"), 55))
-	State.set("Scrap", math.floor(State.num("Scrap") / 2))
+	State.set("Scrap", bought + math.floor((State.num("Scrap") - bought) / 2))
 	doors()
 	fx("restart", s)
 	reviveAll(Config.Player.health)
@@ -533,8 +612,10 @@ local function step(dt: number)
 	for p, rec in party do if rec.loading or p:GetAttribute("Alive") ~= false then lost = false end end
 	if lost then
 		if wipeAt == 0 then wipeAt = os.clock(); fx("wiped") end
-		if os.clock() - wipeAt > 9 then wipeAt = 0; restart() end
+		local gone = os.clock() - wipeAt
+		if gone > 10 and (gone > 45 or not Shop.holding()) then wipeAt = 0; restart() end
 	else
+		if wipeAt ~= 0 then fx("back") end
 		wipeAt = 0
 	end
 end
@@ -542,15 +623,17 @@ end
 function Match.begin(members: { Player }, finish: (boolean) -> ())
 	Match.stop()
 	onFinish = finish
-	milestone, wipeAt = 0, 0
+	milestone, wipeAt, bought = 0, 0, 0
 	table.clear(looted)
+	table.clear(given)
+	table.clear(safe)
 	World.pose = { s = 40, lat = T.lane, h = 0, v = 0, steer = 0 }
 	World.generate(math.random(1, 1_000_000), #members)
 	World.refresh()
 	Mobs.reset()
 	Swarm.reset()
 	for _, r in Config.Recipes do if r.once then State.set("Up_" .. r.id, nil) end end
-	for k, v in { Seed = World.seed, Party = #members, Scrap = Config.StartScrapPerPlayer * #members, Ammo = 40, Cans = 0, Fuel = T.startFuel, Tank = T.tank, Door = T.door, Glass = T.glass, RearOpen = false, SideOpen = false, High = false, Gate = false } do State.set(k, v) end
+	for k, v in { Seed = World.seed, Party = #members, Scrap = Config.StartScrapPerPlayer * #members, Ammo = 40, Cans = 0, Fuel = T.startFuel, Tank = T.tank, Door = T.door, Glass = T.glass, RearOpen = false, SideOpen = false, High = false, Gate = false, Paint = "red" } do State.set(k, v) end
 	Match.buildTruck()
 	doors()
 	for _, p in members do setup(p) end
@@ -558,6 +641,20 @@ function Match.begin(members: { Player }, finish: (boolean) -> ())
 	State.set("Phase", "drive")
 	running = true
 	poseAt = os.clock()
+	Shop.run = {
+		member = function(p) return running and party[p] ~= nil and State.get("Phase") ~= "won" end,
+		down = function(p) return p:GetAttribute("Alive") == false and not party[p].loading end,
+		anyDown = function() for p in party do if p:GetAttribute("Alive") == false then return true end end; return false end,
+		revive = function(p) comeback({ p }) end,
+		rescue = function() local all = {}; for p in party do table.insert(all, p) end; comeback(all) end,
+		scrap = function(p, n)
+			State.set("Scrap", State.num("Scrap") + n)
+			bought += n
+			fx("gift", p, n)
+		end,
+		perks = perks,
+	}
+	for _, p in members do task.spawn(perks, p) end
 	for i, p in members do task.spawn(spawnPlayer, p, i, Config.Player.health) end
 	table.insert(conns, RunService.Heartbeat:Connect(step))
 	table.insert(conns, Net.Pose.OnServerEvent:Connect(onPose))
@@ -575,7 +672,7 @@ function Match.begin(members: { Player }, finish: (boolean) -> ())
 	end))
 	table.insert(conns, Players.PlayerRemoving:Connect(function(p)
 		leaveTurret(p)
-		party[p] = nil
+		party[p], safe[p] = nil, nil
 		if not next(party) then Match.stop() end
 	end))
 	fx("begin")
@@ -585,6 +682,7 @@ end
 function Match.join(p: Player)
 	if not running or party[p] or count() >= Config.MAX_PARTY and next(party) then return end
 	setup(p)
+	task.spawn(perks, p)
 	task.spawn(spawnPlayer, p, count(), Config.Player.health)
 	local got = {}
 	for k in looted do table.insert(got, k) end
@@ -597,6 +695,7 @@ function Match.active(): boolean return running end
 
 function Match.stop()
 	running = false
+	Shop.run = nil
 	for _, c in conns do c:Disconnect() end
 	table.clear(conns)
 	table.clear(party)

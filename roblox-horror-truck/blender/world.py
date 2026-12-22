@@ -281,7 +281,7 @@ def props():
             else: b.lathe([(.16, -.08), (.42, -.08), (.42, .08), (.16, .08), (.16, -.08)], c, p, axis=r.choice("XYZ"), seg=10, smooth=False)
         done(b, f"scrap_{k}", ao=.5, dist=.7, amt=.8)
     b = Builder(7); b.box((0, 0, .5), (1.5, 1.0, .9), srgb("3c4430"), bevel=.05); b.box((0, 0, 1.0), (1.56, 1.06, .16), srgb("323a28"), bevel=.04); b.box((0, .52, .55), (.8, .04, .3), srgb("b09a40")); [b.cyl((-.5 + i * .17, -.1, 1.05), (-.5 + i * .17, -.1, 1.5), .06, srgb("b08a3a"), .045, 7) for i in range(7)]; done(b, "ammo", .5, ao=.5, amt=.4)
-    b = Builder(8); b.box((0, 0, .55), (1.5, .6, 1.05), srgb("b3aea2"), bevel=.08); b.box((0, .31, .55), (.7, .03, .2), srgb("a01414")); b.box((0, .31, .55), (.2, .03, .7), srgb("a01414")); b.box((0, 0, 1.2), (.5, .12, .2), BLK, bevel=.03); done(b, "medkit", .5, ao=.4, amt=.5)
+    b = Builder(8); b.box((0, 0, .55), (1.5, .6, 1.05), srgb("b3aea2"), bevel=.08); b.box((0, .31, .55), (.7, .03, .2), srgb("1d6b3c")); b.box((0, .31, .55), (.2, .044, .7), srgb("1d6b3c")); b.box((0, 0, 1.2), (.5, .12, .2), BLK, bevel=.03); done(b, "medkit", .5, ao=.4, amt=.5)
     # final barrier: concrete checkpoint across the road, two sliding gates
     b = Builder(9)
     for s in (-1, 1):

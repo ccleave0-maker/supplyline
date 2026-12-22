@@ -5,11 +5,33 @@ local Geo = require(script.Parent.Geo)
 local WorldGen = {}
 local SEG = Config.SEG
 
-export type Stop = { id: number, s: number, seg: number, side: number, kind: string, cf: CFrame, eyes: number, crawlers: number, loot: { { at: number, item: string, n: number } } }
+export type Stop = { id: number, s: number, seg: number, side: number, kind: string, cf: CFrame, eyes: number, crawlers: number, loot: { { at: number, item: string, n: number } }, chest: { cf: CFrame, gold: boolean, coins: number }? }
 export type Prop = { mesh: string, cf: CFrame, solid: boolean? }
 
 local LAT = { station = 92, barn = 84, house_a = 80, house_b = 80 } -- from the middle of the highway
 WorldGen.HALF = { house_a = Vector3.new(14, 0, 9.5), house_b = Vector3.new(11.5, 0, 11), barn = Vector3.new(11, 0, 14), station = Vector3.new(13, 0, 8) } -- footprints
+
+-- where a secret chest can hide, in house space: behind the furniture, under the stairs, out back in the snow
+local HIDING = {
+	house_a = { CFrame.new(-12.2, 0.7, 8.4) * CFrame.Angles(0, math.pi, 0), CFrame.new(11.6, 0.7, -8.5), CFrame.new(-9, -0.15, -11.7) * CFrame.Angles(0, math.pi, 0) },
+	house_b = { CFrame.new(-9.2, 0.7, -9.6), CFrame.new(8.8, 9.8, 10.08) * CFrame.Angles(0, math.pi, 0), CFrame.new(-7, -0.15, -13.2) * CFrame.Angles(0, math.pi, 0) },
+	barn = { CFrame.new(-9.3, 0.35, -12.8), CFrame.new(8.8, 0.35, 12.8) * CFrame.Angles(0, math.pi, 0), CFrame.new(7, -0.15, -16) * CFrame.Angles(0, math.pi, 0) },
+} :: { [string]: { CFrame } }
+WorldGen.HIDING = HIDING
+
+local function hideChests(seed: number, stops: { Stop })
+	local r = Random.new(seed + 501) -- its own dice, so chests never change the rest of the world
+	local wait = r:NextInteger(Config.Chest.every[1], Config.Chest.every[2])
+	for _, st in stops do
+		local at = HIDING[st.kind]
+		if not at then continue end -- stations have none
+		wait -= 1
+		if wait > 0 then continue end
+		wait = r:NextInteger(Config.Chest.every[1], Config.Chest.every[2])
+		local gold = r:NextNumber() < Config.Chest.goldOdds
+		st.chest = { cf = at[r:NextInteger(1, #at)], gold = gold, coins = if gold then Config.Chest.gold else Config.Chest.coins }
+	end
+end
 
 function WorldGen.stops(seed: number, party: number): { Stop }
 	local r = Random.new(seed)
@@ -45,6 +67,7 @@ function WorldGen.stops(seed: number, party: number): { Stop }
 		})
 		s += Config.STOP_SPACING * r:NextNumber(0.8, 1.2)
 	end
+	hideChests(seed, out)
 	return out
 end
 

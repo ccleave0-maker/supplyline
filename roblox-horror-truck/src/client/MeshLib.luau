@@ -35,8 +35,9 @@ function MeshLib.decode(d: any): Raw
 	return { nv = nv, nt = nt, pos = pos, col = col, faces = faces }
 end
 
-local function build(name: string, d: any): MeshPart
+local function build(name: string, d: any, recolor: ((Color3) -> Color3)?): MeshPart
 	local r = MeshLib.decode(d)
+	if recolor then for i, c in r.col do r.col[i] = recolor(c) end end
 	local mesh = AssetService:CreateEditableMesh() :: any
 	assert(mesh, "no editable memory left")
 	local vid = mesh:BatchAdd(Enum.MeshAttribute.Vertex, r.pos)
@@ -114,6 +115,32 @@ function MeshLib.load(onStep: (number) -> ())
 end
 
 function MeshLib.center(name: string): Vector3 return lib[name].center end
+-- the same mesh with its rust-red paint swapped for another colour. Rust, dirt, chrome and snow stay as they are
+local painted: { [string]: MeshPart | Part } = {}
+function MeshLib.paint(name: string, id: string, color: Color3?, at: CFrame, parent: Instance): BasePart
+	if not color or MeshLib.blocked then return MeshLib.new(name, at, parent) end
+	local key = name .. "#" .. id
+	if not painted[key] then
+		local ok, res = pcall(build, name, (require :: any)(Data:FindFirstChild(name)), function(c: Color3): Color3
+			local red = if c.R > 0.02 then (c.R - (c.G + c.B) / 2) / c.R else 0
+			local w = math.clamp((red - 0.52) / 0.16, 0, 1)
+			if w == 0 then return c end
+			local k = c.R / 0.369 -- how light or worn the old paint was here
+			return c:Lerp(Color3.new(math.min(1, color.R * k), math.min(1, color.G * k), math.min(1, color.B * k)), w)
+		end)
+		if not ok then return MeshLib.new(name, at, parent) end
+		local t = lib[name].template
+		res.Size = t.Size
+		dress(name, res)
+		res.Parent = store
+		painted[key] = res
+	end
+	local p = painted[key]:Clone() :: BasePart
+	p.CFrame = at * CFrame.new(lib[name].center)
+	p.Parent = parent
+	return p
+end
+
 function MeshLib.has(name: string): boolean return lib[name] ~= nil end
 
 -- one more copy of a mesh. `at` places the mesh's own origin (its pivot in Blender)

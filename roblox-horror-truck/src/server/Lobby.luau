@@ -4,6 +4,7 @@ local Players, RS, TeleportService, RunService = game:GetService("Players"), gam
 local HttpService = game:GetService("HttpService")
 local Shared = RS:WaitForChild("Shared")
 local Config, State, Net, LobbySpec = require(Shared.Config), require(Shared.State), require(Shared.Net), require(Shared.LobbySpec)
+local Save, Shop = require(script.Parent.Save), require(script.Parent.Shop)
 local Lobby = {}
 
 type Pad = { host: Player?, mode: string, size: number, members: { Player }, at: number, open: boolean, busy: boolean }
@@ -51,6 +52,7 @@ end
 local function send(members: { Player })
 	for _, p in members do Net.Fx:FireClient(p, "launch") end
 	task.wait(1.6)
+	Save.settle(4) -- whatever they just bought has to be stored before the next server reads it
 	if RunService:IsStudio() or game.PlaceId == 0 then return launch(members) end
 	local opts = Instance.new("TeleportOptions")
 	opts.ReservedServerId = HttpService:GenerateGUID(false)
@@ -65,10 +67,24 @@ local function send(members: { Player })
 	for _, p in members do Net.Fx:FireClient(p, "launchfailed") end
 end
 
+-- VIPs carry a gold tag over their head in the lobby
+local function tag(p: Player)
+	local head = p.Character and p.Character:FindFirstChild("Head")
+	if not on or not head or not Shop.has(p, "vip") or head:FindFirstChild("Vip") then return end
+	local b = Instance.new("BillboardGui")
+	b.Name, b.Size, b.StudsOffset, b.MaxDistance, b.LightInfluence = "Vip", UDim2.fromScale(2.4, 0.9), Vector3.new(0, 2.6, 0), 70, 0
+	local l = Instance.new("TextLabel")
+	l.BackgroundTransparency, l.Size, l.TextScaled, l.Text, l.TextColor3 = 1, UDim2.fromScale(1, 1), true, "VIP", Color3.fromRGB(232, 184, 72)
+	l.FontFace = Font.fromEnum(Enum.Font.SpecialElite)
+	l.Parent = b
+	b.Parent = head
+end
+
 local function spawnLobby(p: Player)
 	pcall(function() p:LoadCharacterAsync() end)
 	local c = p.Character
 	if c then
+		task.defer(tag, p)
 		c:PivotTo(CFrame.new(LobbySpec.spawn + Vector3.new(math.random(-10, 10), 0, math.random(-4, 4))) * CFrame.Angles(0, LobbySpec.face, 0))
 		local h = c:FindFirstChildOfClass("Humanoid")
 		if h then h.Died:Once(function() task.wait(3); if on and p.Parent then spawnLobby(p) end end) end
@@ -79,6 +95,7 @@ Lobby.spawn = spawnLobby
 function Lobby.start(onLaunch: ({ Player }) -> ())
 	launch = onLaunch
 	on = true
+	Shop.lobby = tag
 	State.set("Phase", "lobby")
 	if not workspace:FindFirstChild("LobbyBase") then
 		local f = Instance.new("Folder")
@@ -94,7 +111,7 @@ function Lobby.start(onLaunch: ({ Player }) -> ())
 	for _, p in Players:GetPlayers() do task.spawn(spawnLobby, p) end
 end
 
-function Lobby.stop() on = false end
+function Lobby.stop() on = false; Shop.lobby = nil end
 
 local denied: { [Player]: number } = {}
 local joining: { [Player]: boolean } = {}

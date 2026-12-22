@@ -5,7 +5,7 @@ local Shared = RS:WaitForChild("Shared")
 local Config, State, Net = require(Shared.Config), require(Shared.State), require(Shared.Net)
 local View, Interact, Guns, Creatures = require(script.Parent.View), require(script.Parent.Interact), require(script.Parent.Guns), require(script.Parent.Creatures)
 local me = Players.LocalPlayer
-local Hud = { grabbed = nil :: Player?, benchOpen = false }
+local Hud = { grabbed = nil :: Player?, benchOpen = false, onScrap = nil :: (() -> ())?, sellsScrap = nil :: (() -> boolean)? }
 
 local BONE, DIM, BLOOD, INK = Color3.fromRGB(226, 218, 200), Color3.fromRGB(150, 143, 130), Color3.fromRGB(176, 26, 22), Color3.fromRGB(10, 9, 9)
 local HEAD, BODY = Font.fromEnum(Enum.Font.SpecialElite), Font.fromEnum(Enum.Font.RobotoCondensed)
@@ -164,6 +164,15 @@ function Hud.note(text: string)
 	make("UIStroke", n, { Color = Color3.new(0, 0, 0), Transparency = 0.4, Thickness = 1.5 })
 	task.delay(3.2, function() n:Destroy() end)
 end
+-- the same note, also when the game HUD is hidden (lobby) or the screen is black
+local toastAt: TextLabel? = nil
+function Hud.toast(text: string)
+	if toastAt then toastAt:Destroy() end
+	local n = label(over, text, 19, { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromScale(0.5, 0.11), TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 9 })
+	make("UIStroke", n, { Color = Color3.new(0, 0, 0), Transparency = 0.3, Thickness = 1.5 })
+	toastAt = n
+	task.delay(3.4, function() if toastAt == n then toastAt = nil end; n:Destroy() end)
+end
 local hitT = 0
 function Hud.hit() hitT = 0.16 end
 
@@ -177,6 +186,7 @@ local function rowState(r: any): (string, boolean)
 end
 local tab = "Supplies"
 local tabs: { [string]: TextButton } = {}
+local moreScrap: TextButton? = nil
 local refreshBench: () -> ()
 function refreshBench()
 	for i, t in Config.Tabs do
@@ -190,6 +200,12 @@ function refreshBench()
 		b.TextColor3 = if t == tab then BONE else DIM
 	end
 	benchScrap.Text = State.num("Scrap") .. " scrap"
+	if not moreScrap then -- a quiet line at the end of Supplies
+		local b = make("TextButton", benchList, { Size = UDim2.new(1, -6, 0, 44), BackgroundColor3 = Color3.fromRGB(24, 21, 19), Text = "Short on scrap? Open the shop", TextSize = 16, TextColor3 = DIM, FontFace = BODY, LayoutOrder = 999 })
+		b.Activated:Connect(function() if Hud.onScrap then Hud.onScrap() end end)
+		moreScrap = b
+	end
+	(moreScrap :: TextButton).Visible = tab == "Supplies" and Hud.sellsScrap ~= nil and Hud.sellsScrap()
 	for i, r in Config.Recipes do
 		local row = rows[r.id]
 		if not row then

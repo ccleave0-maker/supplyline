@@ -70,6 +70,9 @@ local function find(): Option?
 				add(cf * Vector3.new(at[1], at[2] + 0.6, at[3]), Config.Player.reach, (NAMES :: any)[item.item] .. (if item.item == "scrap" then " x" .. item.n else ""), 0, function() act("loot", st.id, k) end)
 			end
 		end
+		if st.chest and not WorldView.looted["chest" .. st.id] then
+			add(cf * (st.chest.cf.Position + Vector3.new(0, 1, 0)), Config.Player.reach, if st.chest.gold then "Open the golden chest" else "Open the old chest", 1.4, function() act("chest", st.id) end)
+		end
 		if house.pumps and not WorldView.looted["pump" .. st.id] then
 			for _, at in house.pumps do add(cf * Vector3.new(at[1], at[2] + 1, at[3]), 10, "Fill the tank", 3, function() act("pump", st.id) end) end
 		end

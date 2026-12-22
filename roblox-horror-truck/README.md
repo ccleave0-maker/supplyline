@@ -46,6 +46,16 @@ It is always night and always snowing. The sun never comes up: only headlights, 
 | Run | Shift | LT | Push the stick all the way |
 | Fight loose when grabbed | Mash E | Mash X | Tap Fire |
 
+## Secret chests and coins
+
+Every second or third house hides a chest: behind furniture, under the stairs, upstairs behind the bed, or outside behind the wall. Gas stations never have one. A normal chest holds 25 coins, one in six is golden and holds 100, and everyone in the truck gets the full amount. Coins are saved and spent at the lit golden chest in the lobby: supplies for the next run, revives, truck paint and flashlight colours.
+
+## Robux items
+
+`src/shared/ShopList.luau` lists 7 products (revive, revive everyone, scrap, coins) and 5 passes with their prices. An id of 0 means it does not exist on Roblox yet, and the live game hides that button. `tools/make_shop.py <universe id>` creates the missing ones with the icons in `art/shop/` and fills in the ids. Rebuild the place file afterwards. Nothing random is sold.
+
+`src/server/Shop.luau` handles purchases and `src/server/Save.luau` stores coins and everything bought. A purchase is only confirmed to Roblox after it is stored, and the same receipt never pays out twice.
+
 ## Change the numbers
 
 `src/shared/Config.luau` holds the length of the road, prices, damage, health and timings. `GORE = false` cuts to black before the head comes off.
@@ -64,4 +74,4 @@ It is always night and always snowing. The sun never comes up: only headlights, 
 
 - Place file: `rojo build -o LastHaul.rbxlx`
 - Models: run the scripts in `blender/`, then `tools/pack.py`
-- Tests: `tests/` runs the real server and client code in [Lune](https://lune-org.github.io/docs) against a small stand-in for the engine that checks every property and method against Roblox's API list. Set `GAME_ROOT` to `src` and `API_JSON` to the compact API list made by `tools/api_list.py`, then run `lune run tests/smoke.luau`, `lune run tests/crash.luau` (rams every kind of car) and `lune run tests/fullrun.luau <players> <seed> <skill>`.
+- Tests: `tests/` runs the real server and client code in [Lune](https://lune-org.github.io/docs) against a small stand-in for the engine that checks every property and method against Roblox's API list. Set `GAME_ROOT` to `src` and `API_JSON` to the compact API list made by `tools/api_list.py`, then run `lune run tests/smoke.luau`, `lune run tests/crash.luau` (rams every kind of car), `lune run tests/shop.luau` (coins, chests, purchases, revives) and `lune run tests/fullrun.luau <players> <seed> <skill>`.
