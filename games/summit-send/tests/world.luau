@@ -221,7 +221,7 @@ end
 return function(H)
 	local req = loader(H)
 	local Vector3 = H.env.Vector3
-	local CACHE = process.env.SEND_CACHE or "/tmp/claude-0/s/577987072042/scratchpad/cache"
+	local CACHE = process.env.SEND_CACHE or "/tmp/summit-send-cache"
 	local id = "zermatt"
 	local Codec, Field = req("src/shared/Codec"), req("src/shared/Field")
 	local pack = H.folder("src/data/packs/" .. id)
