@@ -10,7 +10,8 @@ return {
 	lamps = { V(0, 13.8, 9), V(0, 13.8, 20), V(0, 13.8, 32) },
 	dome = V(0, 12.4, -6), hatch = CFrame.new(-5.05, 4.5, 17), hatchTop = CFrame.new(-3.4, 17.4, 19), hatchFoot = CFrame.new(-2.4, 7.6, 17), stove = CFrame.new(-4.1, 4.5, 5),
 	-- where the rescued stand guard: on the open deck, or on the roof while there is no deck
-	deckPosts = { CFrame.new(-3.7, 4.5, 65) * CFrame.Angles(0, math.pi, 0), CFrame.new(3.7, 4.5, 65) * CFrame.Angles(0, math.pi, 0), CFrame.new(-3.7, 4.5, 50) * CFrame.Angles(0, math.pi, 0), CFrame.new(3.7, 4.5, 50) * CFrame.Angles(0, math.pi, 0) },
+	-- level with the gunner or behind, never between the minigun and the road
+	deckPosts = { CFrame.new(-3.7, 4.5, 52) * CFrame.Angles(0, math.pi, 0), CFrame.new(3.7, 4.5, 52) * CFrame.Angles(0, math.pi, 0), CFrame.new(-3.7, 4.5, 47) * CFrame.Angles(0, math.pi, 0), CFrame.new(3.7, 4.5, 47) * CFrame.Angles(0, math.pi, 0) },
 	roofPosts = { CFrame.new(-3, 14.3, 37) * CFrame.Angles(0, math.pi, 0), CFrame.new(3, 14.3, 37) * CFrame.Angles(0, math.pi, 0), CFrame.new(-3, 14.3, 29) * CFrame.Angles(0, math.pi, 0), CFrame.new(3, 14.3, 29) * CFrame.Angles(0, math.pi, 0) },
 	rearDoor = CFrame.new(0, 8.5, 40), rearDoorOpen = CFrame.new(0, 13.2, 36.2) * CFrame.Angles(math.rad(90), 0, 0),
 	sideDoor = CFrame.new(5.35, 8.5, 22), sideDoorOpen = CFrame.new(5.6, 8.5, 26), sideStep = CFrame.new(5.35, 4.5, 22),

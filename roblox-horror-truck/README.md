@@ -81,7 +81,7 @@ Every second or third house hides a chest: behind furniture, under the stairs, u
 
 ## Icon, thumbnails and publishing
 
-`art/` holds the icon (512 x 512) and four thumbnails (1920 x 1080). They are made for the store page and are not used in the game.
+`art/` holds the icon (512 x 512), a second icon to test against it (`icon_b.png`), the first one (`icon_old.png`) and six thumbnails (1920 x 1080). They are made for the store page and are not used in the game.
 
 `tools/publish.py <place id>` saves `LastHaul.rbxlx` as a new version of an experience that already exists, and `--live` publishes it. Upload the sounds and rebuild the place file first, or the game is silent.
 

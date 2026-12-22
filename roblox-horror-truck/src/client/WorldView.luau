@@ -372,7 +372,7 @@ function WorldView.update(dt: number)
 		local veil = g.props.veil
 		if veil then
 			local inside = Mood.cave > 0.5
-			veil.Material = if inside then Enum.Material.Neon else Enum.Material.SmoothPlastic
+			veil.Material = Enum.Material.Neon -- black neon stays black in the headlights
 			veil.Color = if inside then Color3.fromRGB(190, 203, 218) else Color3.new(0, 0, 0)
 			veil.Transparency = if inside then 1 - (Mood.cave * 2 - 1) * lit else Mood.cave * 2
 		end
