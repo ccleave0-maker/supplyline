@@ -247,7 +247,7 @@ describe('clear-records', () => {
   });
 
   it('run: records go, set-up stays, numbering continues from the settings, backup and one audit entry', async () => {
-    const poPdf = await db.fileAsset.findFirstOrThrow({ where: { organizationId: b.org.id, kind: { notIn: ['LOGO', 'BACKGROUND'] }, id: { notIn: [b.pstFileId, b.installerFileId] } } });
+    const poPdf = await db.fileAsset.findFirstOrThrow({ where: { organizationId: b.org.id, kind: 'PO_PDF' } });
     // What the task's row says straight after the commit (as a server stopping there would leave it).
     onOpsTaskCommittedForTests(async () => {
       atCommit = (await row(`ops-task:clear-records:run:${runToken}`))!;
