@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { usePlatform } from '@supplyline/platform';
 import { contrastRatio, readableTextOn } from '../domain/color';
 import { EMAIL_RECIPIENT_KINDS, EMAIL_RECIPIENT_LABELS, type BrandingImageKind, type CompanyDetail, type EmailRecipientKind, ROLES, ROLE_LABELS, type Role } from '../models';
@@ -53,19 +53,28 @@ export function CompanyEditScreen() {
   const [form, setForm] = useState({ name: '', code: '', themeColor: '#E8701A' });
   const [priceRoles, setPriceRoles] = useState<Role[]>(['ADMIN', 'PROCUREMENT']);
   const [loadError, setLoadError] = useState<unknown>(null);
+  // The company this page shows right now; a slow answer for a company we've left is ignored.
+  const shownId = useRef(id);
+  shownId.current = id;
 
   const load = async () => {
-    if (!id) return;
+    const forId = id;
+    if (!forId) return;
     try {
-      const d = await api.companies.get(id);
+      const d = await api.companies.get(forId);
+      if (shownId.current !== forId) return;
       setDetail(d);
       setForm({ name: d.name, code: d.code, themeColor: d.themeColor });
       setPriceRoles(d.priceRoles);
     } catch (e) {
-      setLoadError(e);
+      if (shownId.current === forId) setLoadError(e);
     }
   };
   useEffect(() => {
+    // Opening another company: clear the previous one first, so its name and colour never
+    // show under the new company's address while it loads.
+    setDetail(null);
+    setLoadError(null);
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, id]);
