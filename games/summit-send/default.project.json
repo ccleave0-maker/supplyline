@@ -1,0 +1,14 @@
+{
+  "name": "SummitSend",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": { "Shared": { "$path": "src/shared" }, "AssetPack": { "$path": "src/data/assets" }, "Packs": { "$className": "Folder" } },
+    "ServerStorage": { "Packs": { "$path": "src/data/packs" } },
+    "ServerScriptService": { "Server": { "$path": "src/server" } },
+    "StarterPlayer": { "StarterPlayerScripts": { "Client": { "$path": "src/client" } } },
+    "Players": { "$properties": { "CharacterAutoLoads": false } },
+    "Workspace": { "$properties": { "StreamingEnabled": false, "Gravity": 60 } },
+    "Lighting": { "$properties": { "LightingStyle": "Realistic", "PrioritizeLightingQuality": true } },
+    "SoundService": { "$properties": { "RespectFilteringEnabled": true } }
+  }
+}

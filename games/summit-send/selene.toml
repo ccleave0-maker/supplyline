@@ -1,0 +1,6 @@
+std = "roblox-min"
+exclude = ["src/shared/Generated/**"]
+[lints]
+multiple_statements = "allow"
+mixed_table = "allow"
+shadowing = "allow"
