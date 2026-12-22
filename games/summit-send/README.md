@@ -23,16 +23,30 @@ next lift pass.
 | Retry the run (on the snow) | R | D-pad down | button on screen |
 | Look around | hold the right mouse button | right stick | |
 
+## How you progress
+Every run pays coins for the trail, your medal, style points, clean riding and the golden flakes you find; steeper mountains pay more.
+Coins buy skis, boards, helmets, goggles, clothes, spray colours, upgrades and lift passes. A lift pass goes on sale once all four goals
+of the mountain before it are done. Coins are game money only: nothing here costs Robux.
+
 ## The ten mountains, in unlock order
 Deer Valley, Niseko, Courchevel, Val Thorens, Kitzbühel, Whistler, Zermatt, Verbier, Jackson Hole, Chamonix.
 
 ## Rebuild from source
-Code: `rojo build -o SummitSend.rbxl`. Tests: `lune run tests/run.luau`.
+Code: `rojo build -o SummitSend.rbxl`. Tests: `lune run tests/run.luau [area]`; the `boot` area starts the built place file with a stand-in
+player and rides it (`BOOT_MOUNTAINS=all` loads all ten).
+Pictures: `python pipeline/render_preview.py` and `render_hero.py` shoot Blender stills of the same data the game loads.
 Mountains and models (Python 3.13 with `bpy numpy scipy pillow rasterio mgrs zstandard duckdb requests`; set `SEND_CACHE` to an empty folder):
 
     python pipeline/fetch_osm.py && python pipeline/select_trails.py && python pipeline/fetch_cover.py && python pipeline/fetch_satellite.py
     python pipeline/build_trees.py && python pipeline/build_assets.py && python pipeline/build_snow.py
     PYTHON=python pipeline/build_all.sh && python pipeline/export_luau.py
+
+`build_assets.py` also writes `assets/props.blend` (every model, to open in Blender) and `assets/SummitSend_Props.glb`. The GLB is not in git. If
+the mesh API is not an option, import it in Studio and put its MeshParts in `ReplicatedStorage.ImportedAssets`; the game uses them first.
+
+## Not yet checked in Roblox Studio
+This was built and tested outside Studio. Look at these first: how the ground meets the scenery, snow brightness, frame rate on a phone,
+touch and gamepad input, and sounds (they use Roblox's built-in files).
 
 How the code fits together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

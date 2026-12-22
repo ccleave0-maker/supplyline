@@ -44,7 +44,7 @@ def grains(sc, P, R, D=None, stretch=None):
     """Snow crystals as small lumps: centres, radii, and a direction to smear them along."""
     r = np.random.default_rng(len(P)); V0, F0 = A.ico(1 if len(P) < 900 else 0); n = len(V0); V = np.repeat(V0[None], len(P), 0) * r.uniform(.72, 1.25, (len(P), n, 1)) * R[:, None, None]
     if D is not None: d = A.unit(D); V += (V * d[:, None]).sum(-1, keepdims=True) * d[:, None] * (stretch[:, None, None] - 1)
-    V = (V + P[:, None]).reshape(-1, 3); F = (np.array(F0)[None] + np.arange(len(P))[:, None, None] * n).reshape(-1, 3); me = bpy.data.meshes.new('g'); me.vertices.add(len(V)); me.vertices.foreach_set('co', V.astype(np.float32).ravel()); me.loops.add(F.size); me.loops.foreach_set('vertex_index', F.astype(np.int32).ravel()); me.polygons.add(len(F)); me.polygons.foreach_set('loop_start', np.arange(0, F.size, 3, dtype=np.int32)); me.update(calc_edges=True)
+    V = (V + P[:, None]).reshape(-1, 3); F = (np.array(F0)[None] + np.arange(len(P))[:, None, None] * n).reshape(-1, 3); me = bpy.data.meshes.new('g'); me.vertices.add(len(V)); me.vertices.foreach_set('co', V.astype(np.float32).ravel()); me.loops.add(F.size); me.loops.foreach_set('vertex_index', F.astype(np.int32).ravel()); me.polygons.add(len(F)); me.polygons.foreach_set('loop_start', np.arange(0, F.size, 3, dtype=np.int32)); me.update(calc_edges=True); me.polygons.foreach_set('use_smooth', np.ones(len(F), bool))
     mt = bpy.data.materials.new('snow'); mt.use_nodes = True; b = mt.node_tree.nodes['Principled BSDF']; b.inputs['Base Color'].default_value = (.95, .97, 1, 1); b.inputs['Roughness'].default_value = .5; b.inputs['Subsurface Weight'].default_value = .0; b.inputs['Emission Color'].default_value = (.8, .88, 1, 1); b.inputs['Emission Strength'].default_value = .22; me.materials.append(mt); ob = bpy.data.objects.new('g', me); sc.collection.objects.link(ob)
 
 def shoot(sc):
@@ -55,8 +55,8 @@ def puff(i):
     def dens(n, p):
         q = n.v('ADD', p, n.v('SCALE', n.v('SUBTRACT', n.new('TexNoise', p, 3.1 * i, 1.7, 3., .5, noise_dimensions='4D').outputs[1], (.5, .5, .5)), None, None, .55)); d = None      # billowing balls of dust ...
         for x, y, z, rad in lump: e = n.m('SUBTRACT', 1., n.m('DIVIDE', n.new('VectorMath', q, (x, y, z), operation='DISTANCE').outputs[1], rad * 1.3)); d = e if d is None else n.m('SMOOTH_MAX', d, e, .22)
-        f = n.noise(q, 7.7 * i + 1, 3.4, 7, .66, .5); d = n.m('ADD', d, n.m('MULTIPLY', n.m('SUBTRACT', f, .52), 2.0)); w = n.noise(q, 2.2 * i, 11., 5, .7); d = n.m('MULTIPLY', n.step(.0, .75, d), n.m('ADD', .35, n.m('MULTIPLY', w, 1.3)))      # ... torn open by turbulence
-        far = n.new('VectorMath', p, operation='LENGTH').outputs[1]; return n.m('MULTIPLY', n.m('MULTIPLY', d, n.step(.98, .66, far)), (7.5, 5, 6.4, 3.6, 9, 2.8)[i])
+        f = n.noise(q, 7.7 * i + 1, 3.4, 7, .66, .5); d = n.m('ADD', d, n.m('MULTIPLY', n.m('SUBTRACT', f, .52), 2.7)); w = n.noise(q, 2.2 * i, 11., 5, .7); d = n.m('MULTIPLY', n.step(.0, .75, d), n.m('ADD', .35, n.m('MULTIPLY', w, 1.3)))      # ... torn open by turbulence
+        far = n.new('VectorMath', p, operation='LENGTH').outputs[1]; return n.m('MULTIPLY', n.m('MULTIPLY', d, n.step(.98, .66, far)), (4.2, 2.8, 3.6, 2.1, 5.4, 1.6)[i])
     cloud(sc, dens); m = 2600; L = np.array(lump)[r.integers(0, len(lump), m)]; P = L[:, :3] + A.unit(r.normal(size=(m, 3))) * L[:, 3:] * np.abs(r.normal(.95, .30, m))[:, None]; P = P[np.hypot(P[:, 0], P[:, 2]) < r.uniform(.55, .97, m)]; grains(sc, P, np.exp(r.normal(-5.9, .42, len(P)))); return shoot(sc)
 
 def spray(i):
@@ -70,9 +70,9 @@ def spray(i):
     grains(sc, np.c_[2 * t - 1, r.uniform(-.42, .38, m), z][ok], (np.exp(r.normal(-6.05, .5, m)) * (1.15 - .4 * t))[ok], D[ok], r.uniform(1.3, 4.2, m)[ok]); return shoot(sc)
 
 def flying(i):
-    k = i - 10; r = np.random.default_rng(120 + i); sc = scene(48); m = (260, 90, 520)[k]; a = r.uniform(0, A.TAU, m); q = np.sqrt(r.random(m)) * .86; P = np.c_[np.cos(a) * q, r.uniform(-.5, .5, m), np.sin(a) * q]
+    k = i - 10; r = np.random.default_rng(120 + i); sc = scene(48); m = (260, 90, 520)[k]; a = r.uniform(0, A.TAU, m); q = np.abs(r.normal(0, .44, m)) + .06 * r.random(m); q = np.where(q > .9, r.uniform(.2, .9, m), q); P = np.c_[np.cos(a) * q, r.uniform(-.5, .5, m), np.sin(a) * q]
     if k == 2: P[:, 2] *= .62; grains(sc, P, np.exp(r.normal(-5.0, .45, m)), np.c_[np.ones(m), np.zeros(m), P[:, 2] * .5], r.uniform(1.5, 5, m))
-    else: grains(sc, P, np.exp(r.normal((-4.55, -3.75)[k], .42, m)))
+    else: grains(sc, P, np.exp(r.normal((-4.55, -3.85)[k], .42, m) - .5 * q))
     return shoot(sc)
 
 def radial(): y, x = np.mgrid[0:C, 0:C]; x, y = (x + .5) / C * 2 - 1, 1 - (y + .5) / C * 2; return x, y, np.hypot(x, y)

@@ -11,11 +11,10 @@ RiderView.__index = RiderView
 type Handle = { model: Model, parts: { { part: BasePart, offset: CFrame } } }
 type Piece = { key: string, handle: Handle }
 export type RiderView = typeof(setmetatable({} :: {
-	look: Types.Look, mark: string, pieces: { Piece }, parts: { BasePart }, frames: { CFrame },
+	light: boolean, look: Types.Look, mark: string, pieces: { Piece }, parts: { BasePart }, frames: { CFrame },
 	lift: number, tick: number, shown: boolean, name: string?, tag: BillboardGui?,
 }, RiderView))
 
-local DARK = Color3.fromRGB(30, 32, 38)
 local folder: Folder? = nil
 local function home(): Folder
 	if folder and folder.Parent then return folder end
@@ -47,29 +46,28 @@ local function mark(l: Types.Look): string
 	return table.concat(s, "|")
 end
 
--- What each clothing segment is dyed with: a two-tone jacket, plain pants, dark neck warmer.
+-- Main colour of each clothing segment; the panels, cuffs and gloves take the accent colour.
 local function dye(model: string, l: Types.Look): Color3?
-	if model == "Rider_Torso" or model == "Rider_Forearm" then return l.jacket end
-	if model == "Rider_UpperArm" or model == "Rider_Hand" then return l.accent end
 	if model == "Rider_Pelvis" or model == "Rider_Thigh" or model == "Rider_Shin" then return l.pants end
-	return if model == "Rider_Head" then DARK else nil
+	return if string.sub(model, 1, 6) == "Rider_" then l.jacket else nil
 end
 
-function RiderView.new(look: Types.Look): RiderView
-	local self = setmetatable({ look = look, mark = "", pieces = {}, parts = {}, frames = {}, lift = 0, tick = 0, shown = true, name = nil, tag = nil }, RiderView) :: any
+-- light: the simplified copy, for riders that are not close to the camera (a full one has about 40,000 triangles).
+function RiderView.new(look: Types.Look, light: boolean?): RiderView
+	local self = setmetatable({ light = light == true, look = look, mark = "", pieces = {}, parts = {}, frames = {}, lift = 0, tick = 0, shown = true, name = nil, tag = nil }, RiderView) :: any
 	self:setLook(look)
 	return self
 end
 
 function RiderView.setLook(self: RiderView, look: Types.Look)
-	local m = mark(look)
+	local m = mark(look) .. tostring(self.light)
 	self.look = look
 	if m == self.mark then return end
 	self.mark = m
 	for _, p in self.pieces do p.handle.model:Destroy() end
 	self.pieces, self.tag = {}, nil
 	local function add(key: string, asset: string, tint: Color3?)
-		local h = Assets.make(asset, tint) :: Handle
+		local h = Assets.make(if self.light and Assets.has(asset .. "_Far") then asset .. "_Far" else asset, tint, look.accent) :: Handle
 		h.model.Name = key
 		h.model.Parent = if self.shown then home() else nil
 		table.insert(self.pieces, { key = key, handle = h })
@@ -78,6 +76,12 @@ function RiderView.setLook(self: RiderView, look: Types.Look)
 	add("Rider_Head", look.helmet, look.helmetColor)
 	add("Rider_Head", look.goggles, look.lens)
 	if self.name then self:setName(self.name) end
+end
+
+function RiderView.setLight(self: RiderView, light: boolean)
+	if light == self.light then return end
+	self.light = light
+	self:setLook(self.look)
 end
 
 function RiderView.setName(self: RiderView, name: string?)

@@ -20,7 +20,9 @@ local function loader(H, env, cache)
 				table.insert(values, v)
 			end
 		end
-		local fn = luau.load("local " .. table.concat(names, ",") .. " = ... " .. fs.readFile(file), { debugName = file, codegenEnabled = not process.env.SEND_SLOW })
+		-- the stand-in workspace is a table, its Root is the real instance models go into
+		local source = string.gsub(fs.readFile(file), "%.Parent = workspace\n", if env.workspace.Root then ".Parent = workspace.Root\n" else "%0")
+		local fn = luau.load("local " .. table.concat(names, ",") .. " = ... " .. source, { debugName = file, codegenEnabled = not process.env.SEND_SLOW })
 		cache[path] = fn(table.unpack(values, 1, #names))
 		return cache[path]
 	end
@@ -29,8 +31,6 @@ end
 
 -- A stand-in for the engine: the mesh, image and terrain calls check their arguments the way Roblox documents them,
 -- and remember what was built. off = true behaves like an experience without "Allow Mesh / Image APIs".
-local active
-local registered = false
 local function engine(H, off)
 	local Enum, Instance, Vector3 = roblox.Enum, roblox.Instance, roblox.Vector3
 	local E = { meshes = 0, tris = 0, images = 0, pixels = 0, live = 0, chunks = {}, writes = 0, writeTime = 0, moved = 0, warnings = {}, cleared = 0, put = {}, offset = 0.7 }
@@ -122,38 +122,35 @@ local function engine(H, off)
 
 	local game = Instance.new("DataModel")
 	E.workspace = game:GetService("Workspace")
-	local terrain = Instance.new("Terrain")
-	terrain.Parent = E.workspace
+	-- plain tables with the few methods the game calls, so nothing is registered for the other test areas
 	local function key(r) local p = r.CFrame.Position - r.Size / 2; return p.X .. "," .. p.Z end
-	active = E
-	if not registered then
-		registered = true
-		local on = roblox.implementMethod
-		on("Terrain", "Clear", function() active.chunks = {}; active.cleared += 1 end)
-		on("Terrain", "WriteVoxels", function(_, r, res, mats, occ)
-			local s, p = r.Size / 4, r.CFrame.Position - r.Size / 2
-			assert(res == 4 and p.X % 4 == 0 and p.Y % 4 == 0 and p.Z % 4 == 0, "region is off the voxel grid")
-			assert(s.X * s.Y * s.Z <= 4194304 and #mats == s.X and #occ == s.X)
-			for i, plane in mats do
-				assert(#plane == s.Y and #occ[i] == s.Y)
-				for j, row in plane do assert(#row == s.Z and #occ[i][j] == s.Z) end
-			end
-			assert(not active.chunks[key(r)], "wrote the same square twice")
-			active.writes += 1
-			active.chunks[key(r)] = { lo = p, size = s, mats = mats, occ = occ }
-		end)
-		on("Terrain", "FillRegion", function(_, r, _, m)
-			local c = active.chunks[key(r)]
-			assert(m == Enum.Material.Air and c and (c.size * 4 - r.Size).Magnitude < 0.01, "must remove exactly what was written")
-			active.chunks[key(r)] = nil
-		end)
-		on("Workspace", "BulkMoveTo", function(_, parts, frames) assert(#parts == #frames); active.moved += #parts end)
-		-- the visible surface sits a little above the voxel sum, as a real engine might round it
-		on("Workspace", "Raycast", function(_, from, dir)
-			local h = active.top(from.X, from.Z)
-			if not h or h > from.Y or h < from.Y + dir.Y then return nil end
-			return { Position = Vector3.new(from.X, h, from.Z) }
-		end)
+	local terrain, colors = {}, {}
+	E.colors = colors
+	function terrain:SetMaterialColor(m, c) colors[m.Name] = c end
+	function terrain:Clear() E.chunks = {}; E.cleared += 1 end
+	function terrain:WriteVoxels(r, res, mats, occ)
+		local s, p = r.Size / 4, r.CFrame.Position - r.Size / 2
+		assert(res == 4 and p.X % 4 == 0 and p.Y % 4 == 0 and p.Z % 4 == 0, "region is off the voxel grid")
+		assert(s.X * s.Y * s.Z <= 4194304 and #mats == s.X and #occ == s.X)
+		for i, plane in mats do
+			assert(#plane == s.Y and #occ[i] == s.Y)
+			for j, row in plane do assert(#row == s.Z and #occ[i][j] == s.Z) end
+		end
+		assert(not E.chunks[key(r)], "wrote the same square twice")
+		E.writes += 1
+		E.chunks[key(r)] = { lo = p, size = s, mats = mats, occ = occ }
+	end
+	function terrain:FillRegion(r, _, m)
+		local c = E.chunks[key(r)]
+		assert(m == Enum.Material.Air and c and (c.size * 4 - r.Size).Magnitude < 0.01, "must remove exactly what was written")
+		E.chunks[key(r)] = nil
+	end
+	local ws = { Terrain = terrain, Root = E.workspace }
+	function ws:BulkMoveTo(parts, frames) assert(#parts == #frames); E.moved += #parts end
+	function ws:Raycast(from, dir)
+		local h = E.top(from.X, from.Z)
+		if not h or h > from.Y or h < from.Y + dir.Y then return nil end
+		return { Position = Vector3.new(from.X, h, from.Z) }
 	end
 
 	-- top of the snow at (x, z) as the voxels have it, and its material
@@ -180,7 +177,7 @@ local function engine(H, off)
 	local store = {}
 	services.ReplicatedStorage = { Shared = H.node("src/shared"), WaitForChild = function(_, n) return store[n] or H.node("src/shared") end, FindFirstChild = function(_, n) return store[n] end }
 	env.game = { GetService = function(_, n) return services[n] or error("no service " .. n) end }
-	env.workspace, env.Content = E.workspace, { fromObject = function(o) return { object = o } end }
+	env.workspace, env.Content = ws, { fromObject = function(o) return { object = o } end }
 	env.RaycastParams = { new = function() return {} end }
 	env.warn = function(m) table.insert(E.warnings, m) end
 	E.store, E.cache, E.run = store, {}, nil
@@ -357,7 +354,7 @@ return function(H)
 		end
 		print(string.format("        %d columns, average error %.2f studs, worst %.2f, thinnest %.0f studs", count, sum / count, worst, thin))
 		assert(count > 1500 and sum / count < 0.5 and worst < 4 and thin >= 31)
-		local c = E.workspace.Terrain:GetMaterialColor(roblox.Enum.Material.Snow)
+		local c = E.colors.Snow
 		near(c.R * 255, meta.snow[1], 1.01, "snow takes the photo's colour")
 	end)
 	H.test("the plain copy under the snow never pokes through and closes the middle", function()
@@ -464,7 +461,7 @@ return function(H)
 		for _ in w.woods.near do n += 1 end
 		assert(n <= 48)
 		w:destroy()
-		assert(E.cleared == 1 and next(E.chunks) == nil and #E.workspace:GetChildren() == 1)
+		assert(E.cleared == 1 and next(E.chunks) == nil and #E.workspace:GetChildren() == 0)
 	end)
 	H.test("changing your mind while loading: only the last mountain is built", function()
 		local got = {}

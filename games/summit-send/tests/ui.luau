@@ -532,6 +532,11 @@ return function(H)
 	end)
 
 	local defs = process.env.SEND_API -- path of globalTypes.d.luau from luau-lsp
+	H.test("ui: nothing sets a property that Roblox keeps from game scripts", function()
+		for class, names in { Path2D = { "Transparency", "SelectedControlPoint" }, Frame = {}, TextLabel = { "LocalizedText" } } do
+			for _, k in names do assert(not (used[class] and used[class][k] ~= nil), `{class}.{k} cannot be written by a game script`) end
+		end
+	end)
 	if defs and fs.isFile(defs) then
 		H.test("ui: every property set exists on the real class", function()
 			local classes, current = {}, nil

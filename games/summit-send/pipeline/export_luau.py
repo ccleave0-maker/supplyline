@@ -106,7 +106,9 @@ def pack(mid):
 # ---------------------------------------------------------------- props and trees
 unit = lambda v: v / (np.linalg.norm(v, axis=-1, keepdims=True) + 1e-9)
 FAR = dict(Rock_A=130, Rock_B=130, Rock_C=130, Kicker_1=200, Kicker_2=200, Kicker_3=200, Rail=140, StartGate=900, FinishGate=900, PisteMarker=60, TrailSign=120, Net=40, LiftTower=420, LiftStation=900,
-           Chair=220, Gondola=260, Lodge=2600, Cabin=1500, SnowGun=220, Snowcat=800)      # triangles of the copy seen from far away
+           Chair=220, Gondola=260, Lodge=2600, Cabin=1500, SnowGun=220, Snowcat=800,      # triangles of the copy seen from far away
+           Rider_Torso=1000, Rider_Pelvis=350, Rider_Thigh=280, Rider_Shin=260, Rider_UpperArm=240, Rider_Forearm=200, Rider_Hand=220, Rider_Head=300, Pole=70,
+           **{f'Helmet_{i}': 380 for i in range(1, 6)}, **{f'Goggles_{i}': 200 for i in range(1, 5)}, **{f'Ski_{i}': 420 for i in range(1, 8)}, **{f'Board_{i}': 620 for i in range(1, 8)})      # and of other players' riders
 def far(name, parts):
     """One simplified mesh with everything painted on (one more for the pieces recoloured in game). parts: (info, positions, triangles, colours, normals)."""
     import bpy
@@ -135,7 +137,7 @@ def assets():
             for p in parts:
                 nv, nt, o = p['nv'], p['nt'], p['o']; q = np.frombuffer(raw, '<u2', 3 * nv, o).reshape(-1, 3) / 65535; o += 6 * nv; nr = np.frombuffer(raw, np.int8, 3 * nv, o).reshape(-1, 3) / 127; o += 3 * nv; uv = np.frombuffer(raw, '<u2', 2 * nv, o).reshape(-1, 2) / 65535; o += 4 * nv
                 col = np.frombuffer(raw, np.uint8, 3 * nv, o).reshape(-1, 3); o += 3 * nv; tri = np.frombuffer(raw, '<u2', 3 * nt, o).reshape(-1, 3).astype(np.int64); P = np.array(p['lo']) + q * np.array(p['sz']); u = p.get('uv') or [0, 0, 1, 1]; plain = bool((col == col[0]).all())
-                h, b = pack_mesh(P, nr, tri, np.array(u[:2]) + uv * np.array(u[2:]), None if plain else col, sort=False); h |= {k: p[k] for k in ('m', 'tex', 'alpha', 'two', 'tint', 'refl', 'trans') if p.get(k)}; h |= dict(c=col[0].tolist() if plain else [255, 255, 255], avg=col.mean(0).round().astype(int).tolist(), o=off); A[name].append(h); blob.append(b); off += len(b); keep.append((p, P, tri, col, nr))
+                h, b = pack_mesh(P, nr, tri, np.array(u[:2]) + uv * np.array(u[2:]), None if plain else col, sort=False); h |= {k: p[k] for k in ('m', 'tex', 'alpha', 'two', 'tint', 'refl', 'trans') if p.get(k)}; h |= dict(c=col[0].tolist() if plain else [255, 255, 255], avg=col.mean(0).round().astype(int).tolist(), o=off); A[name].append(h); blob.append(b); off += len(b); keep.append((p, P, tri, col if not p.get('tex') or f"tex_{p['tex']}" not in d.files else (lambda T, w: (col * (T[np.clip((w[:, 1] * T.shape[0]).astype(int), 0, T.shape[0] - 1), np.clip((w[:, 0] * T.shape[1]).astype(int), 0, T.shape[1] - 1), :3] / 255.)).astype(np.uint8))(d[f"tex_{p['tex']}"], np.array(u[:2]) + uv * np.array(u[2:])), nr))
             if name in FAR:
                 A[name + '_Far'] = []
                 for tint, P, nr, tri, col in far(name, keep): h, b = pack_mesh(P, nr, tri, None, col, sort=False); A[name + '_Far'].append(h | dict(m='SmoothPlastic', c=[255] * 3, avg=col.mean(0).round().astype(int).tolist(), o=off) | (dict(tint=tint) if tint else {})); blob.append(b); off += len(b)

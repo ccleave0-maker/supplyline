@@ -293,15 +293,19 @@ local function step(dt: number)
 			remotes.State:FireServer(Packet.encode(s))
 		end
 	end
-	local eye = cam.CFrame.Position
+	local eye, full = cam.CFrame.Position, 0
 	for slot, o in others do
 		local p = if o.mountain == world.id then playback(o, now) else nil
 		if p then
 			local far = (p.pos - eye).Magnitude
 			if not o.view then
-				o.view = RiderView.new(o.look)
+				o.view = RiderView.new(o.look, true)
 				o.view:setName(o.name)
 			end
+			-- the full model for the three nearest at most
+			local close = far < (if o.view.light then 38 else 50) and full < 3
+			if close then full += 1 end
+			o.view:setLight(not close)
 			o.view:update(p, dt, if far < 160 then 1 elseif far < 700 then 0.5 else 0)
 			if far < 500 then Effects.rider(slot, p, o.look, false, dt) end
 		elseif o.view then

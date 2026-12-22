@@ -1,18 +1,19 @@
 """Put a rider, poles, skis and the snow spray (dumped from the game's own Luau code) on the real mountain and shoot a still.
 render_hero.py <dump.json> <out.png> [width height samples] [jacket hex] [pants hex] [gear] """
-import json, sys
+import json, os, sys
+os.environ.setdefault('CLEAR', '96'); os.environ.setdefault('EXPOSE', '.72')
 import numpy as np, bpy
 from render_preview import *
 def hexc(s): return tuple(int(s[i:i + 2], 16) / 255 for i in (0, 2, 4))
 def card_mat(props, a, cell):
-    m = bpy.data.materials.new('card'); m.use_nodes = True; t = m.node_tree; L = t.links; out = t.nodes['Material Output']; t.nodes.remove(t.nodes['Principled BSDF']); x = t.nodes.new('ShaderNodeTexImage'); x.image = props.tex['snow']; d = t.nodes.new('ShaderNodeBsdfDiffuse'); d.inputs[0].default_value = (.95, .97, 1, 1); tl = t.nodes.new('ShaderNodeBsdfTranslucent'); tl.inputs[0].default_value = (.95, .97, 1, 1)
-    e = t.nodes.new('ShaderNodeEmission'); e.inputs[0].default_value = (.8, .88, 1, 1); e.inputs[1].default_value = .35; s = t.nodes.new('ShaderNodeAddShader'); s2 = t.nodes.new('ShaderNodeAddShader'); L.new(d.outputs[0], s.inputs[0]); L.new(tl.outputs[0], s.inputs[1]); L.new(s.outputs[0], s2.inputs[0]); L.new(e.outputs[0], s2.inputs[1])
-    tr = t.nodes.new('ShaderNodeBsdfTransparent'); mx = t.nodes.new('ShaderNodeMixShader'); mu = t.nodes.new('ShaderNodeMath'); mu.operation = 'MULTIPLY'; mu.inputs[1].default_value = a; L.new(x.outputs[1], mu.inputs[0]); L.new(mu.outputs[0], mx.inputs[0]); L.new(tr.outputs[0], mx.inputs[1]); L.new(s2.outputs[0], mx.inputs[2]); L.new(mx.outputs[0], out.inputs[0]); return m
+    m = bpy.data.materials.new('card'); m.use_nodes = True; t = m.node_tree; L = t.links; out = t.nodes['Material Output']; t.nodes.remove(t.nodes['Principled BSDF']); x = t.nodes.new('ShaderNodeTexImage'); x.image = props.tex['snow']; d = t.nodes.new('ShaderNodeBsdfDiffuse'); d.inputs[0].default_value = (1, 1, 1, 1); tl = t.nodes.new('ShaderNodeBsdfTranslucent'); tl.inputs[0].default_value = (1, 1, 1, 1)
+    e = t.nodes.new('ShaderNodeEmission'); e.inputs[0].default_value = (.8, .88, 1, 1); e.inputs[1].default_value = .3; s = t.nodes.new('ShaderNodeMixShader'); s.inputs[0].default_value = .5; s2 = t.nodes.new('ShaderNodeAddShader'); L.new(d.outputs[0], s.inputs[1]); L.new(tl.outputs[0], s.inputs[2]); L.new(s.outputs[0], s2.inputs[0]); L.new(e.outputs[0], s2.inputs[1])
+    tr = t.nodes.new('ShaderNodeBsdfTransparent'); mx = t.nodes.new('ShaderNodeMixShader'); mu = t.nodes.new('ShaderNodeMath'); mu.operation = 'MULTIPLY'; mu.inputs[1].default_value = a; L.new(x.outputs[0], d.inputs[0]); L.new(x.outputs[0], tl.inputs[0]); L.new(x.outputs[1], mu.inputs[0]); L.new(mu.outputs[0], mx.inputs[0]); L.new(tr.outputs[0], mx.inputs[1]); L.new(s2.outputs[0], mx.inputs[2]); L.new(mx.outputs[0], out.inputs[0]); return m
 def add_dump(sc, d, props, jacket, pants, accent, gear, helmet='Helmet_2', goggles='Goggles_2'):
     for k, r in d['rider'].items():
         n = r['model']; n = gear if n == 'Gear' else n
         if n not in props.head: print('missing', n); continue
-        tint = pants if n in ('Rider_Pelvis', 'Rider_Thigh', 'Rider_Shin') else accent if n in ('Rider_Hand',) else jacket if n.startswith('Rider_') and n != 'Rider_Head' else (.12, .125, .15) if n == 'Rider_Head' else None; props.place(n, r['cf'], tint)
+        props.place(n, r['cf'], pants if n in ('Rider_Pelvis', 'Rider_Thigh', 'Rider_Shin') else jacket if n.startswith('Rider_') else None, accent=accent)
         if n == 'Rider_Head': props.place(helmet, r['cf'], accent); props.place(goggles, r['cf'], (.95, .5, .12))
     if 'snow' not in props.tex: return
     for i, c in enumerate(d['cards']):

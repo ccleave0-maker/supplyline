@@ -68,8 +68,8 @@ class Props:
     """Everything build_assets.py exported, ready to be placed with a Roblox CFrame (12 numbers: position, then the 3 x 3 rotation by rows)."""
     def __init__(s):
         d = np.load(f'{D}/props.npz'); s.head = json.loads(str(d['head']))['assets']; s.blob = d['blob'].tobytes(); s.tex = {k[4:]: image(k, d[k]) for k in d.files if k.startswith('tex_')}; s.done = {}
-    def part(s, name, i, tint=None):
-        key = (name, i, tint); p = s.head[name][i]
+    def part(s, name, i, tint=None, accent=None):
+        p = s.head[name][i]; tint = accent if p.get('tint') == 2 else tint; key = (name, i, tint)
         if key in s.done: return s.done[key]
         o, n, t = p['o'], p['nv'], p['nt']; g = lambda ty, c: np.frombuffer(s.blob, ty, c, o)
         V = g('<u2', n * 3).reshape(-1, 3) / 65535 * np.array(p['sz']) + p['lo']; o += n * 6; N = g('i1', n * 3).reshape(-1, 3) / 127; o += n * 3; U = g('<u2', n * 2).reshape(-1, 2) / 65535 * np.array(p['uv'][2:]) + p['uv'][:2]; o += n * 4; C = g('u1', n * 3).reshape(-1, 3) / 255; o += n * 3; F = g('<u2', t * 3).reshape(-1, 3).astype(np.int32)
@@ -79,19 +79,19 @@ class Props:
             if p.get('alpha'): nt.links.new(x.outputs[1], b.inputs['Alpha'])
         if tint and p.get('tint'): mx = nt.nodes.new('ShaderNodeMix'); mx.data_type = 'RGBA'; mx.blend_type = 'MULTIPLY'; mx.inputs[0].default_value = 1; nt.links.new(src, mx.inputs[6]); mx.inputs[7].default_value = (*[q ** 2.2 for q in tint], 1); src = mx.outputs[2]
         nt.links.new(src, b.inputs['Base Color']); ob = mesh(f'{name}_{i}', V, F, U, N, m); c = ob.data.color_attributes.new('Col', 'FLOAT_COLOR', 'POINT'); c.data.foreach_set('color', np.c_[C ** 2.2, np.ones(n)].astype(np.float32).ravel()); s.done[key] = ob.data; bpy.data.objects.remove(ob); return s.done[key]
-    def place(s, name, cf, tint=None, size=1, offset=(0, 0, 0)):
+    def place(s, name, cf, tint=None, size=1, offset=(0, 0, 0), accent=None):
         p = np.array(cf[:3]) + offset; R = np.array(cf[3:]).reshape(3, 3) * size; B = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]]); M = np.eye(4); M[:3, :3] = B @ R @ B.T; M[:3, 3] = B @ p     # Roblox axes -> Blender axes
-        for i in range(len(s.head[name])): o = bpy.data.objects.new(name, s.part(name, i, tint)); bpy.context.scene.collection.objects.link(o); o.matrix_world = Matrix(M.tolist())
+        for i in range(len(s.head[name])): o = bpy.data.objects.new(name, s.part(name, i, tint, accent)); bpy.context.scene.collection.objects.link(o); o.matrix_world = Matrix(M.tolist())
 def ground(H, x, z): return float(H[int(np.clip((z + HALF) / 8 + .5, 0, 640)), int(np.clip((x + HALF) / 8 + .5, 0, 640))])
 def shoot(sc, eye, target, fov, out, w=1280, h=720, samples=48, dof=None):
     c = bpy.data.cameras.new('c'); c.angle = math.radians(fov); c.clip_end = 40000; o = bpy.data.objects.new('c', c); sc.collection.objects.link(o); sc.camera = o; b = lambda v: Vector((v[0], -v[2], v[1])); o.location = b(eye); o.rotation_euler = (b(target) - b(eye)).to_track_quat('-Z', 'Y').to_euler()
     if dof: c.dof.use_dof = True; c.dof.focus_distance = dof[0]; c.dof.aperture_fstop = dof[1]
-    sc.render.engine = 'CYCLES'; sc.cycles.samples = samples; sc.cycles.use_denoising = False; sc.cycles.max_bounces = 4; sc.cycles.transparent_max_bounces = 16; sc.render.threads_mode = 'FIXED'; sc.render.threads = int(os.environ.get('THREADS', 3)); sc.render.resolution_x, sc.render.resolution_y = w, h
+    sc.render.engine = 'CYCLES'; sc.cycles.samples = samples; sc.cycles.use_denoising = 'DENOISE' in os.environ; sc.cycles.max_bounces = 4; sc.cycles.transparent_max_bounces = int(os.environ.get('CLEAR', 16)); sc.render.threads_mode = 'FIXED'; sc.render.threads = int(os.environ.get('THREADS', 3)); sc.render.resolution_x, sc.render.resolution_y = w, h
     sc.view_settings.view_transform = 'Standard'; sc.render.image_settings.media_type = 'MULTI_LAYER_IMAGE'; sc.render.image_settings.file_format = 'OPEN_EXR_MULTILAYER'; sc.render.image_settings.color_mode = 'RGBA'; f = f'{D}/_pv{os.getpid()}.exr'; sc.render.filepath = f; bpy.ops.render.render(write_still=True)
     import OpenEXR
     with OpenEXR.File(f, separate_channels=True) as e:
         ch = {k: v for p in e.parts for k, v in p.channels.items()}; g = lambda q: next(np.asarray(v.pixels, np.float32) for k, v in ch.items() if k.endswith(q)); rgb = np.stack([g('Combined.R'), g('Combined.G'), g('Combined.B')], -1); mist = g('Mist.Z')
-    os.remove(f); finish_png(np.nan_to_num(rgb), mist, out)
+    os.remove(f); finish_png(np.nan_to_num(rgb) * float(os.environ.get('EXPOSE', 1)), mist, out)
 def finish_png(rgb, mist, out, sun_dir=None):
     from PIL import Image; from scipy.ndimage import gaussian_filter
     k = np.clip(mist, 0, 1)[..., None] ** .85 * .5; c = rgb * (1 - k) + np.array([.52, .68, .95]) * k; hot = np.maximum(c - .92, 0); glow = np.stack([gaussian_filter(hot[..., i], 18) + .5 * gaussian_filter(hot[..., i], 60) for i in range(3)], -1); c = c * .92 + glow * .5

@@ -40,11 +40,11 @@ function Trails.nearest(list: { any }, x: number, z: number, reach: number): num
 	return bi
 end
 
-local function path(parent: any, pts: { Vector2 }, color: Color3, thickness: number, z: number, fade: number?): any
+local function path(parent: any, pts: { Vector2 }, color: Color3, thickness: number, z: number): any
 	local cp = {}
 	-- selene: allow(undefined_variable)
 	for i, p in pts do cp[i] = Path2DControlPoint.new(UDim2.fromOffset(p.X, p.Y)) end
-	local o = Kit.new("Path2D", { Name = "Line", Color3 = color, Thickness = thickness, Transparency = fade or 0, ZIndex = z, Parent = parent })
+	local o = Kit.new("Path2D", { Name = "Line", Color3 = color, Thickness = thickness, ZIndex = z, Parent = parent })
 	o:SetControlPoints(cp)
 	return o
 end
@@ -58,14 +58,14 @@ local function drawMap(ctx: any, parent: any, m: Metrics.Metrics, r: Metrics.Rec
 	local img = Kit.new("ImageLabel", { Name = "Photo", BackgroundTransparency = 1, Position = UDim2.fromOffset(o.X, o.Y), Size = UDim2.fromOffset(HALF * 2 * k, HALF * 2 * k), ScaleType = Enum.ScaleType.Stretch, ImageColor3 = Color3.fromRGB(178, 192, 210), Parent = f })
 	Photo.apply(img, ctx.mountain)
 	local layer = Kit.frame(f, rect(0, 0, r.w, r.h)); layer.Name = "Lines"
-	for _, l in lifts do path(layer, { to(l.a[1], l.a[2]), to(l.b[1], l.b[2]) }, Kit.ink, 1.5, 2, 0.35) end
+	for _, l in lifts do path(layer, { to(l.a[1], l.a[2]), to(l.b[1], l.b[2]) }, Kit.ink:Lerp(Color3.new(1, 1, 1), 0.3), 1.5, 2) end
 	local thick = if m.phone then 3 else 4 * m.k
 	for i, t in list do
 		local pts, step = {}, math.max(1, math.ceil(#t.path / 2 / 70))
 		for q = 0, #t.path / 2 - 1, step do table.insert(pts, to(t.path[q * 2 + 1], t.path[q * 2 + 2])) end
 		table.insert(pts, to(t.path[#t.path - 1], t.path[#t.path]))
 		local on = i == picked
-		path(layer, pts, Kit.white, thick + (if on then 5 else 2), if on then 5 else 3, if on then 0 else 0.25)
+		path(layer, pts, if on then Kit.white else Kit.white:Lerp(Color3.fromRGB(120, 138, 165), 0.35), thick + (if on then 5 else 2), if on then 5 else 3)
 		path(layer, pts, Kit.trailColor(region, t.diff), thick + (if on then 1 else 0), if on then 6 else 4)
 	end
 	for i, t in list do -- a numbered dot where each trail starts
