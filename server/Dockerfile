@@ -1,13 +1,13 @@
 # Portable server image: runs on Railway today, any Docker host (e.g. in Canada) later.
 # Build from the repository root:  docker build -f server/Dockerfile -t supplyline-server .
-FROM node:24-slim AS build
+FROM node:26-slim AS build
 WORKDIR /repo
 RUN npm i -g pnpm@12
 COPY . .
 RUN pnpm install --frozen-lockfile --filter @supplyline/server...
 RUN pnpm --filter @supplyline/server build
 
-FROM node:24-slim
+FROM node:26-slim
 WORKDIR /app
 # OpenSSL and the Prisma CLI apply database changes before each deploy:
 #   cd server && prisma migrate deploy --config prisma.deploy.config.mjs
