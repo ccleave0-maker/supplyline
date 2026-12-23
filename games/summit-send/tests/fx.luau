@@ -44,6 +44,7 @@ return function(H)
 	for _, n in { "Lighting", "SoundService", "ContentProvider" } do saved.services[n] = H.services[n] or false; H.services[n] = dm:GetService(n) end
 	local names, cardsMade = {}, 0
 	stub("src/client/Assets", {
+		simple = function() return false end,
 		make = function(name: string, tint: any)
 			names[name] = true
 			if string.match(name, "^Snow_") then cardsMade += 1 end
@@ -174,7 +175,7 @@ return function(H)
 			for i, id in IDS do
 				local want = Sky.sunVector(152 + i, Sky.elevation(id))
 				local e = Sky.elevation(id)
-				assert(e >= 24 and e <= 34)
+				assert(e >= 34 and e <= 44)
 				local clock, lat, miss = Sky.solveSun(want, engine(tilt))
 				assert(clock > 6 and clock < 18 and math.abs(lat) <= 90 and miss < 1, `{id} tilt {tilt} misses by {miss}`)
 			end
@@ -318,6 +319,34 @@ return function(H)
 		local fast, slow = A.mix(p), A.mix(rider({ vel = V(0, 0, 4), spray = 0 }))
 		assert(fast.rush[1] > slow.rush[1] and fast.carve[1] > slow.carve[1])
 		A.setVolume(0)
+	end)
+
+	H.test("thrown snow never hides your own rider", function()
+		local F = H.require("src/client/Effects")
+		local eyeAt, me = V(0, 6, -14), V(0, 0, 0)
+		assert(F.clearView(eyeAt, me, V(0, 3.8, -5), 3) < 0.2, "a cloud right in front of the rider stays thick")
+		assert(F.clearView(eyeAt, me, V(9, 3, -2), 3) == 1, "snow beside the rider fades")
+		assert(F.clearView(eyeAt, me, V(0, 3, 6), 3) == 1, "snow behind the rider fades")
+	end)
+	H.test("sounds: the right recording is picked, a wrong one never", function()
+		local L = H.require("src/shared/SoundLibrary")
+		local cue = {}
+		for _, c in L.CUES do cue[c.name] = c end
+		local function best(name, titles)
+			local list = {}
+			for i, t in titles do table.insert(list, { Id = tostring(i), Title = t, Duration = math.max(cue[name].min, 1) }) end
+			local r = L.rank(cue[name], list)
+			return r[1] and titles[r[1].id]
+		end
+		assert(best("carve", { "Jet Ski Pass By (SFX)", "Ski Lift Motor Hum", "Skiing Downhill Slide 2 (SFX)", "Snow Footsteps Walking" }) == "Skiing Downhill Slide 2 (SFX)")
+		assert(best("air", { "Wind Chimes Gentle", "Window Slam", "Blizzard Wind Howling Mountain (SFX)" }) == "Blizzard Wind Howling Mountain (SFX)")
+		assert(best("crash", { "Explosion Body Fall", "Man Scream Fall", "Body Fall On Dirt 3 (SFX)" }) == "Body Fall On Dirt 3 (SFX)")
+		assert(best("coin", { "Church Bell Toll", "Slot Machine Coins" }) == nil)
+		assert(L.publisher({ CreatorType = "User", CreatorTargetId = 1, Name = "Roblox" }) and L.publisher({ CreatorType = "User", CreatorTargetId = 77, Name = "ProSoundEffects" }))
+		assert(not L.publisher({ CreatorType = "Group", CreatorTargetId = 1, Name = "Roblox" }) and not L.publisher(nil))
+		for _, files in H.require("src/client/Audio").FILES do
+			for _, f in files do assert(not string.find(f, "explosion"), f) end
+		end
 	end)
 
 	for k, v in saved.cache do H.cache[k] = v or nil end

@@ -6,7 +6,9 @@ next lift pass.
 
 ## Open it
 1. Download `SummitSend.rbxl` and open it in Roblox Studio (File > Open from File).
-2. Press Play. The first load of a mountain builds it on your machine, so give it a few seconds.
+2. Press Play. The first load of a mountain builds it on your machine, so give it a few seconds. Before Play the workspace is empty.
+   If a note on screen says the detailed models are off, the place was saved to Roblox and needs the switch from step 3. Until then
+   the game shows simpler trees, riders and peaks made of plain parts.
 3. Before you publish: in Studio open Experience Settings > Security and turn on **Allow Mesh / Image APIs** (the detailed trees, riders
    and mountain photos need it in a published game; the account must be ID-verified and 13+). Also turn on
    **Enable Studio Access to API Services** if you want saves to work in Studio.
@@ -44,9 +46,14 @@ Mountains and models (Python 3.13 with `bpy numpy scipy pillow rasterio mgrs zst
 `build_assets.py` also writes `assets/props.blend` (every model, to open in Blender) and `assets/SummitSend_Props.glb`. The GLB is not in git. If
 the mesh API is not an option, import it in Studio and put its MeshParts in `ReplicatedStorage.ImportedAssets`; the game uses them first.
 
+## Sounds
+The game starts with the few sounds built into Roblox. The server then looks for real ski, wind and snow recordings in Roblox's free
+sound library and uses only ones that Roblox endorses or that Roblox or its library partner published. Each one it finds is listed in
+the Output window. To use your own, change the search words in `src/shared/SoundLibrary.luau`.
+
 ## Not yet checked in Roblox Studio
 This was built and tested outside Studio. Look at these first: how the ground meets the scenery, snow brightness, frame rate on a phone,
-touch and gamepad input, and sounds (they use Roblox's built-in files).
+touch and gamepad input, and which recordings the sound search picks.
 
 How the code fits together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

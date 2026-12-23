@@ -163,11 +163,12 @@ return function(H)
 	---------------------------------------------------------------- helpers
 	local calls = {}
 	local callbacks = {}
-	for _, n in { "travel", "unlock", "buy", "equip", "upgrade", "startRun", "freeRide", "retry", "quality", "volume" } do
+	for _, n in { "travel", "unlock", "buy", "equip", "upgrade", "startRun", "freeRide", "freeSki", "retry", "quality", "volume" } do
 		callbacks[n] = function(...) table.insert(calls, { n, ... }) end
 	end
 	callbacks.freeRide = function() table.insert(calls, { "freeRide" }); UI.close(); UI.showHud(true) end
 	callbacks.startRun = function(...) table.insert(calls, { "startRun", ... }); UI.close(); UI.showHud(true) end
+	callbacks.freeSki = function(...) table.insert(calls, { "freeSki", ... }); UI.close(); UI.showHud(true) end
 	callbacks.retry = function() table.insert(calls, { "retry" }); UI.close(); UI.showHud(true) end
 	local function last() return calls[#calls] or {} end
 	local function expect(...)
@@ -304,6 +305,7 @@ return function(H)
 
 	local ride = { vel = E.Vector3.new(20, -8, 24), pos = E.Vector3.new(0, 900, 0), air = false, combo = 2 }
 	local run = { active = true, mode = "slalom", trail = 1, name = "Gentianes - Tortin", time = 83.456, progress = 0.42, style = 12850, gates = 11, gatesTotal = 24, flakes = 3, flakesTotal = 8, offTrail = 4.2 }
+	local loose = { active = false, mode = "free", trail = 0, name = "Free Ski", time = 0, progress = 0, style = 0, gates = 0, gatesTotal = 0, flakes = 0, flakesTotal = 0, offTrail = 0 }
 	local result = { ok = true, total = 28450, medal = "silver", best = true, first = true, crown = false, time = 143.27, trail = 1, mode = "run", objectives = { "Win silver or better on Dave Murray Downhill" }, lines = {
 		{ label = "Run", coins = 9200 }, { label = "silver medal", coins = 3680 }, { label = "Style", coins = 7600 }, { label = "First time down", coins = 5520 }, { label = "Fresh trail", coins = 2450 },
 	} }
@@ -364,7 +366,11 @@ return function(H)
 		rawget(uis, "__p").PreferredInput = E.Enum.PreferredInput[d[3]]
 		uis:GetPropertyChangedSignal("PreferredInput"):Fire()
 		for _, g in playerGui:GetChildren() do g:GetPropertyChangedSignal("AbsoluteSize"):Fire() end
-		wait()
+		for _ = 1, 200 do -- a busy machine may take longer than one frame
+			wait()
+			local h = front():FindFirstChild("Hud")
+			if h and h.Size.X.Offset == d[1] and h.Size.Y.Offset == d[2] then break end
+		end
 	end
 	for _, d in devices do
 		local tag = string.format("%dx%d", d[1], d[2])
@@ -397,6 +403,8 @@ return function(H)
 				assert(t.Enabled, "touch controls hidden while riding"); table.insert(roots, t)
 			end
 			measure(tag .. " Hud", roots); export(tag .. "_hud")
+			wait(0.05); UI.hud(ride, loose, "Light snow"); measure(tag .. " Free ski", roots); export(tag .. "_free")
+			assert(find("Top").Visible and find("trail").Text == "FREE SKI" and not find("time").Visible, "no free ski display")
 			UI.event("result", table.clone(result)); assert(UI.isOpen())
 			wait(0.05); measure(tag .. " Finish", { front():FindFirstChild("Menu") }); export(tag .. "_finish")
 			if d[3] == "Touch" then assert(playerGui:FindFirstChild("SummitTouch").Enabled == false, "touch controls over a menu") end
@@ -443,6 +451,26 @@ return function(H)
 		UI.event("result", table.clone(result)); press("Free"); expect("freeRide")
 		UI.event("result", table.clone(result)); press("Trails"); assert(find("TrailList")); press("Close")
 		UI.event("result", { ok = false, reason = "Too fast to be true." }); assert(not UI.isOpen()); assert(find("notice").Text == "Too fast to be true.")
+	end)
+
+	H.test("ui: free ski is one press away and shows no trail, clock or retry", function()
+		for _, d in devices do
+			device(d); player:SetAttribute("Mountain", "zermatt"); UI.setProfile(rich()); UI.open("Trails")
+			local big = find("Start_free"); local b, r = box(big), box(find("Start_run"))
+			assert(b[3] * b[4] > r[3] * r[4], "free ski is smaller than Run on " .. d[1]); assert(not scroller(big), "free ski can scroll away")
+			assert(big:FindFirstChild("Title").Text == "FREE SKI"); press("Start_free"); assert(last()[1] == "freeSki" and last()[2] == nil, "not from the top"); assert(not UI.isOpen())
+			if d[1] > d[2] and d[3] == "Touch" and d[2] < 520 then continue end -- a phone on its side has room for the big button only
+			UI.open("Trails"); press("Trail_4"); press("Start_free_here"); expect("freeSki", 4)
+		end
+		device(devices[6]); UI.showHud(true); wait(0.05); UI.hud(ride, run, "Snow")
+		assert(not find("Top").Visible and find("Retry").Visible and find("time").Visible, "a run looks like free skiing")
+		wait(0.05); UI.hud(ride, loose, "Snow")
+		for _, n in { "time", "sub", "Retry", "Warn" } do assert(not find(n).Visible, n .. " shows while free skiing") end
+		assert(find("trail").Text == "FREE SKI" and find("Top"):FindFirstChild("Text").Text == "Back to top   R")
+		press("Top"); expect("retry")
+		UI.event("crash", { kind = "crash" }); assert(find("points").Text == "Up you get")
+		wait(0.05); UI.hud(ride, nil, "Snow"); assert(find("trail").Text == "FREE RIDE" and not find("Top").Visible)
+		wait(0.05); UI.hud(ride, run, "Snow"); UI.event("crash", { kind = "crash" }); assert(find("points").Text == "Style lost")
 	end)
 
 	H.test("ui: the shop shows the real models and turns the chosen one", function()

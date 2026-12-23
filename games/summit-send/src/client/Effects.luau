@@ -36,7 +36,7 @@ local wakes: { [any]: Wake } = {}
 local streaks: { Streak } = {}
 local eye, eyeVel, clock = CFrame.identity, Vector3.zero, 0
 local lastEye: Vector3? = nil
-local mine: { vel: Vector3, tint: Color3? } = { vel = Vector3.zero, tint = nil }
+local mine: { vel: Vector3, tint: Color3?, pos: Vector3? } = { vel = Vector3.zero, tint = nil, pos = nil }
 local rng = Random.new(11)
 
 local function home(): Folder
@@ -50,6 +50,22 @@ local function home(): Folder
 end
 local function ground(x: number, z: number): number
 	return if field then field:height(math.clamp(x, -2550, 2550), math.clamp(z, -2550, 2550)) else -math.huge
+end
+
+-- Without real snow pictures (see Assets) nothing is drawn as a card: thicker particles do the job alone.
+local function plain(): boolean return Assets.simple("Snow_0") end
+
+-- How much of a card may show without hiding the player's own rider: 1 beside or behind the rider, little in front.
+function Effects.clearView(eyeAt: Vector3, rider: Vector3, at: Vector3, size: number): number
+	local to = rider + Vector3.new(0, 2.6, 0) - eyeAt
+	local long = to.Magnitude
+	if long < 1 then return 1 end
+	local dir = to / long
+	local along = (at - eyeAt):Dot(dir)
+	if along > long + size * 0.25 then return 1 end
+	local off = (at - eyeAt - dir * along).Magnitude
+	local wide = 2.4 * math.clamp(along / long, 0.15, 1) + size * 0.45 -- the line of sight widens toward the rider
+	return 0.12 + 0.88 * math.clamp((off - wide * 0.6) / (wide * 0.6), 0, 1)
 end
 
 -- ------------------------------------------------------------------ cards
@@ -183,7 +199,7 @@ local function follow(k: any, p: Types.PoseInput, look: Types.Look, isLocal: boo
 	end
 
 	-- soft contact shadow; it slides down to the snow and fades while the rider flies
-	if near > 0.15 then
+	if near > 0.15 and not plain() then
 		local s: Slot = w.shadow or take(SHADOW)
 		w.shadow = s
 		local floor = if p.air then ground(at.X, at.Z) else at.Y
@@ -208,7 +224,8 @@ local function follow(k: any, p: Types.PoseInput, look: Types.Look, isLocal: boo
 		local dir = (out * (0.35 + throw) + p.up * 1.05 + go * math.min(1.1, speed / 40)).Unit
 		local x = dir:Cross(if math.abs(dir.Y) > 0.98 then Vector3.xAxis else Vector3.yAxis).Unit
 		e.at.WorldCFrame = CFrame.fromMatrix(at + out * 0.5 - go * 0.8, x, dir)
-		e.grain.Rate, e.mist.Rate, e.spark.Rate = 400 * throw * q, (46 * throw + 20 * plume) * q, (70 * throw + 16 * plume) * q
+		local more = if plain() then 2 else 1
+		e.grain.Rate, e.mist.Rate, e.spark.Rate = 400 * throw * q * more, (46 * throw + 20 * plume) * q * more, (70 * throw + 16 * plume) * q
 		e.grain.Acceleration, e.mist.Acceleration, e.spark.Acceleration = Vector3.new(0, -34, 0) + wind * 0.5, Vector3.new(0, -3, 0) + wind, Vector3.new(0, -1.6, 0) + wind * 0.8
 		if look.spray ~= w.tint then
 			w.tint = look.spray
@@ -250,20 +267,23 @@ function Effects.rider(k: any, p: Types.PoseInput, look: Types.Look, isLocal: bo
 	local d = (p.pos - eye.Position).Magnitude
 	local near = if isLocal then 1 else b.others * math.clamp(1.15 - d / 260, 0, 1)
 	follow(k, p, look, isLocal, near)
-	if isLocal then mine.vel, mine.tint = p.vel, look.spray end
-	if near > 0.02 then Powder.ride(sim, tostring(k), p :: any, look.spray, b.amount * near, dt) end
+	if isLocal then mine.vel, mine.tint, mine.pos = p.vel, look.spray, p.pos end
+	if near > 0.02 and not plain() then Powder.ride(sim, tostring(k), p :: any, look.spray, b.amount * near, dt) end
 end
 
 function Effects.burst(pos: Vector3, power: number)
 	if power < 0.06 then return end
-	Powder.burst(sim, pos, power, mine.vel, mine.tint, BUDGET[level].amount)
+	if not plain() then Powder.burst(sim, pos, power, mine.vel, mine.tint, BUDGET[level].amount) end
 	local w = wakes[0]
-	if w and w.emitters then w.emitters.spark:Emit(math.floor(24 * power)) end
+	if w and w.emitters then
+		w.emitters.spark:Emit(math.floor(24 * power))
+		if plain() then w.emitters.grain:Emit(math.floor(120 * power)); w.emitters.mist:Emit(math.floor(26 * power)) end
+	end
 end
 
 local parts: { BasePart }, frames: { CFrame } = {}, {}
 local function drawStreaks(dt: number)
-	local n, speed = BUDGET[level].streaks, eyeVel.Magnitude
+	local n, speed = if plain() then 0 else BUDGET[level].streaks, eyeVel.Magnitude
 	local show = math.clamp((speed - 48) / 45, 0, 1)
 	while #streaks < n do table.insert(streaks, { x = 0, y = -1e5, z = 0, slot = nil, size = rng:NextNumber(0.03, 0.07) }) end
 	if show <= 0 and (not streaks[1] or not streaks[1].slot) then return end
@@ -313,7 +333,8 @@ function Effects.step(dt: number, camCF: CFrame)
 		local cf, w, h = Powder.frame(c, camCF)
 		local slot: Slot = c.slot or take(c.cell)
 		c.slot = slot
-		dress(slot, w, h, Powder.opacity(c, (cf.Position - camCF.Position).Magnitude), c.tint)
+		local see = if mine.pos then Effects.clearView(camCF.Position, mine.pos, cf.Position, math.max(w, h)) else 1
+		dress(slot, w, h, Powder.opacity(c, (cf.Position - camCF.Position).Magnitude) * see, c.tint)
 		table.insert(parts, slot.part)
 		table.insert(frames, cf * slot.offset)
 	end

@@ -278,6 +278,32 @@ return function(H)
 		return input({ turn = if s.air then 0 else math.clamp(err * 2.4, -1, 1), brake = s.speed > limit, tuck = s.speed < 34 and abs(err) < 0.3 })
 	end
 	local Field = if fs.isFile("src/shared/Field.luau") then H.require("src/shared/Field") else nil
+	H.test("free ski: wander off every trail for minutes, never leave the map, always get up again", function()
+		for m, id in { "niseko", "verbier", "chamonix" } do
+			local pack = H.folder("src/data/packs/" .. id)
+			local field, meta = Field.fromPack(pack), Field.meta(H.services.HttpService:JSONDecode(pack:FindFirstChild("meta").Value))
+			local Codec = H.require("src/shared/Codec")
+			local trees, rocks = Field.things(Codec.inflate(Codec.chunks(pack, "place")), meta.trees, meta.rocks)
+			local ft, seed = Features.new(meta, trees, rocks, field), m * 7919
+			local function roll() seed = (seed * 48271) % 2147483647; return seed / 2147483647 * 2 - 1 end -- the same ride every time
+			local top = 1
+			for i, t in meta.trails do if t.points[2].Y > meta.trails[top].points[2].Y then top = i end end
+			local a = meta.trails[top].points[2]
+			local s = Ride.new("ski", STATS, { pos = a, yaw = roll() * pi })
+			local want, crashes, up, far = 0, 0, 0, 0
+			for i = 1, 30 * 180 do
+				if i % 90 == 1 then want = roll() * 0.7 end
+				Ride.step(s, input({ turn = want, brake = s.speed > 60 }), 1 / 30, field, ft)
+				assert(s.pos.X == s.pos.X and abs(s.pos.X) < 2560 and abs(s.pos.Z) < 2560, id .. ": left the map")
+				assert(s.pos.Y > field:height(s.pos.X, s.pos.Z) - 0.6, id .. ": under the snow")
+				far = max(far, (s.pos - a).Magnitude)
+				for _, e in s.events do if e.kind == "crash" then crashes += 1 elseif e.kind == "recover" then up += 1 end end
+				table.clear(s.events)
+			end
+			assert(far > 150, id .. ": went nowhere"); assert(crashes - up <= 1, id .. ": stayed down after a crash")
+			print(string.format("        %-9s %4.0f studs from the top, %d crashes, %d times back up", id, far, crashes, up))
+		end
+	end)
 	for _, id in IDS do
 		if not Field or not fs.isFile(`src/data/packs/{id}/meta.txt`) then print("        (no pack for " .. id .. " yet)"); continue end
 		H.test("autopilot rides every trail of " .. id, function()

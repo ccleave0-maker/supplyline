@@ -10,13 +10,13 @@ type Mood = {
 }
 local rgb = Color3.fromRGB
 local MOODS: { [string]: Mood } = {
-	golden = { brightness = 2.7, exposure = -0.05, shift = rgb(255, 206, 150), outdoor = rgb(96, 110, 148), density = 0.24, haze = 1.5, glare = 0.45, air = rgb(255, 219, 183), decay = rgb(112, 132, 184),
+	golden = { brightness = 3, exposure = 0.12, shift = rgb(255, 214, 168), outdoor = rgb(158, 163, 178), density = 0.22, haze = 1.5, glare = 0.45, air = rgb(255, 219, 183), decay = rgb(112, 132, 184),
 		tint = rgb(255, 246, 236), contrast = 0.14, saturation = 0.12, bloom = 0.45, rays = 0.16, cover = 0.52, cloud = 0.32, cloudColor = rgb(255, 232, 212) },
-	blue = { brightness = 2.9, exposure = -0.12, shift = rgb(255, 242, 224), outdoor = rgb(100, 118, 156), density = 0.2, haze = 0.9, glare = 0.2, air = rgb(203, 220, 242), decay = rgb(92, 128, 190),
+	blue = { brightness = 3.1, exposure = 0.08, shift = rgb(255, 244, 228), outdoor = rgb(162, 169, 184), density = 0.19, haze = 0.9, glare = 0.2, air = rgb(203, 220, 242), decay = rgb(92, 128, 190),
 		tint = rgb(250, 252, 255), contrast = 0.12, saturation = 0.16, bloom = 0.35, rays = 0.1, cover = 0.4, cloud = 0.25, cloudColor = rgb(250, 252, 255) },
-	rose = { brightness = 2.5, exposure = 0, shift = rgb(255, 178, 156), outdoor = rgb(98, 100, 150), density = 0.26, haze = 1.8, glare = 0.4, air = rgb(250, 200, 200), decay = rgb(108, 112, 178),
+	rose = { brightness = 2.8, exposure = 0.14, shift = rgb(255, 192, 172), outdoor = rgb(158, 156, 178), density = 0.23, haze = 1.8, glare = 0.4, air = rgb(250, 200, 200), decay = rgb(108, 112, 178),
 		tint = rgb(255, 242, 244), contrast = 0.13, saturation = 0.14, bloom = 0.5, rays = 0.14, cover = 0.58, cloud = 0.36, cloudColor = rgb(255, 208, 204) },
-	storm = { brightness = 1.7, exposure = 0.12, shift = rgb(214, 224, 240), outdoor = rgb(122, 132, 152), density = 0.42, haze = 2.8, glare = 0, air = rgb(206, 214, 226), decay = rgb(140, 150, 168),
+	storm = { brightness = 2, exposure = 0.2, shift = rgb(222, 229, 240), outdoor = rgb(158, 163, 174), density = 0.42, haze = 2.8, glare = 0, air = rgb(206, 214, 226), decay = rgb(140, 150, 168),
 		tint = rgb(244, 248, 255), contrast = 0.06, saturation = -0.12, bloom = 0.25, rays = 0, cover = 0.92, cloud = 0.75, cloudColor = rgb(188, 196, 208) },
 }
 Sky.MOODS = MOODS
@@ -70,8 +70,8 @@ function Sky.solveSun(want: Vector3, read: (clock: number, latitude: number) -> 
 	return bestClock, best, math.deg(math.acos(math.clamp(1 - err, -1, 1)))
 end
 
--- Height of the sun for a mountain: low and long-shadowed, 24 to 34 degrees.
-function Sky.elevation(id: string): number return 24 + hash(id) % 11 end
+-- Height of the sun for a mountain: long shadows, but high enough to light the slopes, 34 to 44 degrees.
+function Sky.elevation(id: string): number return 34 + hash(id) % 11 end
 
 local function mix(a: any, b: any, t: number): any
 	return if typeof(a) == "Color3" then a:Lerp(b, t) else a + (b - a) * t
@@ -118,9 +118,9 @@ function Sky.apply(meta: { id: string, sun: { number } })
 		Lighting.GeographicLatitude = lat
 		return Lighting:GetSunDirection()
 	end)
-	Lighting.EnvironmentDiffuseScale = 1
+	Lighting.EnvironmentDiffuseScale = 0.45 -- the sky's own light is deep blue; at full strength it dyes every shaded slope
 	Lighting.EnvironmentSpecularScale = 1
-	Lighting.Ambient = rgb(36, 42, 56)
+	Lighting.Ambient = rgb(74, 78, 86)
 	Lighting.ColorShift_Bottom = rgb(0, 0, 0)
 	local sky = make("Sky", "SummitSky", Lighting)
 	sky.SunAngularSize = 13

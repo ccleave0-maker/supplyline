@@ -26,7 +26,7 @@ local hud: any, menu: any, loader: any, hint: any = nil, nil, nil, nil
 local screen: string? = nil
 local hudOn, hinted, ready = false, false, false
 local load = { on = false, id = nil :: string?, value = 0, fact = 1 }
-local combo = 0
+local combo, free = 0, false -- free: skiing around, no run whose style a fall could cost
 local spinner: any = nil
 local scroll: { [string]: Vector2 } = {}
 
@@ -247,7 +247,7 @@ end
 
 function UI.hud(state: Types.RideState, run: Types.RunInfo?, weather: string)
 	Input.setAir(state.air)
-	combo = state.combo
+	combo, free = state.combo, run ~= nil and run.mode == "free"
 	if hud and hud.root.Visible then hud:update(state, run, weather, Model.ground(ctx.mountain).emin) end
 end
 
@@ -261,7 +261,7 @@ function UI.event(kind: string, data: any)
 			hud:pop(data.name or "Trick", text, if data.clean then Kit.ice else Kit.white)
 		end
 		dropHint()
-	elseif kind == "crash" then hud:pop("Wipeout", "Style lost", Kit.warn)
+	elseif kind == "crash" then hud:pop("Wipeout", if free then "Up you get" else "Style lost", Kit.warn)
 	elseif kind == "rail" then hud:pop("Rail", "Hold it", Kit.mute)
 	elseif kind == "gate" then
 		if data and data.passed == false then hud:say("error", "Gate missed") end

@@ -11,6 +11,7 @@ local Field = require(Shared:WaitForChild("Field"))
 local Layout = require(Shared:WaitForChild("Layout"))
 local Types = require(Shared:WaitForChild("Types"))
 local Assets = require(script.Parent.Assets)
+local Peaks = require(script.Parent.Peaks)
 local Detail = require(script.Parent.Detail)
 local Ground = require(script.Parent.Ground)
 local Lifts = require(script.Parent.Lifts)
@@ -39,7 +40,10 @@ local latest, busy = 0, false
 
 local function tune(w: World)
 	local q = LEVELS[level]
-	if w.ground then w.ground.radius, w.ground.budget = if Assets.touch then math.min(q.ground, 320) else q.ground, q.budget end
+	if w.ground then
+		w.ground.radius, w.ground.budget = if Assets.touch then math.min(q.ground, 320) else q.ground, q.budget
+		if w.ground.everywhere and not Assets.touch then w.ground.radius *= 1.6 end -- no detailed scenery behind it
+	end
 	if w.woods then w.woods.radius, w.woods.limit = q.trees, q.near end
 	if w.detail then w.detail.radius = q.props end
 end
@@ -173,22 +177,30 @@ local function build(self: World, pack: Instance, tell: (number, string) -> (), 
 
 	-- far away first: photos, then the meshes that wear them
 	local skins: { SurfaceAppearance? } = {}
+	local photos: { Peaks.Photo } = {} -- kept only for the hand-built mountains
 	for i = 0, 4 do
 		tell(0.05 + i * 0.05, "Laying out satellite photos")
-		if Assets.imagesOff() then break end
+		if Assets.imagesOff() and not Assets.meshesOff() then break end
 		local w, h, pixels = Codec.image(Codec.inflate(Codec.chunks(pack, "photo" .. i)), half, pause)
-		skins[i + 1] = Assets.surface(w, h, pixels, false)
+		if Assets.meshesOff() then
+			photos[i + 1] = { w = w, h = h, pixels = pixels }
+		else
+			skins[i + 1] = Assets.surface(w, h, pixels, false)
+		end
 		pause()
 	end
 	tell(0.3, "Raising the peaks")
 	local list: { any } = table.clone(json.meshes)
 	local blob = Codec.inflate(Codec.chunks(pack, "mesh"))
 	pause()
-	for _, m in World.backdrop(field) do table.insert(list, m) end
-	pause()
-	local done = 0
-	Assets.each(list, 4, function(m: any)
-		if not Assets.meshesOff() then
+	if Assets.meshesOff() then
+		Peaks.build(field, list, blob, photos, World.uv, snow, rock, folder, pause)
+		tell(0.65, "Raising the peaks")
+	else
+		for _, m in World.backdrop(field) do table.insert(list, m) end
+		pause()
+		local done = 0
+		Assets.each(list, 4, function(m: any)
 			local mesh: Codec.MeshData = if m.positions then m else Codec.mesh(blob, m)
 			local tex: number = m.tex or 0
 			if not mesh.uvs then
@@ -198,11 +210,11 @@ local function build(self: World, pack: Instance, tell: (number, string) -> (), 
 			end
 			pause()
 			scenery(mesh, skins[tex + 1], snow, folder)
-		end
-		done += 1
-		tell(0.3 + 0.35 * done / #list, "Raising the peaks")
-		pause()
-	end)
+			done += 1
+			tell(0.3 + 0.35 * done / #list, "Raising the peaks")
+			pause()
+		end)
+	end
 
 	-- trees and boulders, minus the ones in the way of the lifts and buildings
 	tell(0.66, "Planting the forest")
@@ -233,7 +245,7 @@ local function build(self: World, pack: Instance, tell: (number, string) -> (), 
 			table.insert(self.trees, t)
 		end
 	end
-	self.woods = Trees.new(table.clone(self.trees), folder, pause)
+	self.woods = Trees.new(table.clone(self.trees), folder, pause, field)
 	tell(0.74, string.format("Planted %s trees", comma(#self.trees)))
 	local detail = Detail.new(folder)
 	self.detail = detail

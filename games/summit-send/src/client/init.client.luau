@@ -43,7 +43,7 @@ local look: Types.Look? = nil
 local others: { [number]: Other } = {}
 local mode = "loading" -- "loading" | "menu" | "ride"
 local loadingId: string? = nil
-local lastRun = { trail = 1, mode = "run" }
+local lastRun = { trail = 1, mode = "run" } -- what "again" repeats; mode "free" goes back to the top of `trail`
 local sendClock = 0
 
 local function trailSpawn(index: number): { pos: Vector3, yaw: number }
@@ -78,10 +78,30 @@ local function startRun(index: number, runMode: string)
 	mode = "ride"
 end
 
+-- Skiing around for fun, from the top of the mountain or of one trail.
+local function freeSki(from: number?)
+	if not world then return end
+	local index = if from and world.meta.trails[from] then from else RunTracker.summit(world.meta)
+	lastRun = { trail = index, mode = "free" }
+	RunTracker.free()
+	spawnAt(index)
+	UI.close()
+	UI.showHud(true)
+	mode = "ride"
+end
+
+local function again()
+	if lastRun.mode == "free" then freeSki(lastRun.trail) else startRun(lastRun.trail, lastRun.mode) end
+end
+
 local function freeRide()
-	-- closing a menu also lands here: a run in progress simply goes on
+	-- closing a menu also lands here: a run in progress simply goes on, and without one it is free skiing from where you stand
 	if not world then return end
 	if not state then spawnAt(lastRun.trail) end
+	if not RunTracker.info() then
+		lastRun = { trail = RunTracker.summit(world.meta), mode = "free" }
+		RunTracker.free()
+	end
 	UI.close()
 	UI.showHud(true)
 	mode = "ride"
@@ -233,7 +253,8 @@ UI.init({
 	upgrade = function(id) remotes.Upgrade:FireServer(id) end,
 	startRun = startRun,
 	freeRide = freeRide,
-	retry = function() startRun(lastRun.trail, lastRun.mode) end,
+	freeSki = freeSki,
+	retry = again,
 	quality = function(level)
 		Effects.setQuality(level)
 		World.setQuality(level)
@@ -245,7 +266,7 @@ Input.init()
 Input.on("Map", function() openMenu("Trails") end)
 Input.on("Mountains", function() openMenu("Mountains") end)
 Input.on("Shop", function() openMenu("Shop") end)
-Input.on("Retry", function() if mode == "ride" then startRun(lastRun.trail, lastRun.mode) end end)
+Input.on("Retry", function() if mode == "ride" then again() end end)
 
 local IDLE: Types.InputState = { turn = 0, tuck = false, brake = true, jump = false, spin = 0, flip = 0, grab = 0, look = Vector2.zero }
 
@@ -323,6 +344,8 @@ end
 task.spawn(function()
 	UI.loading(0, "")
 	Assets.load(function(f: number) UI.loading(f * 0.5, "") end)
+	local blocked = Assets.problem()
+	if blocked then require(script.Note).show(blocked) end
 	Audio.init()
 	Effects.init()
 	remotes.Ready:FireServer()

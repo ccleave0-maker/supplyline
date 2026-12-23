@@ -1,5 +1,5 @@
 --!strict
--- The real pistes of this mountain drawn over its satellite photo. Pick one, pick how to ride it.
+-- The real pistes of this mountain drawn over its satellite photo. Pick one, pick how to ride it, or skip them all and free ski.
 local Metrics = require(script.Parent.Metrics)
 local Kit = require(script.Parent.Kit)
 local Photo = require(script.Parent.Photo)
@@ -83,6 +83,19 @@ local function drawMap(ctx: any, parent: any, m: Metrics.Metrics, r: Metrics.Rec
 	end)
 end
 
+-- The way out of all trails: one big button, and beside it the same from the top of the chosen trail.
+local function drawFree(ctx: any, parent: any, m: Metrics.Metrics, r: Metrics.Rect, picked: number)
+	local hw = if r.w < 300 then 0 else math.floor(math.clamp(r.w * 0.3, 104, 190 * m.k))
+	local w = r.w - (if hw > 0 then hw + m.gap else 0)
+	local b = Kit.button(parent, "", rect(r.x, r.y, w, r.h), { name = "Start_free", style = "primary", size = m.title }, function() ctx.callbacks.freeSki() end)
+	local x, up = math.min(16, math.floor(w * 0.06)), math.floor(r.h * 0.52)
+	Kit.label(b, "FREE SKI", rect(x, r.h * 0.06, w - x * 2, up), { size = m.title, font = Kit.bold, color = Kit.ink, name = "Title" })
+	Kit.label(b, "Ride anywhere. No timer, no trail.", rect(x, r.h * 0.06 + up, w - x * 2, r.h * 0.94 - up - 4), { size = m.small, font = Kit.medium, color = Kit.ink })
+	if hw > 0 then
+		Kit.button(parent, string.format("From trail %d", picked), rect(r.x + w + m.gap, r.y, hw, r.h), { name = "Start_free_here", size = m.body }, function() ctx.callbacks.freeSki(picked) end)
+	end
+end
+
 function Trails.build(ctx: any, parent: any, m: Metrics.Metrics, body: Metrics.Rect): any
 	local list, lifts, region = Model.trails(ctx.mountain, ctx.profile)
 	if #list == 0 then
@@ -92,10 +105,19 @@ function Trails.build(ctx: any, parent: any, m: Metrics.Metrics, body: Metrics.R
 	local picked = math.clamp(ctx.memory.trail or 1, 1, #list)
 	local function pick(i: number, fromMap: boolean?) ctx.memory.trail = i; ctx.rebuild(fromMap) end
 	local tall = body.h > body.w
-	local side = if tall then math.min(body.w, math.floor(body.h * 0.44)) else math.min(body.h, math.floor(body.w * 0.54))
+	-- on a phone the map gives up the room for the free ski button; a phone on its side has it under the map
+	local freeH = if m.phone then m.tap else math.floor(m.tap * 1.35)
+	local under = m.phone and not tall
+	local side = if tall then math.min(body.w, math.floor((body.h - (if m.phone then freeH + m.gap else 0)) * 0.44)) else math.min(body.h - (if under then freeH + m.gap else 0), math.floor(body.w * 0.54))
 	local map = if tall then rect(body.x + (body.w - side) / 2, body.y, side, side) else rect(body.x, body.y, side, side)
 	drawMap(ctx, parent, m, map, list, lifts, picked, region, pick)
 	local col = if tall then rect(body.x, body.y + side + m.gap, body.w, body.h - side - m.gap) else rect(body.x + side + m.gap, body.y, body.w - side - m.gap, body.h)
+	if under then
+		drawFree(ctx, parent, m, rect(body.x, body.y + side + m.gap, side, freeH), picked)
+	else
+		drawFree(ctx, parent, m, rect(col.x, col.y, col.w, freeH), picked)
+		col = rect(col.x, col.y + freeH + m.gap, col.w, col.h - freeH - m.gap)
+	end
 
 	-- the chosen trail
 	local t = list[picked]

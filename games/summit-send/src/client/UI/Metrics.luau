@@ -49,6 +49,7 @@ function Metrics.hud(m: Metrics): Hud
 	r.time = rect(p, p + m.small * 1.5, timerW, m.display * 1.15)
 	r.bar = rect(p, r.time.y + r.time.h + 4, timerW, 3)
 	r.sub = rect(p, r.bar.y + 7, timerW, m.small * 1.5)
+	r.top = rect(p, r.time.y + 2, min(timerW, floor((if m.phone then 128 else 210) * m.k)), m.tap) -- free skiing: a button where the clock would be
 	r.menu = rect(m.w - p - m.tap, p, m.tap, m.tap)
 	r.retry = rect(m.w - p - m.tap * 2 - m.gap, p, m.tap, m.tap)
 	local coinsW = floor((if m.phone then 86 else 150) * m.k)

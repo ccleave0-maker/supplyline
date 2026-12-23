@@ -273,7 +273,11 @@ return function(H)
 		})
 		srv.relay:join(srv.who, 1)
 		srv.relay:move(srv.who, id)
-		function srv.call(name: string, ...) srv.actions[name](srv.actions, srv.s, ...) end
+		srv.calls = {}
+		function srv.call(name: string, ...)
+			srv.calls[name] = (srv.calls[name] or 0) + 1
+			srv.actions[name](srv.actions, srv.s, ...)
+		end
 		function srv.state(raw: any): boolean
 			local r = srv.relay:receive(srv.who, raw, now)
 			if r then Runs.sample(srv.who, r.pos, r.air, r.crash, now) end
@@ -288,7 +292,7 @@ return function(H)
 		local lay = w.layout.trails[index]
 		local state = Ride.new("ski", stats, { pos = lay.spawn.pos, yaw = lay.spawn.yaw })
 		toServer = function(n, ...) if srv then srv.call(n, ...) end end
-		RunTracker.start(w, index, mode)
+		if mode == "free" then RunTracker.free() else RunTracker.start(w, index, mode) end -- free: same line, nobody timing it
 		local t, hint, frame, out = 0, nil, 0, { done = false, time = 0, tricks = {}, style = 0, top = 0 }
 		while t < (o.limit or 200) do
 			local along, _, h = lay.trail:project(state.pos, hint)
@@ -325,7 +329,9 @@ return function(H)
 			RunTracker.step(1 / 60, state)
 			local info = RunTracker.info()
 			out.time, out.style, out.gates, out.gatesTotal = info.time, info.style, info.gates, info.gatesTotal
-			if not info.active then
+			if mode == "free" then
+				if along > lay.finish.along + 12 then out.done = true; break end
+			elseif not info.active then
 				out.done = info.progress >= 1
 				break
 			end
@@ -347,6 +353,44 @@ return function(H)
 		assert(srv.s.profile.coins >= result.total and result.total > 0, "coins")
 		eq(Progress.mountain(srv.s.profile, "deervalley").done.success, true, "objective")
 		eq(srv.s.profile.mountains.deervalley.best[Progress.key(success)] ~= nil, true, "best")
+	end)
+	H.test("free ski: past a start and a finish without a run, tricks pay the outside rate, nothing counts as ridden", function()
+		local srv = newServer("deervalley")
+		-- a run in progress ends when free skiing begins
+		toServer = function(n, ...) srv.call(n, ...) end
+		local w = world("deervalley")
+		RunTracker.start(w, success, "run")
+		local start = w.layout.trails[success].start
+		srv.state(Packet.encode(Ride.new("ski", starter, { pos = start.pos, yaw = start.yaw })))
+		RunTracker.step(1 / 60, Ride.new("ski", starter, { pos = start.pos + Vector3.new(math.sin(start.yaw), 0, math.cos(start.yaw)) * 3, yaw = start.yaw }))
+		assert(srv.calls.RunStart == 1 and Runs.active(srv.who), "no run to leave")
+		RunTracker.free()
+		assert(srv.calls.RunCancel == 1 and not Runs.active(srv.who), "the run goes on")
+		srv.calls = {}
+		local events = uiEvents.notice or 0
+		local r = ride("deervalley", success, "free", srv, starter)
+		assert(r.done, "bot did not get down")
+		for _, n in { "RunStart", "RunFinish", "RunCancel" } do assert(not srv.calls[n], n .. " was sent") end
+		assert(not srv.sent.RunResult and not Runs.active(srv.who), "the server saw a run"); eq(r.time, 0, "a clock ran"); eq(uiEvents.notice or 0, events, "warnings")
+		local p = srv.s.profile
+		eq(p.stats.runs or 0, 0, "runs"); assert(next(Progress.mountain(p, "deervalley").best) == nil, "a record")
+		-- asking for the prize anyway
+		local coins = p.coins
+		srv.call("RunFinish", 60); eq(srv.sent.RunResult[1].ok, false, "paid without a run"); eq(p.coins, coins, "coins without a run")
+		-- tricks pay what the server pays any rider without a run
+		eq(select(2, Runs.trick(srv.who, "Ollie", 10, now)), false, "counted into a run")
+		-- back to the top is a teleport: no flake until the rider has really been there for a while
+		local top = w.layout.trails[RunTracker.summit(w.meta)]
+		local flake = top.flakes[#top.flakes]
+		now += 0.05; srv.state(Packet.encode(Ride.new("ski", starter, { pos = flake.pos, yaw = 0 })))
+		coins = p.coins; srv.call("Flake", RunTracker.summit(w.meta), #top.flakes); eq(p.coins, coins, "flake after a jump")
+		RunTracker.stop(); eq(RunTracker.info(), nil, "free skiing outlives its mountain")
+	end)
+	H.test("free ski: starts at the top of every mountain", function()
+		for id, meta in metas do
+			local best = RunTracker.summit(meta)
+			for _, t in meta.trails do assert(t.points[2].Y <= meta.trails[best].points[2].Y, id .. " has a higher start") end
+		end
 	end)
 	H.test("slalom: client and server count the same gates", function()
 		local srv = newServer("courchevel")

@@ -75,7 +75,8 @@ return function(H: any)
 		while true do
 			local c = i:FindFirstChild(n)
 			if c then return c end
-			if os.clock() - t0 > (timeout or 20) then error("WaitForChild gave up on " .. n .. " in " .. i:GetFullName()) end
+			if timeout and os.clock() - t0 > timeout then return nil end
+			if os.clock() - t0 > 20 then error("WaitForChild gave up on " .. n .. " in " .. i:GetFullName()) end
 			task.wait()
 		end
 	end)
@@ -129,9 +130,24 @@ return function(H: any)
 	local objects = {} :: { any }
 	local Content = setmetatable({ fromObject = function(o) table.insert(objects, o); return (roblox :: any).Content.fromUri("rbxasset://" .. #objects) end }, { __index = (roblox :: any).Content })
 	local function object(c: any): any return assert(objects[tonumber(string.match(c.Uri, "%d+$")) :: number], "content without an object") end
-	method("AssetService", "CreateEditableMesh", function() return editableMesh() end)
+	-- BOOT_BLOCKED=1 behaves like a place saved to Roblox without "Allow Mesh / Image APIs"
+	local function allowed() if process.env.BOOT_BLOCKED then error("EditableMesh and EditableImage are not enabled for this experience") end end
+	method("AssetService", "CreateEditableMesh", function() allowed(); return editableMesh() end)
+	-- the sound library: a snowmobile and a stranger's upload among the right answers
+	method("AssetService", "SearchAudioAsync", function(_, q)
+		assert(q.ClassName == "AudioSearchParams" and q.SearchKeyword ~= "" and q.MaxDuration >= q.MinDuration)
+		H.searches = (H.searches or 0) + 1
+		return { GetCurrentPage = function() return {
+			{ Id = 11, Title = "Snowmobile Skiing Engine", Duration = 9 },
+			{ Id = 12, Title = "Skiing Downhill Slide", Duration = 9 },
+			{ Id = 9112000001, Title = "Skiing Snow Slope 2 (SFX)", Duration = 9 },
+			{ Id = "9112000002", Title = "Blizzard Wind Howling (SFX)", Duration = 60, IsEndorsed = true },
+		} end }
+	end)
+	method("MarketplaceService", "GetProductInfoAsync", function(_, id) return { Creator = if id > 9e9 then { CreatorType = "User", CreatorTargetId = 1, Name = "Roblox" } else { CreatorType = "User", CreatorTargetId = 5, Name = "someone" } } end)
 	method("AssetService", "CreateEditableMeshAsync", function(_, c) return object(c) end)
 	method("AssetService", "CreateEditableImage", function(_, o)
+		allowed()
 		local s = o.Size
 		assert(s.X <= 1024 and s.Y <= 1024, "image too large")
 		made.images += 1
@@ -306,6 +322,7 @@ return function(H: any)
 
 	H.test("server and client start, first mountain loads", function()
 		task.spawn(function() xpcall(run, report, "S", dm:GetService("ServerScriptService").Server) end)
+		task.spawn(function() xpcall(run, report, "S", dm:GetService("ServerScriptService").Server.Sounds) end)
 		task.wait(); clean()
 		player.Parent = Players
 		signal(Players, "PlayerAdded"):Fire(player)
@@ -319,6 +336,11 @@ return function(H: any)
 		assert(ui and ui.isOpen(), "the menu never opened")
 		H.ui = ui
 		print(string.format("        %d meshes, %d triangles, %d images, %d terrain writes", made.meshes, made.tris, made.images, H.voxels or 0))
+		local note = player.PlayerGui:FindFirstChild("ModelNote")
+		assert((note ~= nil) == (process.env.BOOT_BLOCKED ~= nil), "the note about blocked models")
+		assert(H.searches and H.searches > 0, "the sound search never ran")
+		local picks = dm:GetService("ReplicatedStorage").SoundPicks
+		assert(picks:GetAttribute("carve") == "rbxassetid://9112000001", "carve sound " .. tostring(picks:GetAttribute("carve")))
 	end)
 	local function mod(side: string, name: string): any
 		for k, v in cache do if string.sub(k, 1, 1) == side and string.match(k, "([%w]+)$") == name then return v end end

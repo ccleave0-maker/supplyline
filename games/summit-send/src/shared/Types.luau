@@ -105,8 +105,8 @@ export type MountainMeta = {
 
 export type RunInfo = {
 	active: boolean,
-	mode: string, -- "run" | "slalom" | "bigair"
-	trail: number,
+	mode: string, -- "run" | "slalom" | "bigair" | "free" (free skiing: never active, no trail, no clock)
+	trail: number, -- 0 in free skiing
 	name: string,
 	time: number,
 	progress: number, -- 0..1
@@ -126,7 +126,8 @@ export type UICallbacks = {
 	equip: (item: string) -> (),
 	upgrade: (id: string) -> (),
 	startRun: (trail: number, mode: string) -> (),
-	freeRide: () -> (),
+	freeRide: () -> (), -- closes the menu, whatever was going on goes on
+	freeSki: (from: number?) -> (), -- no trail, no clock; from the top of the mountain or the top of one trail
 	retry: () -> (),
 	quality: (level: number) -> (),
 	volume: (level: number) -> (),

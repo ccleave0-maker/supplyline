@@ -1,5 +1,6 @@
 --!strict
 -- Times one run on this client: start line, slalom gates, off-trail warning, finish. The server referees the same run by itself.
+-- Free skiing is the absence of a run: the server hears nothing of it and pays tricks and flakes as it always does outside runs.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Layout = require(Shared:WaitForChild("Layout"))
@@ -15,6 +16,7 @@ local remotes = Net.wait()
 
 type Run = { follow: Layout.Follow, phase: string, t0: number, off: number, style: number, keep: number, info: Types.RunInfo }
 local run: Run? = nil
+local free: Types.RunInfo? = nil -- set while skiing around without a trail
 local layouts: { [any]: Layout.Layout } = setmetatable({}, { __mode = "k" }) :: any
 local profile: any = nil
 local mountainId = ""
@@ -43,7 +45,7 @@ end
 function RunTracker.start(world: any, trail: number, mode: string)
 	local meta: Types.TrailMeta = world.meta.trails[trail]
 	local lay = RunTracker.layout(world).trails[trail]
-	mountainId = world.id
+	mountainId, free = world.id, nil
 	local saved = profile and profile.mountains and profile.mountains[mountainId]
 	run = {
 		follow = Layout.follow(lay), phase = "ready", t0 = 0, off = 0, style = 0, keep = if profile then Progress.keep(profile) else 0.6,
@@ -57,7 +59,25 @@ end
 
 function RunTracker.stop()
 	if run and run.phase == "riding" then remotes.RunCancel:FireServer() end
-	run = nil
+	run, free = nil, nil
+end
+
+-- Skiing around for fun: ends whatever run there was, and no start or finish line does anything until the next `start`.
+function RunTracker.free()
+	RunTracker.stop()
+	free = {
+		active = false, mode = "free", trail = 0, name = "Free Ski", time = 0, progress = 0, style = 0, gates = 0, gatesTotal = 0,
+		flakes = 0, flakesTotal = 0, offTrail = 0, best = nil,
+	}
+end
+
+-- The trail that begins highest: the top of the mountain.
+function RunTracker.summit(meta: Types.MountainMeta): number
+	local best, y = 1, -math.huge
+	for i, t in meta.trails do
+		if t.points[2].Y > y then best, y = i, t.points[2].Y end
+	end
+	return best
 end
 
 function RunTracker.step(dt: number, state: Types.RideState)
@@ -102,6 +122,6 @@ function RunTracker.event(e: Types.RideEvent)
 end
 
 function RunTracker.info(): Types.RunInfo?
-	return if run then run.info else nil
+	return if run then run.info else free
 end
 return RunTracker

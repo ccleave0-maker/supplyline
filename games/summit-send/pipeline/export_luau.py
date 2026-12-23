@@ -34,6 +34,7 @@ def morton(p):
     return k
 def pack_mesh(P, NR, F, uv=None, col=None, sort=True):
     """Positions become 16-bit steps inside the bounding box; the game builds the mesh around its box centre."""
+    F = F[np.linalg.norm(np.cross(P[F[:, 1]] - P[F[:, 0]], P[F[:, 2]] - P[F[:, 0]]), axis=1) > 1e-9]; F = F[np.sort(np.unique(np.sort(F, 1), axis=0, return_index=True)[1])]      # no slivers, no face twice
     if sort: F = F[np.argsort(morton(P[F].mean(1)), kind='stable')]
     u, first = np.unique(F.ravel(), return_index=True); order = u[np.argsort(first)]; mp = np.full(len(P), -1); mp[order] = np.arange(len(order)); F = mp[F]; P, NR = P[order], NR[order]
     lo, hi = P.min(0), P.max(0); sz = np.maximum(hi - lo, .02); q = np.round((P - lo) / sz * 65535).astype(np.int64); nr = np.clip(np.round(NR / (np.linalg.norm(NR, axis=1)[:, None] + 1e-9) * 127), -127, 127).astype(np.int64)

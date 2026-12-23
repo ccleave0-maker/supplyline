@@ -48,8 +48,9 @@ The server clones a pack into ReplicatedStorage.Packs when somebody travels ther
 - `Catalog.mountains` (order, id, price of the lift pass, objectives, treeMix, stormy), `Catalog.items` (id, slot, kind, name, price, stats, colours), `Catalog.upgrades`. `Progress` = pure profile rules (new, sanitize, buy, equip, canUnlock, unlock, reward, objective progress).
 - `Trail.new(points, width): Trail`; `trail:project(pos, hint): (distanceAlong, offset, index)`. `Layout.build(meta): {trails = {{start, finish, gates, flakes, markers}}}` deterministic, same on both sides.
 - `Net` names every remote. Client -> server: `Travel(id)`, `Buy(itemId)`, `Equip(itemId)`, `Upgrade(id)`, `Unlock(id)`, `RunStart(trail, mode)`, `RunFinish(...)`, `State(buffer)` unreliable. Server -> client: `Profile(profile)`, `Riders(buffer)` unreliable, `Looks(...)`, `RunResult(...)`, `Notice(kind, text)`.
-- `RunTracker.start(world, trailIndex, mode)`, `RunTracker.step(dt, state)`, `RunTracker.info(): RunInfo`, `RunTracker.stop()`; `Collectibles.load(world, layout)`, `Collectibles.step(dt, pos)`.
+- `RunTracker.start(world, trailIndex, mode)`, `RunTracker.step(dt, state)`, `RunTracker.info(): RunInfo`, `RunTracker.stop()`; `RunTracker.free()` = free skiing (`info.mode == "free"`, never active, start and finish lines do nothing), `RunTracker.summit(meta)` = the trail that begins highest; `Collectibles.load(world, layout)`, `Collectibles.step(dt, pos)`.
 ### ui
+- Free Ski: `callbacks.freeSki(fromTrail: number?)` from the big button on the Trails screen (nil = top of the mountain). It is client only: the server just sees a rider without a run, so tricks and flakes pay the outside-run rate and nothing counts as a trail. `callbacks.retry` (R, D-pad down, "Back to top") returns to where it began; `callbacks.freeRide` still only closes the menu.
 - `Input.init()`, `Input.read(): InputState`, `Input.on(action, fn)`; keyboard, gamepad, touch.
 - `UI.init(callbacks: UICallbacks)`, `UI.setProfile(profile)`, `UI.hud(state, run: RunInfo?, weatherName)`, `UI.event(kind, data)`, `UI.loading(fraction, text)`, `UI.showHud(on)`, `UI.open(screen)`, `UI.close()`, `UI.isOpen()`.
 
@@ -73,3 +74,14 @@ Player attributes set by the server: `Slot` (1..255, id in Riders and Looks), `M
 - world: `World.setQuality(level)`; levels are 1 low, 2 medium, 3 high.
 - fx: `CameraRig.reset(state)`, `Effects.setField(field)`, `Effects.setQuality(level)`, `Effects.forget(key)`, `Sky.setQuality(level)`, `Sky.step(dt, serverTime)`, `view:setName(name)`, `Audio.setVolume(0..1)`, `Audio.play("finish" | "coin" | "unlock" | "land" | "crash" | "click" | "gate")`. The local rider's effect key is 0, others use their slot.
 - ui: actions `Map`, `Mountains`, `Shop`, `Retry`, `Back`; screens `"Trails"`, `"Mountains"`, `"Shop"`, `"Settings"`; `UI.event(kind, data)` kinds: every RideEvent kind, `"result"` (RunResult), `"notice"` `{kind, text}`, `"gate"`, `"flake"`.
+
+## When Roblox refuses runtime models
+`Assets.probe` builds one tiny mesh and one tiny picture before loading, trying each way in `WAYS` until one works. A model that fails later
+tries the remaining ways alone and never switches the others off. If no way works, `Simple` builds trees, riders and props from plain
+parts, `Peaks` builds the landscape from wedges coloured by the satellite photo, thrown snow uses particles only, and `Note` tells the
+player what to switch on. `BOOT_BLOCKED=1 lune run tests/run.luau boot` starts the game that way.
+
+## Sounds
+`Server.Sounds` searches Roblox's sound library with the words in `Shared.SoundLibrary`, accepts only endorsed or official recordings, and
+writes the ids as attributes on `ReplicatedStorage.SoundPicks`. `Audio` starts with the client's built-in files and swaps each one once the
+recording has loaded.

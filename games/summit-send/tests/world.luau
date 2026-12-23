@@ -30,18 +30,32 @@ local function loader(H, env, cache)
 end
 
 -- A stand-in for the engine: the mesh, image and terrain calls check their arguments the way Roblox documents them,
--- and remember what was built. off = true behaves like an experience without "Allow Mesh / Image APIs".
+-- and remember what was built. off = true behaves like an experience without "Allow Mesh / Image APIs";
+-- "bake" refuses finished content, "batch" lacks the newer batch calls, "bad" refuses every 40th model.
 local function engine(H, off)
 	local Enum, Instance, Vector3 = roblox.Enum, roblox.Instance, roblox.Vector3
 	local E = { meshes = 0, tris = 0, images = 0, pixels = 0, live = 0, chunks = {}, writes = 0, writeTime = 0, moved = 0, warnings = {}, cleared = 0, put = {}, offset = 0.7 }
 	local A = {}
-	local function denied() if off then error("This API is not enabled for this experience") end end
+	local function denied() if off == true then error("This API is not enabled for this experience") end end
 	local function whole(n, max, what) assert(n % 1 == 0 and n >= 1 and n <= max, what .. " " .. n) end
 	function A.CreateEditableMesh()
 		denied()
 		E.live += 1
 		local em = { kind = "mesh", v = {}, f = {}, set = {} }
+		-- the older calls
+		function em:AddVertex(p) table.insert(self.v, p); return { "v", #self.v } end
+		function em:AddNormal(n) assert(typeof(n) == "Vector3"); return { "Normal", n } end
+		function em:AddUV(u) assert(typeof(u) == "Vector2"); return { "UV", u } end
+		function em:AddColor(c, a) assert(typeof(c) == "Color3" and a == 1); return { "Color", c } end
+		function em:AddTriangle(a, b, c) table.insert(self.f, { a, b, c }); return { "f", #self.f } end
+		for _, k in { "Normal", "UV", "Color" } do
+			em["SetFace" .. k .. "s"] = function(self, id, ids)
+				assert(id[1] == "f" and #ids == 3 and ids[1][1] == k and ids[2][1] == k and ids[3][1] == k)
+				self.set[k] = (self.set[k] or 0) + 3
+			end
+		end
 		function em:BatchAdd(attr, list)
+			if off == "batch" then error("BatchAdd is not a valid member of EditableMesh") end
 			local ids = {}
 			assert(#list > 0 and not self.gone)
 			if attr == Enum.MeshAttribute.Vertex then
@@ -81,11 +95,15 @@ local function engine(H, off)
 		return em
 	end
 	function A.CreateDataModelContentAsync(_, content)
+		if off == "bake" then task.wait(); return Enum.CreateContentResult.PermissionDenied, nil end
 		assert(not content.object.gone)
 		return Enum.CreateContentResult.Success, { object = table.clone(content.object), still = true }
 	end
+	local asked = 0
 	function A.CreateMeshPartAsync(_, content, o)
 		denied()
+		asked += 1
+		if off == "bad" and #content.object.f > 4 and content.object.v[1].X % 0.05 < 0.0012 then error("mesh is not valid") end
 		local m = content.object
 		assert(m.kind == "mesh" and not m.gone and m.set.Normal and typeof(o.CollisionFidelity) == "EnumItem")
 		local lo, hi = Vector3.one * math.huge, Vector3.one * -math.huge
@@ -195,6 +213,7 @@ local function engine(H, off)
 		end
 	end
 	store.AssetPack:FindFirstChild("head").Value = serde.encode("json", head)
+	E.head = head
 	E.assets = E.req("src/client/Assets")
 	local put = E.assets.put
 	E.assets.put = function(name, cf, scale, parent, tint)
@@ -498,16 +517,72 @@ return function(H)
 			v:destroy()
 		end
 	end)
-	H.test("without the mesh and image API the game still loads, and says why once", function()
+	H.test("an engine that refuses one way of making models gets another, for every model", function()
+		for _, mode in { "bake", "batch" } do
+			local F = engine(H, mode)
+			F.assets.load()
+			assert(not F.assets.meshesOff() and not F.assets.imagesOff() and F.assets.problem() == nil, mode)
+			for _, n in { "Tree_SpruceA", "Rider_Torso", "Ski_1", "Snow_0" } do assert(F.assets.has(n) and not F.assets.simple(n), mode .. ": " .. n .. " became a stand-in") end
+			assert(#F.warnings == 0, F.warnings[1])
+		end
+	end)
+	H.test("a few bad models do not take the others down", function()
+		local F = engine(H, "bad")
+		F.assets.load()
+		local good, bad = 0, 0
+		for n in F.head.assets do
+			if F.assets.simple(n) then bad += 1 else good += 1 end
+		end
+		assert(bad > 0 and good > bad * 4 and not F.assets.meshesOff(), good .. " good, " .. bad .. " bad")
+		assert(#F.warnings == 1 and string.find(F.warnings[1], "not valid"))
+	end)
+	H.test("without the mesh and image API the game still loads: hand-built models, real peaks, one warning", function()
 		local F = engine(H, true)
 		F.assets.load()
 		assert(F.assets.meshesOff() and F.assets.imagesOff())
-		local h = F.assets.make("Rock_A")
-		assert(#h.parts > 0)
+		assert(string.find(F.assets.problem(), "not enabled"))
+		for _, n in { "Rider_Torso", "Tree_SpruceA", "TreeFar_SpruceA", "Rock_A" } do assert(F.assets.simple(n) and #F.assets.make(n).parts > 0, n) end
 		local plain = F.req("src/client/World").load("valthorens", H.folder("src/data/packs/valthorens"))
 		for _ = 1, 30 do plain:step(1 / 60, plain.meta.trails[1].points[2]) end
-		assert(#F.warnings == 2 and string.find(F.warnings[1], "Allow Mesh / Image APIs", 1, true), "warnings " .. #F.warnings)
+		assert(#F.warnings == 1, "warnings " .. #F.warnings)
 		assert(plain.ground.everywhere)
+		local peaks, tall, grey, n = plain.folder:FindFirstChild("Peaks"), 0, 0, 0
+		for _, p in peaks:GetChildren() do
+			local at = p.CFrame.Position
+			assert(at.X == at.X and math.max(p.Size.X, p.Size.Y, p.Size.Z) <= 2048, "bad wedge")
+			if math.max(math.abs(at.X), math.abs(at.Z)) > 2700 then tall = math.max(tall, at.Y) end
+			n += 1
+			if p.Color.R > 0.05 then grey += 1 end
+		end
+		assert(n > 9000 and n < 16000 and tall > 1200 and grey > n * 0.9, string.format("%d wedges, highest %.0f, %d coloured", n, tall, grey))
+		-- the coarse floor stays under the snow the rider sees
+		local f, over = plain.field, 0
+		for _, p in peaks:GetChildren() do
+			local at = p.CFrame.Position
+			if math.abs(at.X) < 2400 and math.abs(at.Z) < 2400 and at.Y > f:height(at.X, at.Z) + 2 then over += 1 end
+		end
+		assert(over < n * 0.002, over .. " pieces stick out of the snow")
+		print(string.format("        %d wedges, highest peak %.0f, %d parts in all", n, tall, #F.workspace:GetDescendants()))
 		plain:destroy()
+	end)
+	H.test("two wedges fill their triangle exactly", function()
+		local P = E.req("src/client/Peaks")
+		local function num(i) return (math.sin(i * 12.9898) * 43758.5453) % 1 * 200 - 100 end
+		for t = 1, 60 do
+			local a, b, c = Vector3.new(num(t), num(t + 100), num(t + 200)), Vector3.new(num(t + 300), num(t + 400), num(t + 500)), Vector3.new(num(t + 600), num(t + 700), num(t + 800))
+			local s1, c1, s2, c2 = P.wedges(a, b, c, 0.2)
+			near((s1.Y * s1.Z + s2.Y * s2.Z) / 2 / ((b - a):Cross(c - a).Magnitude / 2), 1, 1e-3, "area")
+			-- the three corners of a WedgePart's slope face: top back edge and bottom front edge
+			local found = 0
+			for _, q in { a, b, c } do
+				local best = math.huge
+				for _, w in { { s1, c1 }, { s2, c2 } } do
+					local y, z = w[1].Y / 2, w[1].Z / 2
+					for _, k in { Vector3.new(0, y, z), Vector3.new(0, -y, z), Vector3.new(0, -y, -z) } do best = math.min(best, ((w[2] * k) - q).Magnitude) end
+				end
+				if best < 0.05 then found += 1 end
+			end
+			assert(found == 3, "triangle " .. t .. " has " .. found .. " corners")
+		end
 	end)
 end

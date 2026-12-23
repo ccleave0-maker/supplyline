@@ -36,8 +36,8 @@ function RiderView.snowOffset(pos: Vector3): number
 		p.IgnoreWater = true
 		rays, params = p, p
 	end
-	local hit = workspace:Raycast(pos + Vector3.new(0, 1.6, 0), Vector3.new(0, -3.2, 0), params)
-	return if hit then math.clamp(hit.Position.Y - pos.Y, -0.9, 0.9) else 0
+	local hit = workspace:Raycast(pos + Vector3.new(0, 4, 0), Vector3.new(0, -7, 0), params)
+	return if hit then math.clamp(hit.Position.Y - pos.Y, -2.5, 3.5) else 0
 end
 
 local function mark(l: Types.Look): string

@@ -39,7 +39,10 @@ function Hud.new(parent: any, m: Metrics.Metrics, ctx: any): any
 	Kit.icon(menu, "menu", rect(r.menu.w * 0.28, r.menu.h * 0.28, r.menu.w * 0.44, r.menu.h * 0.44), Kit.white)
 	self.retry = Kit.button(root, "", r.retry, { name = "Retry", style = "card", size = m.small }, function() ctx.callbacks.retry() end)
 	Kit.icon(self.retry, "retry", rect(r.retry.w * 0.28, r.retry.h * 0.28, r.retry.w * 0.44, r.retry.h * 0.44), Kit.white)
-	menu.Selectable, self.retry.Selectable = false, false -- a stick must never leave the ride for these
+	self.top = Kit.button(root, "Back to top", r.top, { name = "Top", style = "card", size = m.small }, function() ctx.callbacks.retry() end)
+	self.top.Visible = false
+	self.topText = self.top:FindFirstChild("Text")
+	menu.Selectable, self.retry.Selectable, self.top.Selectable = false, false, false -- a stick must never leave the ride for these
 
 	self.trick = Kit.label(root, "", r.trick, { size = m.display, font = Kit.light, align = "center", name = "trick", fade = 1, shadow = true })
 	self.points = Kit.label(root, "", r.points, { size = m.title, font = Kit.bold, color = Kit.ice, align = "center", name = "points", fade = 1, shadow = true })
@@ -57,7 +60,9 @@ function Hud:text(label: any, value: string)
 	if self.shown[label] ~= value then self.shown[label] = value; label.Text = value end
 end
 function Hud:caption()
-	if self.keys then self:text(self.keys, if self.ctx.input.isPad() then "D-pad  Trails  Mountains  Gear" else "M  Trails     N  Mountains     B  Gear") end
+	local input = self.ctx.input
+	if self.keys then self:text(self.keys, if input.isPad() then "D-pad  Trails  Mountains  Gear" else "M  Trails     N  Mountains     B  Gear") end
+	self:text(self.topText, if input.isTouch() then "Back to top" elseif input.isPad() then "Back to top   D-pad down" else "Back to top   R")
 end
 function Hud:profile(p: any)
 	self:text(self.coins, Kit.comma(if p then p.coins or 0 else 0))
@@ -75,8 +80,10 @@ function Hud:update(state: any, run: any, weather: string, emin: number)
 	if self.shown.on ~= on then
 		self.shown.on = on
 		self.barBack.Visible, self.sub.Visible, self.time.Visible, self.retry.Visible = on, on, on, on
-		if not on then self:text(self.trail, "FREE RIDE") end
 	end
+	local free = run ~= nil and run.mode == "free"
+	if self.shown.free ~= free then self.shown.free = free; self.top.Visible = free end
+	if not on then self:text(self.trail, if free then "FREE SKI" else "FREE RIDE") end
 	if on then
 		self:text(self.trail, Kit.upper(run.name))
 		self:text(self.time, Kit.clock(run.time))
