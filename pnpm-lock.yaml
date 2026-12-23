@@ -173,8 +173,8 @@ importers:
   apps/android:
     dependencies:
       '@capacitor/core':
-        specifier: ^8.7.1
-        version: 8.7.1
+        specifier: ^9.2.0
+        version: 9.2.0
       '@supplyline/core':
         specifier: workspace:*
         version: link:../../core
@@ -217,19 +217,19 @@ importers:
     dependencies:
       '@capacitor/camera':
         specifier: ^8.2.8
-        version: 8.2.8(@capacitor/core@8.7.1)
+        version: 8.2.8(@capacitor/core@9.2.0)
       '@capacitor/core':
-        specifier: ^8.7.1
-        version: 8.7.1
+        specifier: ^9.2.0
+        version: 9.2.0
       '@capacitor/filesystem':
         specifier: ^8.1.6
-        version: 8.1.6(@capacitor/core@8.7.1)
+        version: 8.1.6(@capacitor/core@9.2.0)
       '@capacitor/ios':
         specifier: ^8.7.1
-        version: 8.7.1(@capacitor/core@8.7.1)
+        version: 8.7.1(@capacitor/core@9.2.0)
       '@capacitor/share':
         specifier: ^8.0.3
-        version: 8.0.3(@capacitor/core@8.7.1)
+        version: 8.0.3(@capacitor/core@9.2.0)
       '@supplyline/core':
         specifier: workspace:*
         version: link:../../core
@@ -528,8 +528,8 @@ packages:
     engines: {node: '>=22.0.0'}
     hasBin: true
 
-  '@capacitor/core@8.7.1':
-    resolution: {integrity: sha512-ysrJo4CG4ympkKotvSWLR1y/mDdJArUcIApVQcULGHWAc06fWwXK66kSFght9q/6Nmcdfr8yTzVn/tu2U9iMZQ==}
+  '@capacitor/core@9.2.0':
+    resolution: {integrity: sha512-9vQsUqeDrHHhfZPcqbgcg2X/0QEy3rzIlt6UxL2ozgSnET3ELJBDxJedMl9bHyfeCrOnEmdYBLDyuGPgEVUiWA==}
 
   '@capacitor/filesystem@8.1.6':
     resolution: {integrity: sha512-gDSaxJB85Q4Iy0Ot4Qd/i8bCFK+qkT6RDQdr1Mv51UgWvHJQHXw+kzGP8wniBklakOor4Gh/6r4rEEFd0U+6Ww==}
@@ -3421,9 +3421,9 @@ snapshots:
 
   '@babel/runtime@7.29.19': {}
 
-  '@capacitor/camera@8.2.8(@capacitor/core@8.7.1)':
+  '@capacitor/camera@8.2.8(@capacitor/core@9.2.0)':
     dependencies:
-      '@capacitor/core': 8.7.1
+      '@capacitor/core': 9.2.0
 
   '@capacitor/cli@8.7.1(supports-color@7.2.0)':
     dependencies:
@@ -3448,22 +3448,22 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@capacitor/core@8.7.1':
+  '@capacitor/core@9.2.0':
     dependencies:
       tslib: 2.9.1
 
-  '@capacitor/filesystem@8.1.6(@capacitor/core@8.7.1)':
+  '@capacitor/filesystem@8.1.6(@capacitor/core@9.2.0)':
     dependencies:
-      '@capacitor/core': 8.7.1
+      '@capacitor/core': 9.2.0
       '@capacitor/synapse': 1.0.4
 
-  '@capacitor/ios@8.7.1(@capacitor/core@8.7.1)':
+  '@capacitor/ios@8.7.1(@capacitor/core@9.2.0)':
     dependencies:
-      '@capacitor/core': 8.7.1
+      '@capacitor/core': 9.2.0
 
-  '@capacitor/share@8.0.3(@capacitor/core@8.7.1)':
+  '@capacitor/share@8.0.3(@capacitor/core@9.2.0)':
     dependencies:
-      '@capacitor/core': 8.7.1
+      '@capacitor/core': 9.2.0
 
   '@capacitor/synapse@1.0.4': {}
 
